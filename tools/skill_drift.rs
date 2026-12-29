@@ -143,11 +143,6 @@ fn requirements(text: &str) -> BTreeSet<&str> {
 
 #[test]
 fn every_cited_requirement_exists_in_the_spec() {
-    // La specifica arriva con un'altra pull request: finché manca non c'è nulla da confrontare.
-    if !Path::new(SPEC).exists() {
-        eprintln!("{SPEC} assente: requisiti SW non controllati");
-        return;
-    }
     let spec = read(Path::new(SPEC));
     let known = requirements(&spec);
     for page in pages() {

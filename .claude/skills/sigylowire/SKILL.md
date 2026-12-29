@@ -9,7 +9,7 @@ description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala
 - **Ciclo interno:** segui [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 - **Prima di consegnare:** confronta il diff con le [trappole](references/traps.md).
 
-> **Stato:** pre-alpha, nessun audit. La fonte è `rfcs/0001-sigylowire-v0.1.md`: i requisiti `SW-nnn` citati qui stanno lì, con il loro test. È una bozza in revisione.
+> **Stato:** pre-alpha, nessun audit. La fonte è la [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md): i requisiti `SW-nnn` citati qui stanno lì, con il loro test.
 
 ## Scrivi così
 
@@ -66,6 +66,7 @@ Versioni, audit e parti che scriviamo noi: §13 della specifica. Prima di aggiun
 
 | Serve | Leggi |
 |---|---|
+| Formato, comandi, requisiti `SW-nnn` e loro test | [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md) |
 | Termini, invarianti, crate proprietario | [`references/domain.md`](references/domain.md) |
 | Perché una forma ovvia è pericolosa, e il test che la blocca | [`references/traps.md`](references/traps.md) |
 | Forma di un modulo di dominio con i suoi test | [`examples/ingress.rs`](examples/ingress.rs) |

@@ -19,6 +19,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | M11 | cancellare subito alla ricezione di ACK_DELETE | chi ha scritto lo slot lo rilegge e vede a che ora il contatto ha ritirato | effetto alla mezzanotte UTC (SW-062) | FETCH dopo ACK_DELETE: OK fino a mezzanotte, poi MISS |
 | M12 | passare dal gateway dell'operatore che ospita la casella | un solo operatore vede IP, slot e orari | operatori diversi, altrimenti la richiesta aspetta (SW-013) | su molti percorsi casuali, mai lo stesso operatore |
 | M13 | rigenerare solo il riempimento appena liberato dell'header | due mix complici si passano un segno attraverso un nodo onesto | riscrivere tutto il riempimento a ogni hop (SW-035) | segno in ogni byte del riempimento, assente in uscita |
+| M14 | escludere l'operatore del gateway dalla scelta dei mix | la casella vede quale operatore non compare mai e ne ricava il gateway | scelta uniforme tra terne di operatori diversi, senza guardare gateway e casella (SW-010) | l'operatore del gateway compare tra i mix con la frequenza attesa |
 
 ## Degradazione e replay
 
@@ -28,7 +29,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | D02 | `contains` e poi `insert` | due copie passano insieme | un'unica operazione atomica | N thread, stesso tag, un solo accettato |
 | D03 | filtro solo in memoria | il riavvio riapre il replay | persistere, o rifiutare l'epoca corrente al riavvio | replay dopo riavvio rifiutato |
 | D04 | negoziare la versione | downgrade e gruppi di utenti riconoscibili | una versione per epoca, legata alla derivazione delle chiavi | versione alterata rifiutata |
-| D05 | accettare l'epoca ricevuta dal server | tracciamento o replay | documento d'epoca uguale per tutti, firmato da più autorità, monotono | rifiutati un'epoca precedente e un documento con firme insufficienti |
+| D05 | accettare l'epoca ricevuta dal server | tracciamento o replay | documento d'epoca uguale per tutti, firmato da più autorità, monotono (SW-024, SW-025) | rifiutati un'epoca precedente e un documento con firme insufficienti |
 | D06 | inviare e poi salvare il ratchet | un crash riusa chiave e nonce | salvare stato e outbox insieme, poi inviare | crash tra i due passi, nessun riuso |
 | D07 | MAC dell'header come protezione del body | un mix marca il pacchetto | cifrario a blocco largo, verifica all'ultimo hop | bit-flip nel body rifiutato alla consegna |
 | D08 | ripiegare sul solo X25519 se manca la chiave PQ | l'attaccante la toglie e ottiene il classico | fallire | prekey PQ assente o alterata, nessuna sessione |
@@ -37,7 +38,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | D11 | ripristinare il ratchet da un backup e continuare | due copie dello stato producono la stessa chiave e lo stesso nonce | casualità fresca nella chiave di ogni messaggio, sessione nuova dopo un ripristino | due copie dello stesso stato, nessuna coppia chiave/nonce uguale |
 | D12 | lasciare slot ed epoca fuori dai dati autenticati | un `Blob` vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
 | D13 | strati del mixnet solo X25519 | chi registra oggi legge domani il grafo sociale | KEM ibrido in ogni strato | la chiave di ogni strato cambia se cambia il segreto ML-KEM |
-| D14 | dopo un riavvio senza storico, fidarsi dell'orologio per sapere quali epoche sono già aperte | con l'orologio indietro di pochi secondi un'epoca usata sembra nuova e il replay passa | salvare l'epoca più alta mai aperta e ripartire dalla successiva | riavvio con orologio arretrato, replay rifiutato |
+| D14 | dopo un riavvio senza storico, fidarsi dell'orologio per sapere quali epoche sono già aperte | con l'orologio indietro di pochi secondi un'epoca usata sembra nuova e il replay passa | salvare l'epoca più alta mai aperta prima del suo primo frame e ripartire dalla successiva (SW-042) | riavvio con orologio arretrato, replay rifiutato |
 
 ## Disponibilità
 
@@ -48,6 +49,8 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | A03 | Bloom filter da solo | messaggi legittimi persi in silenzio | insieme esatto con capienza | nessun tag nuovo rifiutato sotto capienza |
 | A04 | deposito aperto a chi conosce lo slot | slot saturato | prova di scrittura verificata dal nodo | deposito senza prova rifiutato |
 | A05 | seguire qualsiasi salto del ratchet | un indice enorme impone milioni di derivazioni | limite al salto, controllato prima di derivare | oltre il limite, rifiuto con zero derivazioni |
+| A06 | fermare il client quando un hash del documento d'epoca non coincide | una sola casella bugiarda spegne chi vuole | fermarsi solo con due documenti diversi e validi per la stessa epoca (SW-063) | hash falso da una casella: avviso, ritmo di invio invariato |
+| A07 | dare credito iniziale a ogni nuova connessione | chi si riconnette supera il limite di frequenza | credito zero, maturato nel tempo (SW-092) | molte riconnessioni non inviano più di una connessione stabile |
 
 ## Rust
 
