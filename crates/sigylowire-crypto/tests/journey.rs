@@ -17,16 +17,15 @@ use sigylowire_crypto::{NodePrivateKey, PostQuantumSuite};
 use sigylowire_mix::{FrameBuilder, HopPosition};
 use support::{
     ByHand, DELAYS, FORGED, HEADER_AT, NOW, PAYLOAD_AT, REPLAYED, filler_at, forwarded, id,
-    journey, node, now, private_key, reason_of, request, rng, route, route_with, share_a_block,
-    wrap,
+    journey, node, now, private_key, reason_of, request, request_in, rng, route, route_with,
+    share_a_block, wrap,
 };
 use zeroize::Zeroizing;
 
 #[test]
 fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
     let mut rng = rng();
-    let outgoing =
-        FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), request(), &mut rng).unwrap();
+    let outgoing = FrameBuilder::new(PostQuantumSuite).wrap(&route(), request(), &mut rng).unwrap();
     assert_eq!(outgoing.first_hop, id(HopPosition::First));
     let mut wire = outgoing.wire;
     let [mixes @ .., edge] = HopPosition::ALL;
@@ -81,7 +80,7 @@ fn start_of_next() -> UnixTime {
 /// A frame for the first mix, built for the epoch after `NOW`.
 fn next_wire() -> Box<[u8; FRAME_LEN]> {
     let route = route_with(|position| next_key(position).public_key());
-    FrameBuilder::new(PostQuantumSuite).wrap(NEXT, &route, request(), &mut rng()).unwrap().wire
+    FrameBuilder::new(PostQuantumSuite).wrap(&route, request_in(NEXT), &mut rng()).unwrap().wire
 }
 
 /// SW-022. The node is never rebuilt, so its replay tags survive the arrival of

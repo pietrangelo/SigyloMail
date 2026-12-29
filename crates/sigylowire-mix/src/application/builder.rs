@@ -87,7 +87,8 @@ impl<S: LayerSuite> FrameBuilder<S> {
         Self { suite }
     }
 
-    /// Builds a frame that carries `request` along `route` during `epoch`.
+    /// Builds a frame that carries `request` along `route`, in the epoch of its
+    /// reply block (SW-021).
     ///
     /// It consumes the request, whose reply block serves for one reply. To ask
     /// again, build another request with another reply block (SW-088). The four
@@ -96,7 +97,7 @@ impl<S: LayerSuite> FrameBuilder<S> {
     ///
     /// ```
     /// use rand_core::CryptoRng;
-    /// use sigylowire_core::{Epoch, Request};
+    /// use sigylowire_core::Request;
     /// use sigylowire_mix::{FrameBuilder, LayerSuite, Route};
     /// fn send<S: LayerSuite>(
     ///     builder: &FrameBuilder<S>,
@@ -104,13 +105,13 @@ impl<S: LayerSuite> FrameBuilder<S> {
     ///     request: Request,
     ///     rng: &mut impl CryptoRng,
     /// ) {
-    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
+    ///     let _ = builder.wrap(route, request, rng);
     /// }
     /// ```
     ///
     /// ```compile_fail,E0382
     /// use rand_core::CryptoRng;
-    /// use sigylowire_core::{Epoch, Request};
+    /// use sigylowire_core::Request;
     /// use sigylowire_mix::{FrameBuilder, LayerSuite, Route};
     /// fn send<S: LayerSuite>(
     ///     builder: &FrameBuilder<S>,
@@ -118,8 +119,8 @@ impl<S: LayerSuite> FrameBuilder<S> {
     ///     request: Request,
     ///     rng: &mut impl CryptoRng,
     /// ) {
-    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
-    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
+    ///     let _ = builder.wrap(route, request, rng);
+    ///     let _ = builder.wrap(route, request, rng);
     /// }
     /// ```
     ///
@@ -128,11 +129,11 @@ impl<S: LayerSuite> FrameBuilder<S> {
     /// [`SuiteFailure`]: there is no frame to send, and the request is gone.
     pub fn wrap(
         &self,
-        epoch: Epoch,
         route: &Route<S::PublicKey>,
         request: Request,
         rng: &mut impl CryptoRng,
     ) -> Result<OutgoingFrame, SuiteFailure> {
+        let epoch = request.epoch();
         let (header, keys) = self.header(epoch, route, Routing::DeliverToMailbox, rng)?;
         let mut payload = with_check(request.as_bytes());
         for key in keys.iter().rev() {

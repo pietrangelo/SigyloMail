@@ -63,13 +63,11 @@ fn the_builder_reproduces_the_reference_frame() {
     plaintext.as_mut_bytes().copy_from_slice(vector.bytes("cell"));
     let mut draws = Script(vector.bytes("draws").to_vec());
 
+    let request = Request::from_plaintext(plaintext);
+    assert_eq!(request.epoch(), epoch(&vector));
+
     let frame = FrameBuilder::new(PostQuantumSuite)
-        .wrap(
-            epoch(&vector),
-            &vector_route(&vector),
-            Request::from_plaintext(plaintext),
-            &mut draws,
-        )
+        .wrap(&vector_route(&vector), request, &mut draws)
         .unwrap();
     assert_eq!(frame.first_hop.as_bytes()[..], *vector.bytes("hop1.id"));
     assert!(frame.wire[..] == *vector.bytes("frame"));

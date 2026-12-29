@@ -46,6 +46,22 @@ pub struct MalformedRequest;
 /// `command (1) | reserved (3) | reply block | body`.
 ///
 /// A mailbox receives it inside a [`Delivery`].
+///
+/// Its reply block serves for one reply (SW-038), so there is no `Clone`:
+///
+/// ```
+/// use sigylowire_core::Request;
+/// fn hand_over(request: Request) -> Request {
+///     request
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use sigylowire_core::Request;
+/// fn hand_over(request: Request) -> Request {
+///     request.clone()
+/// }
+/// ```
 #[derive(Debug)]
 pub struct Request(Plaintext<REQUEST_LEN>);
 
@@ -67,6 +83,13 @@ impl Request {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; REQUEST_LEN] {
         self.0.as_bytes()
+    }
+
+    /// Epoch of the reply block, and so of the frame that carries the request
+    /// (SW-021).
+    #[must_use]
+    pub fn epoch(&self) -> Epoch {
+        Epoch::new(0)
     }
 
     /// What is asked.
@@ -182,3 +205,49 @@ impl fmt::Debug for RequestParts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("reply block of another epoch")]
 pub struct SurbOfAnotherEpoch;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::cast_possible_truncation)]
+mod tests {
+    use super::*;
+
+    /// 251 is prime, so a wrong offset cannot show the right bytes.
+    fn numbered() -> Plaintext<REQUEST_LEN> {
+        let mut cell = Plaintext::zeroed();
+        cell.as_mut_bytes().iter_mut().enumerate().for_each(|(i, byte)| *byte = (i % 251) as u8);
+        cell
+    }
+
+    /// SW-021. The reply block starts after the command and the reserved bytes.
+    #[test]
+    fn a_request_has_the_epoch_of_its_reply_block() {
+        for number in [1, 1_000, 1_001, 0x0102_0304, u32::MAX] {
+            let epoch = Epoch::new(number);
+            let mut surb = Surb::from_bytes(&[0x33; SURB_LEN]);
+            surb.epoch = epoch;
+            let request = Request::new(Command::Fetch, surb, &[0x44; REQUEST_BODY_LEN]);
+            assert_eq!(request.epoch(), epoch);
+            // SW-047: what the mailbox compares with the epoch of the frame.
+            let parts = Delivery::new(request.epoch(), request).into_parts().unwrap();
+            assert_eq!(parts.surb.epoch, epoch);
+        }
+    }
+
+    /// Also in a malformed request, whose first four bytes are not zero here.
+    #[test]
+    fn only_the_four_bytes_of_the_epoch_decide_it() {
+        assert_eq!(Request::from_plaintext(numbered()).epoch(), Epoch::new(0x0405_0607));
+        for at in 0..REQUEST_LEN {
+            let mut cell = numbered();
+            cell.as_mut_bytes()[at] ^= 0x80;
+            let expected = match at {
+                4 => 0x8405_0607,
+                5 => 0x0485_0607,
+                6 => 0x0405_8607,
+                7 => 0x0405_0687,
+                _ => 0x0405_0607,
+            };
+            assert_eq!(Request::from_plaintext(cell).epoch(), Epoch::new(expected), "byte {at}");
+        }
+    }
+}

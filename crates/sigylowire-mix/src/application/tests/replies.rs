@@ -502,7 +502,7 @@ mod adversary {
     fn received(request: Request) -> RequestParts {
         let suite = FakeSuite::default();
         let rng = &mut FakeRng::default();
-        let mut wire = builder(&suite).wrap(NOW, &route(), request, rng).unwrap().wire;
+        let mut wire = builder(&suite).wrap(&route(), request, rng).unwrap().wire;
         for position in HopPosition::ALL {
             wire = match node(&suite, position).accept(now(), &wire[..], rng) {
                 Ok(Admitted::Forward(forward)) => forward.wire,

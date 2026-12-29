@@ -86,8 +86,13 @@ pub fn route_with(key: impl Fn(HopPosition) -> NodePublicKey) -> Route<NodePubli
 }
 
 pub fn request() -> Request {
+    request_in(NOW)
+}
+
+/// The same, with a reply block of `epoch`.
+pub fn request_in(epoch: Epoch) -> Request {
     let mut surb = [0x33; SURB_LEN];
-    surb[..4].copy_from_slice(&NOW.get().to_be_bytes());
+    surb[..4].copy_from_slice(&epoch.get().to_be_bytes());
     Request::new(Command::Deposit, Surb::from_bytes(&surb), &[0x44; REQUEST_BODY_LEN])
 }
 
@@ -97,7 +102,7 @@ pub fn rng() -> ChaCha20Rng {
 }
 
 pub fn wrap(rng: &mut impl CryptoRng) -> Wire {
-    FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), request(), rng).unwrap().wire
+    FrameBuilder::new(PostQuantumSuite).wrap(&route(), request(), rng).unwrap().wire
 }
 
 pub fn now() -> UnixTime {

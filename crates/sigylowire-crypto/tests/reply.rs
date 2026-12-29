@@ -57,8 +57,19 @@ fn way_back() -> Route<NodePublicKey> {
 
 /// A node of either way whose clock says `seconds`.
 fn node_at(id: NodeId, key: NodePrivateKey, position: HopPosition, seconds: u64) -> Node {
+    node_in(NOW, id, key, position, seconds)
+}
+
+/// The same, with its key for `epoch`.
+fn node_in(
+    epoch: Epoch,
+    id: NodeId,
+    key: NodePrivateKey,
+    position: HopPosition,
+    seconds: u64,
+) -> Node {
     let mut opener = LayerOpener::new(PostQuantumSuite, id, position);
-    opener.install_key(NOW, key).unwrap();
+    opener.install_key(epoch, key).unwrap();
     ingress(id, opener, UnixTime::from_seconds(seconds))
 }
 
@@ -108,7 +119,7 @@ fn arrivals_of(first: Wire, rng: &mut impl CryptoRng) -> [Wire; 4] {
 /// mailbox takes out of it.
 fn sent(request: Request, rng: &mut impl CryptoRng) -> ([Wire; 4], RequestParts) {
     let [first, second, third, edge] = HopPosition::ALL;
-    let at_first = builder().wrap(NOW, &route(), request, rng).unwrap().wire;
+    let at_first = builder().wrap(&route(), request, rng).unwrap().wire;
     let at_second = support::forwarded(first, &at_first, rng);
     let at_third = support::forwarded(second, &at_second, rng);
     let at_edge = support::forwarded(third, &at_third, rng);
@@ -159,26 +170,34 @@ fn is_genuine(opened: Option<(SurbId, Response)>) -> bool {
 /// FETCH, its reply block inside, answered by the mailbox. The clocks of the eight
 /// nodes say `clocks`, in the order in which the frames meet them.
 fn round_trip(clocks: [u64; 8]) -> Result<(SurbId, Response), (usize, DiscardReason)> {
+    round_trip_in(NOW, clocks)
+}
+
+/// The same with a reply block of `epoch`, which nobody tells the request's frame.
+fn round_trip_in(
+    epoch: Epoch,
+    clocks: [u64; 8],
+) -> Result<(SurbId, Response), (usize, DiscardReason)> {
     let mut rng = rng();
-    let (surb, pending) = prepared(&mut rng);
+    let (surb, pending) = builder().surb(epoch, &way_back(), SESSION, &mut rng).unwrap();
     let expected = pending.surb_id();
     let mut replies = waiting([pending]);
     let mut slot = [0; REQUEST_BODY_LEN];
     slot[..32].fill(0xd5);
     let request = Request::new(Command::Fetch, surb, &slot);
-    let mut wire = builder().wrap(NOW, &route(), request, &mut rng).unwrap().wire;
+    let mut wire = builder().wrap(&route(), request, &mut rng).unwrap().wire;
 
     let way_in = HopPosition::ALL.map(|position| (id(position), private_key(position), position));
     let way_out =
         HopPosition::ALL.map(|position| (back_id(position), back_key(position), position));
     let nodes = way_in.into_iter().chain(way_out).zip(clocks).enumerate();
     for (hop, ((id, key, position), seconds)) in nodes {
-        let mut node = node_at(id, key, position, seconds);
+        let mut node = node_in(epoch, id, key, position, seconds);
         let admitted = node.accept(UnixTime::from_seconds(seconds), &wire[..], &mut rng);
         wire = match admitted.map_err(|discarded| (hop, discarded.reason()))? {
             Admitted::Forward(forward) => forward.wire,
             Admitted::Deliver(delivery) => {
-                assert_eq!((hop, delivery.epoch()), (3, NOW));
+                assert_eq!((hop, delivery.epoch()), (3, epoch));
                 let RequestParts { command, surb, body } = delivery.into_parts().unwrap();
                 assert_eq!(command, Ok(Command::Fetch));
                 assert!(*body.as_bytes() == slot);
@@ -195,10 +214,12 @@ fn round_trip(clocks: [u64; 8]) -> Result<(SurbId, Response), (usize, DiscardRea
             }
         };
     }
-    assert_eq!(wire[..8], [1, 4, 1, 0, 0, 0, 0x03, 0xe8]);
+    assert_eq!(wire[..4], [1, 4, 1, 0]);
+    assert_eq!(wire[4..8], epoch.get().to_be_bytes());
     assert_eq!(wire[8..24], *expected.as_bytes());
     assert_eq!(wire[24..40], [0; 16]);
-    let opened = open(&mut replies, &wire).unwrap();
+    let received_at = UnixTime::from_seconds(clocks[7]);
+    let opened = replies.open(received_at, &Frame::parse(&wire[..]).unwrap()).unwrap();
     assert!(opened.0 == expected);
     Ok(opened)
 }
@@ -223,6 +244,31 @@ fn the_two_worst_round_trips_of_the_specification_succeed() {
 
     // The client sees START - 600; it is START - 720, and the nodes see 120 s less.
     assert!(is_genuine(round_trip([START - 840; 8]).ok()));
+}
+
+/// SW-021, SW-047. The request's frame takes the epoch of the reply block, with the
+/// keys of that epoch, and the mailbox answers.
+#[test]
+fn a_request_and_its_response_travel_in_the_epoch_of_the_reply_block() {
+    for epoch in [1, 999, 1_001, 0x0102_0304, u32::MAX].map(Epoch::new) {
+        let middle = u64::from(epoch.get()) * EPOCH_SECONDS + 1_800;
+        assert!(is_genuine(round_trip_in(epoch, [middle; 8]).ok()), "{epoch:?}");
+    }
+}
+
+/// SW-021. The reply block is prepared in the last second in which clients write
+/// `NOW`, and the request leaves in the next. A frame of the next epoch around it
+/// would be dropped in silence by the mailbox.
+#[test]
+fn a_request_that_leaves_after_the_switch_keeps_the_epoch_of_its_reply_block() {
+    let [prepared_at, sent_at] = [END - 601, END - 600];
+    let epoch_at = |seconds| Epoch::for_sending(UnixTime::from_seconds(seconds));
+    assert_eq!([prepared_at, sent_at].map(epoch_at), [NOW, Epoch::new(1_001)]);
+    // The clocks of the nodes are in `NOW`, then where both epochs are open.
+    for seconds in [sent_at, END + 60] {
+        let received = round_trip_in(epoch_at(prepared_at), [seconds; 8]);
+        assert!(is_genuine(received.ok()), "{seconds}");
+    }
 }
 
 /// SW-020. A reply is judged like every other frame, at each node of the way
@@ -616,7 +662,7 @@ mod adversary {
         let _ = passed_on(&genuine[3]);
 
         let cell = Request::new(Command::Fetch, prepared(&mut rng()).0, &[0; REQUEST_BODY_LEN]);
-        let request = builder().wrap(NOW, &way_back(), cell, &mut rng()).unwrap();
+        let request = builder().wrap(&way_back(), cell, &mut rng()).unwrap();
         let mut surb = surb_bytes(&mut rng());
         surb[SURB_HEADER_AT..SURB_KEY_AT].copy_from_slice(&request.wire[HEADER_AT..PAYLOAD_AT]);
         let [.., last] = arrivals(Surb::from_bytes(&surb), &mut rng());
