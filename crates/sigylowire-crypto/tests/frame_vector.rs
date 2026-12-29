@@ -67,7 +67,7 @@ fn the_builder_reproduces_the_reference_frame() {
         .wrap(
             epoch(&vector),
             &vector_route(&vector),
-            &Request::from_plaintext(plaintext),
+            Request::from_plaintext(plaintext),
             &mut draws,
         )
         .unwrap();

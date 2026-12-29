@@ -404,18 +404,22 @@ mod adversary {
         wire
     }
 
-    /// SW-037. The mailbox must answer these with a refusal, so the reply block survives.
+    /// SW-037. The mailbox must answer these with a refusal, so the reply block
+    /// survives. Every code but the four of the specification, zero included, and
+    /// every bit of the reserved bytes.
     #[test]
     fn a_malformed_request_is_delivered_with_its_reply_block() {
         let hop = TestHop::new(7);
         let mut node = node();
-        for (unique, (offset, value)) in (0..).zip([(0, 0), (0, 5), (1, 1), (2, 1), (3, 1)]) {
+        let unknown = (0..=u8::MAX).filter(|code| !(1..=4).contains(code)).map(|code| (0, code));
+        let reserved = (1..4).flat_map(|at| (0..8).map(move |bit| (at, 1 << bit)));
+        for (unique, (offset, value)) in (0..).zip(unknown.chain(reserved)) {
             let mut plaintext = *request(NOW, Command::Fetch, b"").as_bytes();
             plaintext[offset] = value;
             let wire = hop.seal(NOW, unique, &plaintext);
             let delivery = delivered(node.accept(now(), &wire[..], &mut rng()));
             let parts = delivery.into_parts().unwrap();
-            assert_eq!(parts.command, Err(MalformedRequest));
+            assert_eq!(parts.command, Err(MalformedRequest), "byte {offset}: {value}");
             assert!(*parts.surb.to_bytes().as_bytes() == surb_bytes(NOW));
         }
     }

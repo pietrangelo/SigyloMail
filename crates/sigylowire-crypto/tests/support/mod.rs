@@ -97,7 +97,7 @@ pub fn rng() -> ChaCha20Rng {
 }
 
 pub fn wrap(rng: &mut impl CryptoRng) -> Wire {
-    FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), rng).unwrap().wire
+    FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), request(), rng).unwrap().wire
 }
 
 pub fn now() -> UnixTime {

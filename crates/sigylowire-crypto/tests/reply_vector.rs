@@ -159,7 +159,7 @@ fn the_client_opens_the_reference_payload() {
     let opened = replies.open(now(&vector), &Frame::parse(&wire[..]).unwrap());
     let (id, response) = opened.unwrap();
     assert!(id == surb_id(&vector));
-    assert_eq!((response.command(), response.status()), (Command::Fetch, Status::Ok));
+    assert_eq!((response.command(), response.status()), (Some(Command::Fetch), Status::Ok));
     assert!([&[0; 16][..], response.as_bytes()].concat() == vector.bytes("inner"));
 }
 
@@ -170,6 +170,6 @@ fn the_reference_cell_is_a_response() {
     let mut plaintext = Plaintext::zeroed();
     plaintext.as_mut_bytes().copy_from_slice(vector.bytes("cell"));
     let response = Response::from_plaintext(plaintext).unwrap();
-    assert_eq!((response.command(), response.status()), (Command::Fetch, Status::Ok));
+    assert_eq!((response.command(), response.status()), (Some(Command::Fetch), Status::Ok));
     assert!(response.body() == &vector.bytes("cell")[4..]);
 }

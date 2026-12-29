@@ -21,7 +21,7 @@ use sigylowire_mix::{
     EdgeHop, FrameBuilder, HopPosition, LayerOpener, MixHop, PendingReplies, PendingReply, Route,
 };
 use support::{
-    FORGED, HEADER_AT, NOW, Node, PAYLOAD_AT, REPLAYED, Wire, filler_at, id, ingress, now,
+    FORGED, HEADER_AT, NOW, Node, PAYLOAD_AT, REPLAYED, Wire, filler_at, id, ingress, node, now,
     private_key, reason_of, rng, route, share_a_block,
 };
 use zeroize::Zeroizing;
@@ -93,11 +93,31 @@ fn forwarded(position: HopPosition, wire: &Wire, rng: &mut impl CryptoRng) -> Wi
 /// The genuine reply as each of the four nodes of the way back receives it. `rng`
 /// writes the filler, new at every node.
 fn arrivals(surb: Surb, rng: &mut impl CryptoRng) -> [Wire; 4] {
-    let first = respond(surb);
+    arrivals_of(respond(surb), rng)
+}
+
+/// The same for a reply that has just left the mailbox.
+fn arrivals_of(first: Wire, rng: &mut impl CryptoRng) -> [Wire; 4] {
     let second = forwarded(HopPosition::First, &first, rng);
     let third = forwarded(HopPosition::Second, &second, rng);
     let gateway = forwarded(HopPosition::Third, &third, rng);
     [first, second, third, gateway]
+}
+
+/// `request` as each of the four nodes of the way in receives it, and what the
+/// mailbox takes out of it.
+fn sent(request: Request, rng: &mut impl CryptoRng) -> ([Wire; 4], RequestParts) {
+    let [first, second, third, edge] = HopPosition::ALL;
+    let at_first = builder().wrap(NOW, &route(), request, rng).unwrap().wire;
+    let at_second = support::forwarded(first, &at_first, rng);
+    let at_third = support::forwarded(second, &at_second, rng);
+    let at_edge = support::forwarded(third, &at_third, rng);
+    match node(edge).accept(now(), &at_edge[..], rng) {
+        Ok(Admitted::Deliver(delivery)) => {
+            ([at_first, at_second, at_third, at_edge], delivery.into_parts().unwrap())
+        }
+        other => panic!("not delivered to the mailbox: {other:?}"),
+    }
 }
 
 /// What the gateway sends to the client for the reply `wire`.
@@ -146,7 +166,7 @@ fn round_trip(clocks: [u64; 8]) -> Result<(SurbId, Response), (usize, DiscardRea
     let mut slot = [0; REQUEST_BODY_LEN];
     slot[..32].fill(0xd5);
     let request = Request::new(Command::Fetch, surb, &slot);
-    let mut wire = builder().wrap(NOW, &route(), &request, &mut rng).unwrap().wire;
+    let mut wire = builder().wrap(NOW, &route(), request, &mut rng).unwrap().wire;
 
     let way_in = HopPosition::ALL.map(|position| (id(position), private_key(position), position));
     let way_out =
@@ -186,7 +206,7 @@ fn round_trip(clocks: [u64; 8]) -> Result<(SurbId, Response), (usize, DiscardRea
 #[test]
 fn a_request_crosses_the_network_and_its_response_comes_back() {
     let (_, received) = round_trip([START + 1_800; 8]).unwrap();
-    assert_eq!((received.command(), received.status()), (Command::Fetch, Status::Ok));
+    assert_eq!((received.command(), received.status()), (Some(Command::Fetch), Status::Ok));
     assert!(received.as_bytes() == response().as_bytes());
 }
 
@@ -276,9 +296,44 @@ fn two_replies_with_the_same_response_share_nothing_but_prefix_and_destination()
     assert!(!share_a_block(&a[PAYLOAD_AT..], &b[PAYLOAD_AT..]));
 }
 
+/// SW-033, SW-038, SW-088, trap M06. A retry: same command, same body, another
+/// reply block. At every hop of both ways nothing but prefix and destination
+/// links the two, and no node takes the second for a copy of the first.
+#[test]
+fn a_request_sent_again_with_its_own_surb_shares_nothing_with_the_first() {
+    let mut rng = rng();
+    let mut pending = Vec::new();
+    let [first, second] = [(); 2].map(|()| {
+        let (surb, keys) = prepared(&mut rng);
+        pending.push(keys);
+        let request = Request::new(Command::Deposit, surb, &[0x44; REQUEST_BODY_LEN]);
+        let (way_in, parts) = sent(request, &mut rng);
+        assert_eq!(parts.command, Ok(Command::Deposit));
+        assert!(*parts.body.as_bytes() == [0x44; REQUEST_BODY_LEN]);
+        (way_in, arrivals(parts.surb, &mut rng))
+    });
+    let hops_in = first.0.iter().zip(&second.0);
+    for (a, b) in hops_in.chain(first.1.iter().zip(&second.1)) {
+        assert!(a[..HEADER_AT] == b[..HEADER_AT]);
+        assert!(!share_a_block(&a[HEADER_AT..], &b[HEADER_AT..]));
+    }
+
+    let mut entry = node(HopPosition::First);
+    let mut mix = back_node(HopPosition::First);
+    let mut replies = waiting(pending);
+    for (way_in, way_out) in [&first, &second] {
+        assert!(entry.accept(now(), &way_in[0][..], &mut rng).is_ok());
+        assert!(mix.accept(now(), &way_out[0][..], &mut rng).is_ok());
+        // SW-088: the first response is still good after the retry.
+        assert!(is_genuine(open(&mut replies, &passed_on(&way_out[3]))));
+    }
+}
+
 mod adversary {
+    use sigylowire_core::{MalformedRequest, Plaintext};
+
     use super::*;
-    use crate::support::{ByHand, node, routing};
+    use crate::support::{ByHand, routing};
 
     /// Bytes 36 to 4,804 of a reply block: its header.
     const SURB_HEADER_AT: usize = 36;
@@ -320,6 +375,56 @@ mod adversary {
         let again = builder().respond(Surb::from_bytes(&bytes), &other).unwrap().wire;
         assert!(again != first);
         assert_eq!(reason_of(&mut mix, &again), REPLAYED);
+    }
+
+    /// What the types cannot stop: a client that copies the bytes of a request. The
+    /// two replies have one header, and the first mix takes the second for a replay.
+    #[test]
+    fn a_request_copied_through_its_bytes_gets_one_reply_and_links_the_two() {
+        let mut rng = rng();
+        let request = Request::new(Command::Fetch, prepared(&mut rng).0, &[0; REQUEST_BODY_LEN]);
+        let [first, second] = [(); 2].map(|()| {
+            let mut copy = Plaintext::zeroed();
+            copy.as_mut_bytes().copy_from_slice(request.as_bytes());
+            respond(sent(Request::from_plaintext(copy), &mut rng).1.surb)
+        });
+        assert!(first[HEADER_AT..PAYLOAD_AT] == second[HEADER_AT..PAYLOAD_AT]);
+        let mut mix = back_node(HopPosition::First);
+        assert!(mix.accept(now(), &first[..], &mut rng).is_ok());
+        assert_eq!(reason_of(&mut mix, &second), REPLAYED);
+    }
+
+    /// SW-037, SW-038. The refusal takes the same way as any reply. To the client it
+    /// is a lost response: it learns nothing, and the keys are gone, so that not even
+    /// a genuine response under the same reply block opens after it. Every other
+    /// malformed request is in the tests of `sigylowire-core` and `sigylowire-mix`.
+    #[test]
+    fn malformed_request_is_refused_with_op_zero() {
+        for (at, value) in [(0, 0), (0, 5), (0, 0x82), (1, 1), (2, 0x10), (3, 0x80)] {
+            let mut rng = rng();
+            let (surb, pending) = prepared(&mut rng);
+            let genuine = delivered(Surb::from_bytes(surb.to_bytes().as_bytes()));
+            let mut cell = Plaintext::zeroed();
+            let honest = Request::new(Command::Fetch, surb, &[0x44; REQUEST_BODY_LEN]);
+            cell.as_mut_bytes().copy_from_slice(honest.as_bytes());
+            cell.as_mut_bytes()[at] = value;
+
+            let (_, parts) = sent(Request::from_plaintext(cell), &mut rng);
+            assert_eq!(parts.command, Err(MalformedRequest));
+            let refusal = Response::refusal_of_malformed_request();
+            let left = builder().respond(parts.surb, &refusal).unwrap();
+            assert_eq!(left.first_hop, back_id(HopPosition::First));
+            let [.., at_gateway] = arrivals_of(left.wire, &mut rng);
+            let refused = passed_on(&at_gateway);
+            assert!(refused[8..24] == *pending.surb_id().as_bytes());
+
+            let mut replies = waiting([pending]);
+            assert!(open(&mut replies, &refused).is_none(), "byte {at}: a response came out");
+            assert!(open(&mut replies, &genuine).is_none(), "byte {at}: the keys are still there");
+            assert!(is_genuine(open(&mut waiting([prepared(&mut support::rng()).1]), &genuine)));
+            assert_eq!(refusal.as_bytes()[..4], [0x80, 2, 0, 0]);
+            assert!(refusal.body() == [0; RESPONSE_BODY_LEN]);
+        }
     }
 
     /// Section 6.3, L5. Marked by the mailbox's link or by any mix, the reply
@@ -511,7 +616,7 @@ mod adversary {
         let _ = passed_on(&genuine[3]);
 
         let cell = Request::new(Command::Fetch, prepared(&mut rng()).0, &[0; REQUEST_BODY_LEN]);
-        let request = builder().wrap(NOW, &way_back(), &cell, &mut rng()).unwrap();
+        let request = builder().wrap(NOW, &way_back(), cell, &mut rng()).unwrap();
         let mut surb = surb_bytes(&mut rng());
         surb[SURB_HEADER_AT..SURB_KEY_AT].copy_from_slice(&request.wire[HEADER_AT..PAYLOAD_AT]);
         let [.., last] = arrivals(Surb::from_bytes(&surb), &mut rng());

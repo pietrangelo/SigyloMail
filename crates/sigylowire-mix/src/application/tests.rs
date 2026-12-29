@@ -80,7 +80,7 @@ fn reassembled(delivery: Delivery) -> Request {
 
 fn wrap(suite: &FakeSuite) -> OutgoingFrame {
     FrameBuilder::new(suite.clone())
-        .wrap(NOW, &route(), &request(), &mut FakeRng::default())
+        .wrap(NOW, &route(), request(), &mut FakeRng::default())
         .unwrap()
 }
 
@@ -177,7 +177,7 @@ fn a_request_crosses_three_mixes_and_reaches_its_mailbox() {
 fn a_frame_takes_four_draws_from_the_edge_back_to_the_first_mix() {
     let suite = FakeSuite::default();
     let mut rng = FakeRng::default();
-    let _ = FrameBuilder::new(suite.clone()).wrap(NOW, &route(), &request(), &mut rng);
+    let _ = FrameBuilder::new(suite.clone()).wrap(NOW, &route(), request(), &mut rng);
     assert_eq!(rng.fills, [64; 4]);
     let encapsulated: Vec<_> = suite
         .take_calls()
@@ -668,7 +668,7 @@ mod adversary {
         let sent = FrameBuilder::new(suite.clone()).wrap(
             NOW,
             &route(),
-            &request(),
+            request(),
             &mut FakeRng::default(),
         );
         (sent, suite.take_calls())

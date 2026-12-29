@@ -59,6 +59,13 @@ impl Response {
         Self { command, status, cell: Plaintext::from_parts(&[&codes, body]) }
     }
 
+    /// The answer to a request that is malformed, whatever is wrong with it.
+    #[must_use]
+    pub fn refusal_of_malformed_request() -> Self {
+        // Not implemented yet: the first byte must be the high bit alone.
+        Self::new(Command::Deposit, Status::Refused, &[0; RESPONSE_BODY_LEN])
+    }
+
     /// Reads a response from an authenticated payload.
     ///
     /// # Errors
@@ -83,8 +90,8 @@ impl Response {
 
     /// The command that is answered.
     #[must_use]
-    pub const fn command(&self) -> Command {
-        self.command
+    pub const fn command(&self) -> Option<Command> {
+        Some(self.command)
     }
 
     /// How it went.
@@ -149,9 +156,30 @@ mod tests {
             for (status, _) in STATUSES {
                 let sent = Response::new(command, status, &body());
                 let received = parse(sent.as_bytes()).unwrap();
-                assert_eq!((received.command(), received.status()), (command, status));
+                assert_eq!((received.command(), received.status()), (Some(command), status));
                 assert!(received.body() == body());
                 assert!(received.as_bytes() == sent.as_bytes());
+            }
+        }
+    }
+
+    /// SW-037. A mailbox can say it only this way: there is no command to name.
+    #[test]
+    fn a_malformed_request_is_refused_with_op_zero_and_nothing_else() {
+        let refusal = Response::refusal_of_malformed_request();
+        let expected = [&[0x80, 2, 0, 0][..], &[0; RESPONSE_BODY_LEN]].concat();
+        assert_eq!(refusal.as_bytes()[..4], expected[..4]);
+        assert!(refusal.as_bytes()[..] == expected);
+        assert!(refusal.body() == [0; RESPONSE_BODY_LEN]);
+        assert_eq!((refusal.command(), refusal.status()), (None, Status::Refused));
+    }
+
+    /// Also a refusal: only a malformed request has no command.
+    #[test]
+    fn a_response_to_a_command_names_it() {
+        for (command, _) in COMMANDS {
+            for (status, _) in STATUSES {
+                assert_eq!(Response::new(command, status, &body()).command(), Some(command));
             }
         }
     }
@@ -197,6 +225,20 @@ mod tests {
             }
         }
 
+        /// SW-037. An honest client never causes this answer, so to the client it
+        /// is a lost response, whatever its status and its body.
+        #[test]
+        fn a_response_with_op_zero_is_malformed_to_the_client() {
+            let refusal = Response::refusal_of_malformed_request();
+            assert_eq!(parse(refusal.as_bytes()).err(), Some(MalformedResponse));
+            for body in [body(), [0; RESPONSE_BODY_LEN]] {
+                for status in 0..=u8::MAX {
+                    let bytes = [&[0x80, status, 0, 0][..], &body].concat();
+                    assert_eq!(parse(&bytes).err(), Some(MalformedResponse), "status {status}");
+                }
+            }
+        }
+
         /// A request that comes back to its sender must not look like an answer.
         /// Only the high bit makes the difference.
         #[test]
@@ -208,7 +250,7 @@ mod tests {
                 assert_eq!(parse(&bytes).err(), Some(MalformedResponse));
                 bytes[0] |= 0x80;
                 assert_eq!(bytes[0], code);
-                assert_eq!(parse(&bytes).unwrap().command(), command);
+                assert_eq!(parse(&bytes).unwrap().command(), Some(command));
             }
         }
     }

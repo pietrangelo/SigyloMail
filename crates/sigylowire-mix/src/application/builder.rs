@@ -89,18 +89,48 @@ impl<S: LayerSuite> FrameBuilder<S> {
 
     /// Builds a frame that carries `request` along `route` during `epoch`.
     ///
-    /// Every call encapsulates again for every node: to send the same request
-    /// again, call it again. The four draws of 64 bytes from `rng` serve the
-    /// edge first, then the third, second and first mix.
+    /// It consumes the request, whose reply block serves for one reply. To ask
+    /// again, build another request with another reply block (SW-088). The four
+    /// draws of 64 bytes from `rng` serve the edge first, then the third, second
+    /// and first mix.
+    ///
+    /// ```
+    /// use rand_core::CryptoRng;
+    /// use sigylowire_core::{Epoch, Request};
+    /// use sigylowire_mix::{FrameBuilder, LayerSuite, Route};
+    /// fn send<S: LayerSuite>(
+    ///     builder: &FrameBuilder<S>,
+    ///     route: &Route<S::PublicKey>,
+    ///     request: Request,
+    ///     rng: &mut impl CryptoRng,
+    /// ) {
+    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0382
+    /// use rand_core::CryptoRng;
+    /// use sigylowire_core::{Epoch, Request};
+    /// use sigylowire_mix::{FrameBuilder, LayerSuite, Route};
+    /// fn send<S: LayerSuite>(
+    ///     builder: &FrameBuilder<S>,
+    ///     route: &Route<S::PublicKey>,
+    ///     request: Request,
+    ///     rng: &mut impl CryptoRng,
+    /// ) {
+    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
+    ///     let _ = builder.wrap(Epoch::new(0), route, request, rng);
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
-    /// [`SuiteFailure`]: there is no frame to send.
+    /// [`SuiteFailure`]: there is no frame to send, and the request is gone.
     pub fn wrap(
         &self,
         epoch: Epoch,
         route: &Route<S::PublicKey>,
-        request: &Request,
+        request: Request,
         rng: &mut impl CryptoRng,
     ) -> Result<OutgoingFrame, SuiteFailure> {
         let (header, keys) = self.header(epoch, route, Routing::DeliverToMailbox, rng)?;

@@ -1,7 +1,8 @@
 //! The way back: reply block, response, gateway, client.
 
 use sigylowire_core::{
-    NODE_ID_LEN, RESPONSE_BODY_LEN, Response, SURB_KEY_LEN, SessionId, Status, SurbId,
+    MalformedRequest, NODE_ID_LEN, Plaintext, RESPONSE_BODY_LEN, Response, SURB_KEY_LEN, SessionId,
+    Status, SurbId,
 };
 
 use super::*;
@@ -153,7 +154,7 @@ fn a_response_crosses_three_mixes_and_the_gateway_and_opens_at_the_client() {
     }
     let (id, received) = open_now(&mut replies, &passed_on(&suite, &wire)).unwrap();
     assert!(id == surb_id());
-    assert_eq!((received.command(), received.status()), (Command::Fetch, Status::Ok));
+    assert_eq!((received.command(), received.status()), (Some(Command::Fetch), Status::Ok));
     assert!(received.body() == [0x66; RESPONSE_BODY_LEN]);
 }
 
@@ -495,6 +496,47 @@ mod adversary {
             *byte ^= old ^ new;
         }
         assert!(open_now(&mut waiting(&FakeSuite::default()), &wire).is_none());
+    }
+
+    /// `request` as its mailbox receives it, after three mixes.
+    fn received(request: Request) -> RequestParts {
+        let suite = FakeSuite::default();
+        let rng = &mut FakeRng::default();
+        let mut wire = builder(&suite).wrap(NOW, &route(), request, rng).unwrap().wire;
+        for position in HopPosition::ALL {
+            wire = match node(&suite, position).accept(now(), &wire[..], rng) {
+                Ok(Admitted::Forward(forward)) => forward.wire,
+                Ok(Admitted::Deliver(delivery)) => return delivery.into_parts().unwrap(),
+                other => panic!("{position:?}: {other:?}"),
+            };
+        }
+        panic!("the request reached no mailbox");
+    }
+
+    /// SW-037. Every unknown code and every bit of the reserved bytes. The reply
+    /// block is always the same, so frames that differ would tell the causes apart.
+    #[test]
+    fn every_malformed_request_gets_the_same_refusal() {
+        let mut refusal = [&[0; 16][..], &[0x80, 2, 0, 0], &[0; RESPONSE_BODY_LEN]].concat();
+        toggle_layer(&response_key(), &mut refusal);
+        let unknown = (0..=u8::MAX).filter(|code| !(1..=4).contains(code)).map(|code| (0, code));
+        let reserved = (1..4).flat_map(|at| (0..8).map(move |bit| (at, 1 << bit)));
+        for (at, value) in unknown.chain(reserved) {
+            let honest = Request::new(Command::Fetch, prepared().0, &[0x44; REQUEST_BODY_LEN]);
+            let mut cell = Plaintext::zeroed();
+            cell.as_mut_bytes().copy_from_slice(honest.as_bytes());
+            cell.as_mut_bytes()[at] = value;
+
+            let RequestParts { command, surb, .. } = received(Request::from_plaintext(cell));
+            assert_eq!(command, Err(MalformedRequest), "byte {at}: {value}");
+            assert!(surb.to_bytes().as_bytes() == prepared().0.to_bytes().as_bytes());
+            let sent = builder(&FakeSuite::default())
+                .respond(surb, &Response::refusal_of_malformed_request())
+                .unwrap();
+            assert_eq!(sent.first_hop, id(HopPosition::First));
+            assert!(sent.wire[HEADER_AT..PAYLOAD_AT] == prepared().0.header[..]);
+            assert!(sent.wire[PAYLOAD_AT..] == refusal, "byte {at}: {value}");
+        }
     }
 
     /// SW-038. An identifier that nobody waits for harms nobody.

@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
     let mut rng = rng();
     let outgoing =
-        FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), &mut rng).unwrap();
+        FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), request(), &mut rng).unwrap();
     assert_eq!(outgoing.first_hop, id(HopPosition::First));
     let mut wire = outgoing.wire;
     let [mixes @ .., edge] = HopPosition::ALL;
@@ -57,18 +57,6 @@ fn the_builder_agrees_with_a_frame_composed_by_hand() {
     assert!(wrap(&mut rng()) == ByHand::honest(HopPosition::First).build(&mut rng()));
 }
 
-/// SW-033, trap M06. At every hop, not only when they leave: nothing but
-/// prefix and destination links two sendings of the same request.
-#[test]
-fn two_sendings_of_a_request_share_nothing_but_prefix_and_destination() {
-    let mut rng = rng();
-    let [first, second] = [(); 2].map(|()| journey(&mut rng));
-    for (a, b) in first.iter().zip(&second) {
-        assert!(a[..HEADER_AT] == b[..HEADER_AT]);
-        assert!(!share_a_block(&a[HEADER_AT..], &b[HEADER_AT..]));
-    }
-}
-
 #[test]
 fn what_enters_a_mix_and_what_leaves_it_share_only_the_prefix() {
     let wires = journey(&mut rng());
@@ -93,7 +81,7 @@ fn start_of_next() -> UnixTime {
 /// A frame for the first mix, built for the epoch after `NOW`.
 fn next_wire() -> Box<[u8; FRAME_LEN]> {
     let route = route_with(|position| next_key(position).public_key());
-    FrameBuilder::new(PostQuantumSuite).wrap(NEXT, &route, &request(), &mut rng()).unwrap().wire
+    FrameBuilder::new(PostQuantumSuite).wrap(NEXT, &route, request(), &mut rng()).unwrap().wire
 }
 
 /// SW-022. The node is never rebuilt, so its replay tags survive the arrival of
