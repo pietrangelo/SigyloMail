@@ -25,7 +25,10 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 | ✅ | The tag is registered only after the header is authenticated, and the payload is opened only after the registration. The type `Opened` prevents skipping the step | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
 | ✅ | The core builds the DELIVER frame: epoch of the opened frame, `surb_id` and zeros as destination, header all new from the generator, payload as it is and unchecked (§6.5) | `a_reply_leaves_as_a_deliver_frame_for_its_session`, `a_reply_keeps_the_epoch_of_its_frame`, `a_reply_carries_only_new_filler_in_its_header`, `a_changed_payload_reaches_the_client_as_it_is` |
 | ✅ | The mailbox reaches command, SURB and body only through `Delivery::into_parts`, which fails if the epoch of the SURB is not that of the frame (SW-047, first half) | `a_surb_of_another_epoch_makes_command_and_surb_unreachable`, `a_malformed_request_with_a_foreign_surb_gets_no_answer`, `the_surb_is_compared_with_the_frame_and_not_with_the_clock`; `compile_fail` examples of `Delivery` |
-| ✅ | A SURB cannot be used for two requests: no `Clone`, and `Request::new` consumes it (SW-038) | `compile_fail` examples of `Surb` |
+| ✅ | The same `Surb` value cannot go into two requests: no `Clone`, and `Request::new` consumes it (SW-038) | `compile_fail` examples of `Surb` |
+| ⚠️ | The types do not stop whoever copies a SURB through its bytes or its public fields, or a request through its bytes. The mailbox then sees one SURB twice | `core/surb.rs`, `core/request.rs` |
+| ✅ | A malformed request (unknown `op`, zero included, or any single bit of bytes 1–3) still gives its SURB, so the mailbox can refuse it. The refusal is `80 02 00 00` and then zeros, and names no command (SW-037) | `a_malformed_request_is_delivered_with_its_reply_block`, `a_malformed_request_is_refused_with_op_zero_and_nothing_else`, `a_response_to_a_command_names_it` |
+| ✅ | The client reads a response with `op` zero as malformed, whatever its status (SW-037) | `a_response_with_op_zero_is_malformed_to_the_client` |
 | ✅ | A malformed response has a single error, without a cause, and a request is never read as a response | `core/response.rs` |
 | 👁 | Unpadding always reads the whole block and compares with `subtle`. The actual timing has not been measured | `core/padding.rs` |
 | ⚠️ | The total time of `accept` reveals at which step it stopped, because every step costs more. Whoever observes the node closely can tell a replay from a forgery. Never answering hides this on the network, not on the same machine | `application/ingress.rs` |
@@ -65,6 +68,7 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 - **The caller brings the new keys**, with `NodeIngress::install_key`, before their epoch opens. Without a key, every frame of that epoch is discarded.
 - **Without traffic**, `NodeIngress::advance_to` must be called at least once per epoch, otherwise expired keys stay in memory.
 - **The first hop of a SURB is not checked here** (SW-047, second half). The core does not have the epoch document: the node MUST check that it is an L1 mix of that epoch before running the command.
+- **Refusing is up to the node.** The core tells it that a request is malformed and builds the refusal. That the node then runs nothing and sends it (SW-037) is not covered here.
 - **The wait of the mailbox** (SW-048) is up to the node.
 - **Sessions are up to the node.** `Admitted::DeliverToClient` names one that may be unknown or closed: the caller drops the reply and stays silent.
 - **The content of a response is not judged here.** That it answers the command that was sent, and that the unused tail of its body is zero (SW-037), are checks of the client, still to be written.

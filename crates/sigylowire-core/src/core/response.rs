@@ -43,10 +43,12 @@ pub struct MalformedResponse;
 /// `command with the high bit set (1) | status (1) | reserved (2) | body`.
 ///
 /// The high bit keeps the two apart: the bytes of a request are never a response.
+/// It stands alone, without a command, in the refusal of a malformed request.
+///
 /// The body is not judged here, because its meaning depends on the command. Nor is
 /// the command: whoever sent the request checks that this is an answer to it.
 pub struct Response {
-    command: Command,
+    command: Option<Command>,
     status: Status,
     cell: Plaintext<REQUEST_LEN>,
 }
@@ -56,14 +58,18 @@ impl Response {
     #[must_use]
     pub fn new(command: Command, status: Status, body: &[u8; RESPONSE_BODY_LEN]) -> Self {
         let codes = [command as u8 | RESPONSE_BIT, status as u8, 0, 0];
-        Self { command, status, cell: Plaintext::from_parts(&[&codes, body]) }
+        Self { command: Some(command), status, cell: Plaintext::from_parts(&[&codes, body]) }
     }
 
-    /// The answer to a request that is malformed, whatever is wrong with it.
+    /// The answer to a request that is malformed, whatever is wrong with it (SW-037).
+    ///
+    /// It names no command and its body is zero. The client does not read it as a
+    /// response: [`from_plaintext`](Self::from_plaintext) rejects it.
     #[must_use]
     pub fn refusal_of_malformed_request() -> Self {
-        // Not implemented yet: the first byte must be the high bit alone.
-        Self::new(Command::Deposit, Status::Refused, &[0; RESPONSE_BODY_LEN])
+        let status = Status::Refused;
+        let codes = [RESPONSE_BIT, status as u8, 0, 0];
+        Self { command: None, status, cell: Plaintext::from_parts(&[&codes]) }
     }
 
     /// Reads a response from an authenticated payload.
@@ -71,15 +77,17 @@ impl Response {
     /// # Errors
     ///
     /// [`MalformedResponse`] for an unknown command or status, for the code of a
-    /// request, and for a reserved byte that is not zero.
+    /// request, for the refusal of a malformed request, and for a reserved byte that
+    /// is not zero.
     pub fn from_plaintext(cell: Plaintext<REQUEST_LEN>) -> Result<Self, MalformedResponse> {
         let [command, status, 0, 0, ..] = cell.as_bytes() else {
             return Err(MalformedResponse);
         };
-        // The code of a request gains the bit here, and is then unknown.
+        // The code of a request gains the bit here, and is then unknown. The bit
+        // alone becomes zero, which is no command.
         let command = Command::from_code(command ^ RESPONSE_BIT).ok_or(MalformedResponse)?;
         let status = Status::from_code(*status).ok_or(MalformedResponse)?;
-        Ok(Self { command, status, cell })
+        Ok(Self { command: Some(command), status, cell })
     }
 
     /// The encoded response.
@@ -88,10 +96,11 @@ impl Response {
         self.cell.as_bytes()
     }
 
-    /// The command that is answered.
+    /// The command that is answered. `None` only for
+    /// [`refusal_of_malformed_request`](Self::refusal_of_malformed_request).
     #[must_use]
     pub const fn command(&self) -> Option<Command> {
-        Some(self.command)
+        self.command
     }
 
     /// How it went.

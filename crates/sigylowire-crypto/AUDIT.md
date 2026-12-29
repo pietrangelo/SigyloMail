@@ -28,6 +28,9 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 | ✅ | One changed bit in the payload makes the whole content random (SW-036) | `one_flipped_bit_makes_the_whole_payload_random` |
 | ✅ | SURB, response frame, every hop, DELIVER payload and its opening match those of a Python implementation written from the RFC | `tests/reply_vector.rs` |
 | ✅ | A request and its response cross eight nodes with this suite, also in the two worst cases of §5.1 | `a_request_crosses_the_network_and_its_response_comes_back`, `the_two_worst_round_trips_of_the_specification_succeed` |
+| ✅ | A request sent again with its own SURB shares only prefix and destination with the first, at all eight hops. The first mixes accept both, and both responses open (SW-033, SW-088) | `a_request_sent_again_with_its_own_surb_shares_nothing_with_the_first` |
+| ⚠️ | A client that copies a request through its bytes gets a single reply, and the two reply frames share their header. The types do not prevent it | `a_request_copied_through_its_bytes_gets_one_reply_and_links_the_two` |
+| ✅ | The refusal of a malformed request crosses the way back. For the client it is a lost response: nothing comes out and the keys are gone (SW-037, SW-038) | `malformed_request_is_refused_with_op_zero` |
 | ✅ | A payload changed by any node of the way back, gateway included, does not open at the client | `a_mark_in_the_payload_is_seen_only_by_the_client`, `a_payload_changed_by_the_gateway_does_not_open` |
 | 👁 | Every error of `hkdf` and `lioness-rs` becomes `SuiteFailure`: no key of zeros and no unencrypted payload | `kdf.rs`, `payload.rs` |
 

@@ -162,7 +162,8 @@ impl Delivery {
 
 /// What a request contains, once its reply block has been checked.
 pub struct RequestParts {
-    /// What is asked. If malformed, the mailbox answers with a refusal.
+    /// What is asked. If malformed, the mailbox runs nothing and answers with
+    /// [`Response::refusal_of_malformed_request`](crate::Response::refusal_of_malformed_request).
     pub command: Result<Command, MalformedRequest>,
     /// How to answer, once.
     pub surb: Surb,
