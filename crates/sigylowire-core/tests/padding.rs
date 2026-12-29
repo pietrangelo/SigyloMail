@@ -1,4 +1,4 @@
-//! Deterministic padding and its strict inverse.
+//! SW-039: deterministic padding and its strict inverse.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 mod support;

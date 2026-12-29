@@ -1,18 +1,18 @@
 use std::fmt;
 
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Decrypted bytes of fixed size.
 ///
 /// They live on the heap, so that moving them leaves no copies behind, and are
 /// wiped on drop. There is no `Clone`, and `Debug` shows nothing.
-pub struct Plaintext<const N: usize>(Box<[u8; N]>);
+pub struct Plaintext<const N: usize>(Box<Zeroizing<[u8; N]>>);
 
 impl<const N: usize> Plaintext<N> {
     /// All zeros, for a cipher to decrypt into.
     #[must_use]
     pub fn zeroed() -> Self {
-        Self(Box::new([0; N]))
+        Self(Box::new(Zeroizing::new([0; N])))
     }
 
     /// Joins `parts`, then zeros up to `N`. Bytes beyond `N` are ignored:
@@ -34,12 +34,6 @@ impl<const N: usize> Plaintext<N> {
     /// The bytes, for a cipher to work in place.
     pub fn as_mut_bytes(&mut self) -> &mut [u8; N] {
         &mut self.0
-    }
-}
-
-impl<const N: usize> Drop for Plaintext<N> {
-    fn drop(&mut self) {
-        self.0.zeroize();
     }
 }
 

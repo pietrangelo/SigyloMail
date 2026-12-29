@@ -62,12 +62,12 @@ pub enum DiscardReason {
     /// Valid on a link with clients, not between nodes.
     #[error("frame kind not allowed on this link")]
     WrongKind,
-    /// Too old, or too far ahead.
-    #[error("epoch outside the accepted window")]
-    OutsideWindow,
     /// Another node must open it.
     #[error("frame addressed to another node")]
     NotForThisNode,
+    /// Too old, or too far ahead.
+    #[error("epoch outside the accepted window")]
+    OutsideWindow,
     /// Forged, altered, or meant for another key.
     #[error(transparent)]
     Authentication(#[from] AuthenticationFailed),
@@ -79,10 +79,14 @@ pub enum DiscardReason {
 /// Decides, frame by frame, what a node admits from other nodes.
 ///
 /// The order of the checks is the point:
-/// 1. size, prefix, epoch and destination, which are cheap and already public;
-/// 2. authentication, before anything is remembered, so that forged frames can
+/// 1. size, prefix, destination and epoch, which are cheap and already public;
+/// 2. the header, before anything is remembered, so that forged frames can
 ///    neither fill the replay guard nor burn someone else's tag;
-/// 3. freshness, before anything is released.
+/// 3. freshness, before the payload is touched;
+/// 4. the payload. A copy of a genuine frame with a changed payload does burn
+///    its tag: whoever can do that on the way could also just drop the frame.
+///
+/// Limiting the rate of each link comes before all this and is up to the caller.
 pub struct NodeIngress<O, G> {
     id: NodeId,
     opener: O,
@@ -112,15 +116,15 @@ impl<O: FrameOpener, G: ReplayGuard> NodeIngress<O, G> {
         if frame.kind != Kind::Mix {
             return Err(DiscardReason::WrongKind.into());
         }
-        if !self.window.accepts(frame.epoch) {
-            return Err(DiscardReason::OutsideWindow.into());
-        }
         if frame.dest != self.id.as_bytes() {
             return Err(DiscardReason::NotForThisNode.into());
         }
-        let action = self.opener.open(&frame)?.accept(&mut self.guard)?;
+        if !self.window.accepts(frame.epoch) {
+            return Err(DiscardReason::OutsideWindow.into());
+        }
+        let instructions = self.opener.open_header(&frame)?.accept(&mut self.guard)?;
 
-        Ok(match action {
+        Ok(match self.opener.open_payload(instructions, &frame)? {
             Action::Forward(forward) => Admitted::Forward(forward),
             Action::Deliver(plaintext) => Admitted::Deliver {
                 epoch: frame.epoch,

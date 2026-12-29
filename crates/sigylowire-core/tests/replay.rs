@@ -1,5 +1,5 @@
 //! Epoch window and in-memory replay guard.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 mod support;
 
@@ -36,6 +36,7 @@ fn senders_move_to_the_next_epoch_ten_minutes_early() {
     assert_eq!(Epoch::for_sending(time(-600)), E);
 }
 
+/// SW-020.
 #[test]
 fn an_epoch_is_accepted_from_15_minutes_before_to_15_minutes_after() {
     let at = |offset| accepted_by(&EpochWindow::starting_at(time(offset)));
@@ -43,6 +44,21 @@ fn an_epoch_is_accepted_from_15_minutes_before_to_15_minutes_after() {
     assert_eq!(at(-900), [9, 10]);
     assert_eq!(at(899), [9, 10]);
     assert_eq!(at(900), [10]);
+}
+
+/// SW-021. Every second of two epochs, client and node each up to 120 s off, and
+/// a round trip of up to 1,200 s.
+#[test]
+fn a_frame_sent_by_the_rule_is_accepted_for_the_whole_round_trip() {
+    for sent in 0..7_200 {
+        for client_error in [-120, 0, 120] {
+            let epoch = Epoch::for_sending(time(sent + client_error));
+            for (trip, node_error) in [(0, -120), (0, 120), (1_200, -120), (1_200, 120)] {
+                let node = EpochWindow::starting_at(time(sent + trip + node_error));
+                assert!(node.accepts(epoch), "sent {sent}, {client_error}, {trip}, {node_error}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -62,7 +78,7 @@ fn the_window_saturates_at_both_ends_of_time() {
     assert!(!last.accepts(Epoch::new(0)));
 }
 
-/// Trappola D03. Before the restart the node could have accepted 9 and 10.
+/// SW-042 (trappola D03). Before the restart the node could have accepted 9 and 10.
 #[test]
 fn restarting_without_history_refuses_every_epoch_already_open() {
     let mut window = EpochWindow::resuming_without_history(time(0));
@@ -82,7 +98,7 @@ fn a_tag_is_fresh_once_per_epoch() {
     assert_eq!(guard.register(Epoch::new(11), tag(1)), Ok(()));
 }
 
-/// Trappola A02.
+/// SW-041 (trappola A02).
 #[test]
 fn a_full_epoch_refuses_new_tags_and_forgets_none() {
     let mut guard = guard(2);
@@ -98,6 +114,7 @@ fn a_forgotten_epoch_stays_closed_and_later_ones_keep_their_tags() {
     let mut guard = guard(8);
     guard.register(E, tag(1)).unwrap();
     guard.register(Epoch::new(11), tag(1)).unwrap();
+    assert_eq!(guard.remembered(), 2);
     guard.forget_before(Epoch::new(11));
     guard.forget_before(E);
     assert_eq!(guard.register(E, tag(1)), Err(ReplayError::EpochClosed));

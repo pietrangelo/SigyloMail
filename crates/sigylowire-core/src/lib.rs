@@ -7,8 +7,8 @@
 //! and [`ReplayGuard`].
 //!
 //! ```text
-//! bytes -> Frame::parse -> epoch, destination -> FrameOpener -> ReplayGuard
-//!       -> forward to the next hop, or hand the request to the mailbox
+//! bytes -> Frame::parse -> destination, epoch -> open header -> ReplayGuard
+//!       -> open payload -> forward it, or hand the request to the mailbox
 //! ```
 
 mod epoch;
@@ -25,9 +25,9 @@ pub use epoch::{Epoch, EpochWindow, UnixTime};
 pub use frame::{Frame, FrameError, Kind};
 pub use ingress::{Admitted, DiscardReason, Discarded, NodeIngress};
 pub use layout::{
-    BLOB_PLAINTEXT_LEN, EPOCH_SECONDS, FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, MAX_HOPS,
-    NODE_ID_LEN, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, PREFIX_LEN, REPLAY_TAG_LEN, REQUEST_BODY_LEN,
-    REQUEST_LEN, SURB_LEN,
+    BLOB_PLAINTEXT_LEN, EPOCH_SECONDS, FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, MAX_HOP_DELAY_MS,
+    MAX_HOPS, NODE_ID_LEN, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, PREFIX_LEN, REPLAY_TAG_LEN,
+    REQUEST_BODY_LEN, REQUEST_LEN, SURB_LEN,
 };
 pub use opener::{Action, AuthenticationFailed, Forward, FrameOpener, HopDelay, NodeId, Opened};
 pub use padding::{Content, PaddingError};

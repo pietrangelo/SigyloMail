@@ -5,29 +5,49 @@ use thiserror::Error;
 use crate::{
     epoch::Epoch,
     frame::Frame,
-    layout::{FRAME_LEN, NODE_ID_LEN, REQUEST_LEN},
+    layout::{FRAME_LEN, MAX_HOP_DELAY_MS, NODE_ID_LEN, REQUEST_LEN},
     plaintext::Plaintext,
     replay::{ReplayError, ReplayGuard, ReplayTag},
 };
 
-/// Port: removes this node's layer of encryption.
+/// Port: removes this node's layer of encryption, in two steps.
 ///
-/// Implementations uphold what the rest of the pipeline relies on:
-/// - nothing is returned unless this node's header layer is authentic together
-///   with [`Frame::prefix`]. A KEM that decapsulates proves nothing by itself:
-///   only the layer's AEAD does;
-/// - [`Action::Deliver`] is returned only if the payload is authentic too, that
-///   is, if it opens with [`PAYLOAD_CHECK_LEN`](crate::PAYLOAD_CHECK_LEN) zeros.
-///   A forwarding hop cannot check the payload, so it does not have to;
+/// The replay check sits between them, because the payload may be decrypted only
+/// for a frame that is new. Implementations uphold what the pipeline relies on:
+/// - [`open_header`](Self::open_header) succeeds only if this node's layer is
+///   authentic together with [`Frame::prefix`]. A KEM that decapsulates proves
+///   nothing by itself: only the layer's MAC does;
 /// - the replay tag is derived from the hop's KEM secret. It must not depend on
-///   the header's filler or on the payload, which anyone on the way can change.
+///   the header's filler or on the payload, which anyone on the way can change;
+/// - `open_payload` returns [`Action::Deliver`] only if the payload opens with
+///   [`PAYLOAD_CHECK_LEN`](crate::PAYLOAD_CHECK_LEN) zeros. A forwarding hop
+///   cannot check the payload, so it does not have to.
 pub trait FrameOpener {
-    /// Authenticates and decrypts one layer.
+    /// What the header yields: routing instructions and payload key. It should
+    /// wipe itself on drop.
+    type Instructions;
+
+    /// Authenticates and decrypts this node's header layer.
     ///
     /// # Errors
     ///
     /// [`AuthenticationFailed`], without saying which check failed.
-    fn open(&self, frame: &Frame<'_>) -> Result<Opened, AuthenticationFailed>;
+    fn open_header(
+        &self,
+        frame: &Frame<'_>,
+    ) -> Result<Opened<Self::Instructions>, AuthenticationFailed>;
+
+    /// Decrypts one layer of the payload and carries out the instructions.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthenticationFailed`] if this is the last hop and the payload was
+    /// changed on the way.
+    fn open_payload(
+        &self,
+        instructions: Self::Instructions,
+        frame: &Frame<'_>,
+    ) -> Result<Action, AuthenticationFailed>;
 
     /// Destroys the private keys of every epoch before `oldest`.
     fn forget_before(&mut self, oldest: Epoch);
@@ -38,32 +58,32 @@ pub trait FrameOpener {
 #[error("authentication failed")]
 pub struct AuthenticationFailed;
 
-/// An authentic frame that may still be a replay.
+/// An authentic header that may still belong to a replay.
 ///
-/// Its action is out of reach until a [`ReplayGuard`] has registered the tag, so
-/// no caller can forward or deliver a frame and forget the check.
-pub struct Opened {
+/// Its instructions are out of reach until a [`ReplayGuard`] has registered the
+/// tag, so no caller can go on with a frame and forget the check.
+pub struct Opened<I> {
     epoch: Epoch,
     replay_tag: ReplayTag,
-    action: Action,
+    instructions: I,
 }
 
-impl Opened {
+impl<I> Opened<I> {
     /// What a [`FrameOpener`] found. `epoch` is the one just authenticated: a
     /// tag filed under another epoch would not stop a replay.
     #[must_use]
-    pub const fn new(epoch: Epoch, replay_tag: ReplayTag, action: Action) -> Self {
-        Self { epoch, replay_tag, action }
+    pub const fn new(epoch: Epoch, replay_tag: ReplayTag, instructions: I) -> Self {
+        Self { epoch, replay_tag, instructions }
     }
 
-    /// Registers the frame and, if it is new, releases its action.
+    /// Registers the frame and, if it is new, releases its instructions.
     ///
     /// # Errors
     ///
-    /// The guard's [`ReplayError`]; the action is destroyed.
-    pub fn accept(self, guard: &mut impl ReplayGuard) -> Result<Action, ReplayError> {
+    /// The guard's [`ReplayError`]; the instructions are dropped.
+    pub fn accept(self, guard: &mut impl ReplayGuard) -> Result<I, ReplayError> {
         guard.register(self.epoch, self.replay_tag)?;
-        Ok(self.action)
+        Ok(self.instructions)
     }
 }
 
@@ -93,24 +113,23 @@ impl NodeId {
     }
 }
 
-/// How long a mix holds a frame, never beyond the network's maximum.
+/// How long a mix holds a frame, never beyond [`MAX_HOP_DELAY_MS`].
 ///
-/// The sender chooses it, so without a limit it could make a node keep frames
-/// for ever.
+/// The sender chooses it: without a limit, a few clients could fill the pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HopDelay(Duration);
+pub struct HopDelay(u32);
 
 impl HopDelay {
-    /// The delay, or `None` beyond `max`.
+    /// The delay, or `None` beyond the maximum.
     #[must_use]
-    pub fn new(delay: Duration, max: Duration) -> Option<Self> {
-        (delay <= max).then_some(Self(delay))
+    pub const fn from_millis(millis: u32) -> Option<Self> {
+        if millis <= MAX_HOP_DELAY_MS { Some(Self(millis)) } else { None }
     }
 
     /// The delay.
     #[must_use]
     pub const fn get(self) -> Duration {
-        self.0
+        Duration::from_millis(self.0 as u64)
     }
 }
 

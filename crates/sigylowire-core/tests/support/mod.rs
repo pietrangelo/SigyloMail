@@ -5,10 +5,8 @@
 //! hop and the payload only at the last one.
 //!
 //! Only the first header layer means something, as at the last hop of a route:
-//! unique (4) | role (1) | ... | MAC (16). The rest is filler.
+//! unique (4) | role (1) | ... | tag (16). The rest is filler.
 #![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
-
-use std::time::Duration;
 
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit,
@@ -28,7 +26,7 @@ use sigylowire_core::{
 pub const NOW: Epoch = Epoch::new(1_000);
 pub const NODE: NodeId = NodeId::new([7; NODE_ID_LEN]);
 pub const NEXT_HOP: NodeId = NodeId::new([9; NODE_ID_LEN]);
-pub const HOP_DELAY: Duration = Duration::from_millis(250);
+pub const HOP_DELAY_MS: u32 = 250;
 const MAC_AT: usize = HEADER_LAYER_LEN - 16;
 const DELIVER: u8 = 0;
 const FORWARD: u8 = 1;
@@ -111,7 +109,9 @@ impl TestHop {
 }
 
 impl FrameOpener for TestHop {
-    fn open(&self, frame: &Frame<'_>) -> Result<Opened, AuthenticationFailed> {
+    type Instructions = u8;
+
+    fn open_header(&self, frame: &Frame<'_>) -> Result<Opened<u8>, AuthenticationFailed> {
         let nonce = Nonce::<ChaCha20Poly1305>::default();
         let tag = |bytes: &[u8]| Tag::<ChaCha20Poly1305>::try_from(bytes).unwrap();
         let header = frame.header;
@@ -123,28 +123,32 @@ impl FrameOpener for TestHop {
                 &tag(&header[MAC_AT..HEADER_LAYER_LEN]),
             )
             .map_err(|_| AuthenticationFailed)?;
-        let action = if header[4] == FORWARD {
+        let replay_tag = self.derive::<REPLAY_TAG_LEN>(header, b"test replay");
+        Ok(Opened::new(frame.epoch, ReplayTag::new(replay_tag), header[4]))
+    }
+
+    fn open_payload(&self, role: u8, frame: &Frame<'_>) -> Result<Action, AuthenticationFailed> {
+        let action = if role == FORWARD {
             Action::Forward(Forward {
                 next: NEXT_HOP,
-                delay: HopDelay::new(HOP_DELAY, HOP_DELAY).unwrap(),
+                delay: HopDelay::from_millis(HOP_DELAY_MS).unwrap(),
                 wire: frame.to_bytes(),
             })
         } else {
             let (check, sealed) = frame.payload.split_at(PAYLOAD_CHECK_LEN);
             let mut plaintext = Plaintext::zeroed();
             plaintext.as_mut_bytes().copy_from_slice(sealed);
-            self.cipher(header, b"test payload")
+            self.cipher(frame.header, b"test payload")
                 .decrypt_inout_detached(
-                    &nonce,
+                    &Nonce::<ChaCha20Poly1305>::default(),
                     &[],
                     plaintext.as_mut_bytes().as_mut_slice().into(),
-                    &tag(check),
+                    &Tag::<ChaCha20Poly1305>::try_from(check).unwrap(),
                 )
                 .map_err(|_| AuthenticationFailed)?;
             Action::Deliver(plaintext)
         };
-        let replay_tag = self.derive::<REPLAY_TAG_LEN>(header, b"test replay");
-        Ok(Opened::new(frame.epoch, ReplayTag::new(replay_tag), action))
+        Ok(action)
     }
 
     fn forget_before(&mut self, _: Epoch) {}

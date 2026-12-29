@@ -2,7 +2,7 @@
 
 Run from this directory: python3 generate.py
 """
-DEST, HEADER, PAYLOAD, BLOB_PLAINTEXT = 32, 4704, 11640, 6104
+DEST, HEADER, PAYLOAD, BLOB_PLAINTEXT = 32, 4768, 11576, 6104
 
 frame = bytes([1, 1, 1, 0]) + bytes([1, 2, 3, 4])            # version, MIX, suite, flags, epoch
 frame += bytes(range(0xA0, 0xA0 + DEST))

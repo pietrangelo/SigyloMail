@@ -11,13 +11,13 @@ mod support;
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Mutex, thread, time::Duration};
 
 use sigylowire_core::{
-    Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochWindow,
+    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochWindow,
     FRAME_LEN, Frame, FrameError, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay,
     MalformedRequest, NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN, ReplayError, ReplayGuard,
     ReplayTag, Request, SURB_LEN, UnixTime,
 };
 use support::{
-    HOP_DELAY, NEXT_HOP, NODE, NOW, TestHop, guard, middle_of, node, node_with, request,
+    HOP_DELAY_MS, NEXT_HOP, NODE, NOW, TestHop, Wire, guard, middle_of, node, node_with, request,
 };
 
 const HEADER_AT: usize = PREFIX_LEN + NODE_ID_LEN;
@@ -52,6 +52,12 @@ fn delivered(outcome: Result<Admitted, Discarded>) -> (Epoch, Request) {
     }
 }
 
+fn flipped(wire: &Wire, bit: usize) -> Wire {
+    let mut wire = wire.clone();
+    wire[bit / 8] ^= 1 << (bit % 8);
+    wire
+}
+
 fn reason(outcome: Result<Admitted, Discarded>) -> DiscardReason {
     outcome.unwrap_err().reason()
 }
@@ -79,7 +85,7 @@ fn every_command_round_trips_from_client_to_node() {
     }
 }
 
-/// The mailbox must answer these with a refusal, so the reply block survives.
+/// SW-037. The mailbox must answer these with a refusal, so the reply block survives.
 #[test]
 fn a_malformed_request_is_delivered_with_its_reply_block() {
     let hop = TestHop::new(7);
@@ -101,7 +107,7 @@ fn a_transit_frame_is_forwarded_once() {
     match node.accept(now(), &wire[..]).unwrap() {
         Admitted::Forward(forward) => {
             assert_eq!(forward.next, NEXT_HOP);
-            assert_eq!(forward.delay.get(), HOP_DELAY);
+            assert_eq!(Some(forward.delay), HopDelay::from_millis(HOP_DELAY_MS));
             assert!(forward.wire == wire);
         }
         Admitted::Deliver { .. } => panic!("expected a forward"),
@@ -119,26 +125,15 @@ fn a_truncated_frame_is_discarded() {
     );
 }
 
-/// Trappola D01. Exhaustive over every bit, at the last hop of a route. A flip
-/// anywhere but in the filler is discarded and leaves no trace: the genuine
-/// frame is still accepted afterwards. The filler is authenticated by nobody, so
-/// changing it must not make a second copy look new.
+/// SW-030, SW-031, SW-034, SW-040 (trappola D01). Exhaustive over every bit of
+/// prefix, destination and own header layer: a flip is discarded and leaves no
+/// trace, so the genuine frame is still accepted afterwards.
 #[test]
-fn no_single_bit_flip_gets_a_frame_through_twice() {
+fn a_flip_in_any_authenticated_bit_is_discarded_and_burns_nothing() {
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     let mut node = node();
-    let mut wire = genuine.clone();
-    let mut reason_with_flip = |node: &mut NodeIngress<_, _>, bit: usize| {
-        wire[bit / 8] ^= 1 << (bit % 8);
-        let reason = reason(node.accept(now(), &wire[..]));
-        wire[bit / 8] ^= 1 << (bit % 8);
-        reason
-    };
-    let (filler, authenticated): (Vec<_>, Vec<_>) =
-        (0..FRAME_LEN * 8).partition(|bit| (FILLER_AT..PAYLOAD_AT).contains(&(bit / 8)));
-
-    for bit in authenticated {
-        let reason = reason_with_flip(&mut node, bit);
+    for bit in 0..FILLER_AT * 8 {
+        let reason = reason(node.accept(now(), &flipped(&genuine, bit)[..]));
         match bit / 8 {
             1 => assert!(matches!(
                 reason,
@@ -151,12 +146,40 @@ fn no_single_bit_flip_gets_a_frame_through_twice() {
         }
     }
     assert!(node.accept(now(), &genuine[..]).is_ok());
-    for bit in filler {
-        assert_eq!(reason_with_flip(&mut node, bit), REPLAYED);
+}
+
+/// SW-035. The filler is authenticated by nobody, so changing it is not detected.
+/// It must not make a second copy look new either. Exhaustive over its bits.
+#[test]
+fn a_flip_in_the_filler_does_not_make_a_copy_look_new() {
+    let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
+    let mut node = node();
+    assert!(node.accept(now(), &flipped(&genuine, FILLER_AT * 8)[..]).is_ok());
+    for bit in FILLER_AT * 8..PAYLOAD_AT * 8 {
+        assert_eq!(reason(node.accept(now(), &flipped(&genuine, bit)[..])), REPLAYED);
     }
 }
 
-/// Trappola D07. The known limit of layered routing: a hop that only forwards
+/// SW-036. Exhaustive over the payload, at the last hop. Each copy is authentic
+/// up to its header, so each needs a node that has not seen the frame.
+#[test]
+fn a_flip_in_any_payload_bit_is_discarded_on_delivery() {
+    let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
+    for bit in PAYLOAD_AT * 8..FRAME_LEN * 8 {
+        assert_eq!(reason(node().accept(now(), &flipped(&genuine, bit)[..])), FORGED);
+    }
+}
+
+/// The order of section 6.7: the tag is registered before the payload is opened.
+#[test]
+fn a_copy_with_a_changed_payload_burns_the_tag() {
+    let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
+    let mut node = node();
+    assert_eq!(reason(node.accept(now(), &flipped(&genuine, PAYLOAD_AT * 8)[..])), FORGED);
+    assert_eq!(reason(node.accept(now(), &genuine[..])), REPLAYED);
+}
+
+/// SW-036 (trappola D07). The known limit of layered routing: a hop that only forwards
 /// vouches for its header. A changed payload travels on until the last hop.
 #[test]
 fn a_transit_hop_detects_a_flip_in_the_header_but_not_in_the_payload() {
@@ -228,33 +251,61 @@ fn advancing_the_clock_frees_capacity() {
     }
 }
 
-/// The specification ties the two: tags may go only with the epoch's keys.
-#[test]
-fn closing_an_epoch_destroys_its_keys_too() {
-    struct KeyRing(Rc<Cell<Option<Epoch>>>);
-    impl FrameOpener for KeyRing {
-        fn open(&self, _: &Frame<'_>) -> Result<Opened, AuthenticationFailed> {
-            Err(AuthenticationFailed)
-        }
-        fn forget_before(&mut self, oldest: Epoch) {
-            self.0.set(Some(oldest));
-        }
-    }
-    let oldest_key = Rc::new(Cell::new(None));
-    let opener = KeyRing(oldest_key.clone());
-    let mut node = NodeIngress::new(NODE, opener, guard(1), EpochWindow::starting_at(now()));
-    assert!(node.accept(middle_of(at(3)), &[]).is_err());
-    assert_eq!(oldest_key.get(), Some(at(3)));
+/// An opener that opens nothing and records how it was used.
+#[derive(Clone, Default)]
+struct Spy {
+    headers_opened: Rc<Cell<u32>>,
+    oldest_key: Rc<Cell<Option<Epoch>>>,
 }
 
+impl FrameOpener for Spy {
+    type Instructions = ();
+
+    fn open_header(&self, _: &Frame<'_>) -> Result<Opened<()>, AuthenticationFailed> {
+        self.headers_opened.set(self.headers_opened.get() + 1);
+        Err(AuthenticationFailed)
+    }
+    fn open_payload(&self, (): (), _: &Frame<'_>) -> Result<Action, AuthenticationFailed> {
+        Err(AuthenticationFailed)
+    }
+    fn forget_before(&mut self, oldest: Epoch) {
+        self.oldest_key.set(Some(oldest));
+    }
+}
+
+/// SW-022.
+#[test]
+fn closing_an_epoch_destroys_its_keys_together_with_its_tags() {
+    let spy = Spy::default();
+    let window = EpochWindow::starting_at(now());
+    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), window);
+    assert!(node.accept(middle_of(at(3)), &[]).is_err());
+    assert_eq!(spy.oldest_key.get(), Some(at(3)));
+}
+
+/// SW-032. Frames that public fields already rule out cost no private-key work.
+#[test]
+fn no_key_is_used_for_another_node_another_link_or_a_closed_epoch() {
+    let spy = Spy::default();
+    let window = EpochWindow::starting_at(now());
+    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), window);
+    let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
+    for bit in (0..HEADER_AT).map(|byte| byte * 8) {
+        assert!(node.accept(now(), &flipped(&genuine, bit)[..]).is_err());
+    }
+    assert_eq!(spy.headers_opened.get(), 0);
+    assert!(node.accept(now(), &genuine[..]).is_err());
+    assert_eq!(spy.headers_opened.get(), 1);
+}
+
+/// SW-044.
 #[test]
 fn a_hop_delay_never_exceeds_the_maximum() {
-    let max = Duration::from_secs(60);
-    assert_eq!(HopDelay::new(max, max).unwrap().get(), max);
-    assert_eq!(HopDelay::new(max + Duration::from_nanos(1), max), None);
+    assert_eq!(HopDelay::from_millis(600_000).unwrap().get(), Duration::from_secs(600));
+    assert_eq!(HopDelay::from_millis(600_001), None);
 }
 
-/// Trappola D02.
+/// SW-041. Trappola D02.
 #[test]
 fn concurrent_copies_of_one_frame_are_accepted_once() {
     let wire = TestHop::new(7).deposit(NOW, 1, b"x");
@@ -277,7 +328,7 @@ impl ReplayGuard for BrokenStore {
     fn forget_before(&mut self, _: Epoch) {}
 }
 
-/// Trappola M05. One frame per cause. Inside the node the causes differ; the
+/// SW-043 (trappola M05). One frame per cause. Inside the node the causes differ; the
 /// text that could end up in a reply or in a generic log does not.
 #[test]
 fn every_discard_cause_looks_the_same_from_outside() {
@@ -319,7 +370,7 @@ fn every_discard_cause_looks_the_same_from_outside() {
         ]
     );
     let outside: HashSet<_> = discards.iter().map(|d| format!("{d} / {d:?}")).collect();
-    assert_eq!(outside.len(), 1);
+    assert_eq!(outside, HashSet::from(["frame discarded / Discarded".to_owned()]));
     assert!(discards.iter().all(|d| std::error::Error::source(d).is_none()));
 }
 
