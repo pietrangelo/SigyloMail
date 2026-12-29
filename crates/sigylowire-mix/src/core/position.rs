@@ -1,0 +1,51 @@
+use sigylowire_core::HopsLeft;
+
+/// Where a node sits on the way of a request.
+///
+/// The topology fixes it, so it is no secret. It enters every key derivation: a
+/// layer built for another position does not authenticate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HopPosition {
+    /// The first mix, which receives frames from the gateway.
+    First = 1,
+    /// The second mix.
+    Second = 2,
+    /// The third mix, the last one that forwards.
+    Third = 3,
+    /// The node that hosts the mailbox. It delivers and never forwards.
+    Edge = 4,
+}
+
+impl HopPosition {
+    /// Every position, in the order in which a request meets them.
+    pub const ALL: [Self; 4] = [Self::First, Self::Second, Self::Third, Self::Edge];
+
+    /// The position counted from 1, as it enters the key derivation.
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// Header layers still closed after this node: 3, 2, 1, or `None` at the edge.
+    #[must_use]
+    pub const fn hops_left(self) -> Option<HopsLeft> {
+        None // STUB
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_are_numbered_from_one_in_the_order_of_the_route() {
+        assert_eq!(HopPosition::ALL.map(HopPosition::index), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn each_mix_leaves_one_layer_less_and_the_edge_none() {
+        let left = [HopsLeft::new(3), HopsLeft::new(2), HopsLeft::new(1), None];
+        assert_eq!(HopPosition::ALL.map(HopPosition::hops_left), left);
+    }
+}
