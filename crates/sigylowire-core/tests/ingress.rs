@@ -62,10 +62,7 @@ fn a_transit_frame_is_forwarded_once() {
         }
         Admitted::Deliver(_) => panic!("expected a forward"),
     }
-    assert_eq!(
-        reason(node.accept(NOW, &wire[..])),
-        DiscardReason::Replay(ReplayError::Replayed)
-    );
+    assert_eq!(reason(node.accept(NOW, &wire[..])), DiscardReason::Replay(ReplayError::Replayed));
 }
 
 #[test]
@@ -78,7 +75,7 @@ fn a_truncated_frame_is_discarded() {
     );
 }
 
-/// Exhaustive over every bit of the frame, against one node. Each change is
+/// Trappola D01. Exhaustive over every bit of the frame, against one node. Each change is
 /// discarded and none of them stops the genuine frame from being accepted later.
 #[test]
 fn every_single_bit_flip_is_discarded_on_delivery_and_leaves_no_trace() {
@@ -100,7 +97,7 @@ fn every_single_bit_flip_is_discarded_on_delivery_and_leaves_no_trace() {
     assert!(node.accept(NOW, &wire[..]).is_ok());
 }
 
-/// The known limit of Sphinx-like routing: a hop that only forwards vouches for
+/// Trappola D07. The known limit of Sphinx-like routing: a hop that only forwards vouches for
 /// the header. A changed body travels on and is caught at the delivering hop.
 #[test]
 fn a_transit_hop_detects_a_flip_in_the_header_but_not_in_the_body() {
@@ -189,6 +186,7 @@ fn advancing_the_clock_frees_capacity() {
     }
 }
 
+/// Trappola D02.
 #[test]
 fn concurrent_copies_of_one_frame_are_accepted_once() {
     let wire = TestHop::new(7).request(NOW, 1, b"x");
@@ -211,7 +209,7 @@ impl ReplayGuard for BrokenStore {
     fn forget_before(&mut self, _: Epoch) {}
 }
 
-/// One frame per cause. Inside the node the causes differ; the text that could
+/// Trappola M05. One frame per cause. Inside the node the causes differ; the text that could
 /// end up in a reply or in a generic error log does not.
 #[test]
 fn every_discard_cause_looks_the_same_from_outside() {
@@ -256,4 +254,14 @@ fn every_discard_cause_looks_the_same_from_outside() {
     let outside: HashSet<_> = discards.iter().map(|d| format!("{d} / {d:?}")).collect();
     assert_eq!(outside.len(), 1);
     assert!(discards.iter().all(|d| std::error::Error::source(d).is_none()));
+}
+
+#[test]
+fn debug_output_never_shows_route_or_request() {
+    let hop = TestHop::new(7);
+    let mut node = node();
+    let forward = node.accept(NOW, &hop.seal_transit(NOW, 1)[..]).unwrap();
+    let delivery = node.accept(NOW, &hop.request(NOW, 2, b"x")[..]).unwrap();
+    assert_eq!(format!("{forward:?}"), "Forward(Forward(<redacted>))");
+    assert_eq!(format!("{delivery:?}"), "Deliver(Delivery(<redacted>))");
 }

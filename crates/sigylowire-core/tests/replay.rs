@@ -46,7 +46,7 @@ fn the_window_saturates_at_both_ends_of_time() {
     assert!(!last.accepts(Epoch::new(0)));
 }
 
-/// Before the restart the node could already have accepted 9, 10 and 11.
+/// Trappola D03. Before the restart the node could already have accepted 9, 10 and 11.
 #[test]
 fn restarting_without_history_refuses_every_epoch_already_exposed() {
     let mut window = EpochWindow::resuming_without_history(E);
@@ -66,6 +66,7 @@ fn a_tag_is_fresh_once_per_epoch() {
     assert_eq!(guard.register(Epoch::new(11), tag(1)), Ok(()));
 }
 
+/// Trappola A02.
 #[test]
 fn a_full_epoch_refuses_new_tags_and_forgets_none() {
     let mut guard = guard(2);

@@ -36,10 +36,7 @@ fn every_length_but_the_exact_one_is_rejected() {
     let mut bytes = unhex(VECTOR);
     bytes.push(0);
     for actual in (0..=FRAME_LEN + 1).filter(|n| *n != FRAME_LEN) {
-        assert_eq!(
-            Frame::parse(&bytes[..actual]).unwrap_err(),
-            FrameError::WrongLength { actual }
-        );
+        assert_eq!(Frame::parse(&bytes[..actual]).unwrap_err(), FrameError::WrongLength { actual });
     }
 }
 
