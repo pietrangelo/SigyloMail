@@ -40,7 +40,7 @@ SigyloWire is an asynchronous messaging protocol similar to email: mailboxes, fo
 | Mixnet layers | X-Wing hybrid KEM for every hop, format in the style of Outfox | 1192 bytes of header per layer |
 | Frame size | 16384 bytes, the only one | about 43 MB per day upstream and 54 downstream with the standard profile |
 | Authorisation on slots | Hash preimages, no signatures | no mailbox shared between more than two people |
-| E2E | libsignal: PQXDH + Triple Ratchet | git dependency, external use not supported by Signal |
+| E2E | libsignal: PQXDH + Triple Ratchet | git dependency, external use not supported by Signal; identity authentication is not PQ (L10) |
 | Reads | One per slot, at a constant rate, on dummy flows too | delivery in tens of minutes, not in seconds |
 | Anti-spam | RSA blind tokens plus optional proof of work | the unforgeability of the tokens is not PQ |
 | Node admission | List signed by known authorities | network not open to everyone |
@@ -78,11 +78,11 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | A2 | Curious edge as gateway | IP and connection times | As A1. Does not see slots or contacts |
 | A3 | Curious edge as mailbox | Slots, blobs, arrival times | Does not see IPs or identities. Residual correlations between slots in §16 |
 | A4 | Coalition of edges and mixes | Everything the controlled nodes see | Protection as long as the route has at least one honest mix with sufficient traffic (§3.2) |
-| A5 | Active: replay, tagging, blocking, n−1 attack | Modifies, delays or discards frames | Replays and modifications give no information beyond the loss of the frame. The n−1 attack is detected only through the losses it causes to clients (SW-085, Q6), not prevented |
+| A5 | Active: replay, tagging, blocking, n−1 attack | Modifies, delays or discards frames | Replays and modifications give no information beyond the loss of the frame. The n−1 attack is detected only through the losses it causes to clients (SW-085, Q7), not prevented |
 | A6 | Sybil and DoS | Many fake clients or nodes | Fake nodes excluded by admission. Fake clients slowed down, not stopped |
 | A7 | Global passive | All links | **No numerical guarantee in the long term.** Partial protection, to be measured in simulation |
 | A8 | Future quantum adversary that records today | Archives the traffic and opens it later | Content, routes and slots stay protected |
-| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain. It can forge tokens (§11) |
+| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain, except in the last case. It can forge tokens (§11). If it has also intercepted `inv`, it can impersonate the inviter too, and read what the replier sends (§12) |
 | A10 | Temporary compromise of the device | Copies the keys at one instant | Past and future protected within the limits of §9.4 |
 
 Out of scope: permanently compromised device, malicious contact who reveals what they receive, physical security, hiding the very fact of using SigyloWire.
@@ -99,7 +99,7 @@ There is a theoretical limit: against a global adversary a system can have only 
 
 **SW-001.** The client MUST show a reduced-anonymity warning when the estimate published in the epoch document is below 100 online clients, and MUST NOT present the network as anonymous in that condition. The estimate comes from the nodes, which can lie: it is an indication, not a proof.
 
-**SW-002.** Before declaring a level of anonymity, the project MUST measure the advantage of A3, A4 and A7 in a simulator, with 50, 500 and 5000 users and 1, 7 and 30 days of observation, and publish the results. The simulation MUST include the return routes (SW-014), the wait at the mailbox (SW-048) and the marking of replies described in L10, by loss and by delay.
+**SW-002.** Before declaring a level of anonymity, the project MUST measure the advantage of A3, A4 and A7 in a simulator, with 50, 500 and 5000 users and 1, 7 and 30 days of observation, and publish the results. The simulation MUST include the return routes (SW-014), the wait at the mailbox (SW-048) and the marking of replies described in L11, by loss and by delay.
 
 ## 4. Architecture
 
@@ -318,7 +318,7 @@ Every node applies `Dec` with its own `kp`. Whoever opens the last layer verifie
 
 **SW-036.** No data useful for routing to the slot can be in the header. A node that tags the payload therefore also destroys `slot_id`, and the final edge has nothing to correlate beyond the loss.
 
-A one-bit signal remains: if the first and the last node are colluding, a frame destroyed at the start and unreadable at the end confirms the route. This holds for requests: in a response the gateway cannot tell an altered payload from an intact one. It is a known limit of this family of formats [EROR]. The attack costs the loss of the frame, which the client can observe (SW-085). Delaying a frame instead of destroying it costs nothing: see L10.
+A one-bit signal remains: if the first and the last node are colluding, a frame destroyed at the start and unreadable at the end confirms the route. This holds for requests: in a response the gateway cannot tell an altered payload from an intact one. It is a known limit of this family of formats [EROR]. The attack costs the loss of the frame, which the client can observe (SW-085). Delaying a frame instead of destroying it costs nothing: see L11.
 
 ### 6.4 Cell
 
@@ -541,7 +541,7 @@ Body: `slot_id` (32), then zero. OK response: blob (6144) at offset 0, then zero
 | 36 | 32 | `hw` |
 | 68 | 6652 | zero |
 
-**SW-061.** After every blob **received and opened successfully**, on real and dummy flows, the client sends an ACK_DELETE to each of the two replicas, each at the first read instant (§10) after its own delay, uniform between 1 and 24 hours. A shorter delay would tell a colluding mailbox which windows did not hit the reader (L10). It never sends it after a MISS or a blob that does not open.
+**SW-061.** After every blob **received and opened successfully**, on real and dummy flows, the client sends an ACK_DELETE to each of the two replicas, each at the first read instant (§10) after its own delay, uniform between 1 and 24 hours. A shorter delay would tell a colluding mailbox which windows did not hit the reader (L11). It never sends it after a MISS or a blob that does not open.
 
 An ACK after empty reads too would hide nothing, because the mailbox already knows the outcome of every FETCH, and it could delete a blob that arrived in the meantime and was never read. The hash of the blob inside the request would avoid that case, but would prevent deleting the second replica: the client has not read it and, by SW-051, its bytes are different.
 
@@ -725,9 +725,12 @@ There is no amplification: each frame corresponds to at most one of the same siz
 | **Token: unforgeability** | Blind RSA | Not needed | **No** |
 | Proof of work | Equi-X, based on hashes | Not needed | Yes, with loss of margin |
 
-The only non-PQ part is the forgeability of the tokens. Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
+Two parts are not PQ:
 
-PQ alternatives exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
+- **Unforgeability of the tokens.** Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
+- **Identity authentication in PQXDH.** Whoever broke it and also knew `inv` could **impersonate the inviter**: the fingerprint in the invitation would still match. They would read what the replier sends for as long as that session lasts. Impersonating the replier needs only `inv`, even without a quantum computer (SW-050). Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2). The defences are the secrecy of `inv` and the comparison of the safety code; what that code must cover to hold against A9 is open (Q6).
+
+PQ alternatives to the tokens exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
 
 ## 13. Mature libraries and our own parts
 
@@ -872,7 +875,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | 64 fragments queued for one contact: 32 slots the first day, 32 the second, and the simulated recipient collects them all | SW-086 |
 | 100,000 routes drawn: sum of the three delays never above 540 s, consistent mean | SW-084 |
 | Responses blocked at 50%: warning within 100 minutes, that is one hour of requests plus the 40 minutes of the last, sending rate unchanged. Loss or delay on one gateway or on one mailbox only: the warning names it. The same for 48 hours: gateways unchanged | SW-085, SW-011 |
-| Simulation of a mailbox and a gateway that discard or hold the replies of one slot: published number of rounds to identify the reader, and of those that raise the warning | SW-002, SW-085, L10 |
+| Simulation of a mailbox and a gateway that discard or hold the replies of one slot: published number of rounds to identify the reader, and of those that raise the warning | SW-002, SW-085, L11 |
 | Lost response to a DEPOSIT, ACK_DELETE or EPOCH_SYNC: retry between 40 and 120 minutes, at a scheduled instant, new frame and SURB, same blob; a late first response is still accepted. Lost FETCH: same instants and same order of flows as after a MISS | SW-088 |
 | Quantity of tokens collected identical with 0 and with 1000 messages | SW-091 |
 | Client above the rate: discard without calls to the KEM; full store: the existing blobs remain | SW-092, SW-093, SW-094 |
@@ -898,7 +901,8 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L7 | The issuer can refuse tokens, and therefore censor. It cannot identify who uses them |
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
-| L10 | L5 applied to replies: a mailbox and a gateway of the client that collude can mark the replies of one slot, by discarding or holding them, and find the connection that reads it. **The gateway discards:** cutting the replies to half of the connections after each FETCH halves the candidates, so about 9 rounds are enough for 500 connections. A client hit once in an hour loses about 15% of the replies of that gateway and 7.5% of the total, below the threshold of SW-085. **The mailbox discards**, and the gateway only counts requests against replies: with 1% natural loss, a connection lacks 13 ± 3.6 replies out of 1320 per day. 45 marked replies in a day stand out by about 12 standard deviations; the 10 or so that a single slot gives per gateway, by about 3 *(estimate)*. **The mailbox holds**, and nothing is lost: in simulation with 500 connections and routes of up to 600 s, the reader is first among the candidates after one day with holds of 1200 s, both with 45 and with 9 reads per day through that gateway; with 600 s, fourth and 72nd, and improving over the days. SW-061 and SW-085 make these attacks slower and sometimes visible, they do not stop them. A FETCH repeated on a slot already answered OK also tells the mailbox that the reply was lost |
+| L10 | Identity authentication in PQXDH is not PQ. Against A9, a session opened by an invitation relies on `inv` not having been intercepted and on the comparison of the safety code (§12). For sessions reopened after a restore, no protection against A9 is defined yet (Q6) |
+| L11 | L5 applied to replies: a mailbox and a gateway of the client that collude can mark the replies of one slot, by discarding or holding them, and find the connection that reads it. **The gateway discards:** cutting the replies to half of the connections after each FETCH halves the candidates, so about 9 rounds are enough for 500 connections. A client hit once in an hour loses about 15% of the replies of that gateway and 7.5% of the total, below the threshold of SW-085. **The mailbox discards**, and the gateway only counts requests against replies: with 1% natural loss, a connection lacks 13 ± 3.6 replies out of 1320 per day. 45 marked replies in a day stand out by about 12 standard deviations; the 10 or so that a single slot gives per gateway, by about 3 *(estimate)*. **The mailbox holds**, and nothing is lost: in simulation with 500 connections and routes of up to 600 s, the reader is first among the candidates after one day with holds of 1200 s, both with 45 and with 9 reads per day through that gateway; with 600 s, fourth and 72nd, and improving over the days. SW-061 and SW-085 make these attacks slower and sometimes visible, they do not stop them. A FETCH repeated on a slot already answered OK also tells the mailbox that the reply was lost |
 
 ### Open questions
 
@@ -909,7 +913,8 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Q3 | 32 flows and 60 s of delay are reasoned choices, not measured ones | Simulator of SW-002 |
 | Q4 | Who runs the 5 authorities and the issuer | Project decision, necessary before a public network |
 | Q5 | Binary encoding of the epoch document | Separate RFC |
-| Q6 | Loops generated by the mixes, which would let a mix detect an n−1 attack against itself | Not in v0.1. They need no new `cmd` and no change of format: a mix of layer `k` can send an EPOCH_SYNC with a SURB that passes through itself. To be designed |
+| Q6 | Whether to make identity authentication PQ, and what the safety code must cover so that A9 with `inv` and colluding mailboxes cannot relay between the two contacts unnoticed. The same applies to sessions reopened after a restore (SW-075), for which the use of `inv` is not defined | Project decision. In v0.1 the limit is L10 |
+| Q7 | Loops generated by the mixes, which would let a mix detect an n−1 attack against itself | Not in v0.1. They need no new `cmd` and no change of format: a mix of layer `k` can send an EPOCH_SYNC with a SURB that passes through itself. To be designed |
 
 ## 17. References
 
