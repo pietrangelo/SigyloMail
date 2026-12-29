@@ -50,6 +50,7 @@ Nel ciclo lancia solo i test del crate toccato (`cargo test -p <crate> <nome>`).
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo run --locked -p architecture-guard
 cargo test --workspace --locked
 sh tools/check-skills.sh
 ```
