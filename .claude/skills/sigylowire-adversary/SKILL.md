@@ -44,8 +44,8 @@ Trappola: ID esistente, oppure nuova
 | Gravità | Quando |
 |---|---|
 | Critica | contenuto o identità esposti, o chiave riusata |
-| Alta | mittente e destinatario collegabili, o nodo fermato da un solo client |
-| Media | serve collusione, tempo lungo o una condizione rara |
+| Alta | mittente e destinatario collegabili, anche se serve collusione, o nodo fermato da un solo client |
+| Media | altra perdita di metadati che richiede collusione, tempo lungo o una condizione rara |
 | Bassa | indebolisce una difesa senza aprire un attacco |
 
 ## Regole

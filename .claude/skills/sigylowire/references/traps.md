@@ -14,6 +14,8 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | M06 | ritrasmettere gli stessi byte | i due invii sono collegabili | nuovi strati a ogni invio | due invii dello stesso messaggio differiscono |
 | M07 | intestazione del ratchet in chiaro nella cella | gli slot di una conversazione | secondo strato AEAD con chiave derivata dallo slot | nessun byte del ratchet visibile nella cella |
 | M08 | tanti frammenti quanti ne servono | la dimensione del messaggio | classi di dimensione fisse | messaggi della stessa classe, stesso numero di frame |
+| M09 | mettere lo slot nell'header di routing | un pacchetto marcato perde il body ma arriva con lo slot leggibile | slot nel payload protetto dal cifrario a blocco largo | bit-flip nel body al primo hop, l'ultimo non recupera lo slot |
+| M10 | accettare qualsiasi chiave di emissione delle credenziali | una chiave per utente lo rende tracciabile | una sola chiave per epoca, pubblicata nel documento d'epoca | chiave assente dal documento, credenziale rifiutata |
 
 ## Degradazione e replay
 
@@ -23,12 +25,15 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | D02 | `contains` e poi `insert` | due copie passano insieme | un'unica operazione atomica | N thread, stesso tag, un solo accettato |
 | D03 | filtro solo in memoria | il riavvio riapre il replay | persistere, o rifiutare l'epoca corrente al riavvio | replay dopo riavvio rifiutato |
 | D04 | negoziare la versione | downgrade e gruppi di utenti riconoscibili | una versione per epoca, legata alla derivazione delle chiavi | versione alterata rifiutata |
-| D05 | accettare l'epoca ricevuta dal server | tracciamento o replay | epoca autenticata e monotona | un'epoca precedente è rifiutata |
+| D05 | accettare l'epoca ricevuta dal server | tracciamento o replay | documento d'epoca uguale per tutti, firmato da più autorità, monotono | rifiutati un'epoca precedente e un documento con firme insufficienti |
 | D06 | inviare e poi salvare il ratchet | un crash riusa chiave e nonce | salvare stato e outbox insieme, poi inviare | crash tra i due passi, nessun riuso |
 | D07 | MAC dell'header come protezione del body | un mix marca il pacchetto | cifrario a blocco largo, verifica all'ultimo hop | bit-flip nel body rifiutato alla consegna |
 | D08 | ripiegare sul solo X25519 se manca la chiave PQ | l'attaccante la toglie e ottiene il classico | fallire | prekey PQ assente o alterata, nessuna sessione |
 | D09 | PQ solo nell'handshake | traffico registrato oggi, ratchet letto domani | ratchet con contributo PQ periodico | dopo N scambi la chiave dipende da un nuovo KEM |
 | D10 | trattare `decapsulate` riuscita come prova di autenticità | ML-KEM non segnala un ciphertext alterato: restituisce un altro segreto | attendere la verifica del MAC o dell'AEAD | ciphertext alterato, errore dall'AEAD e nessun effetto sullo stato |
+| D11 | ripristinare il ratchet da un backup e continuare | due copie dello stato producono la stessa chiave e lo stesso nonce | casualità fresca nella chiave di ogni messaggio, sessione nuova dopo un ripristino | due copie dello stesso stato, nessuna coppia chiave/nonce uguale |
+| D12 | lasciare slot ed epoca fuori dai dati autenticati | una cella vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
+| D13 | strati del mixnet solo X25519 | chi registra oggi legge domani il grafo sociale | KEM ibrido in ogni strato | la chiave di ogni strato cambia se cambia il segreto ML-KEM |
 
 ## Disponibilità
 
@@ -38,6 +43,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | A02 | espellere i tag vecchi a filtro pieno | replay riaperto | capienza per epoca, poi rifiuto esplicito | filtro pieno, il tag noto resta rifiutato |
 | A03 | Bloom filter da solo | messaggi legittimi persi in silenzio | insieme esatto con capienza | nessun tag nuovo rifiutato sotto capienza |
 | A04 | deposito aperto a chi conosce lo slot | slot saturato | prova di scrittura verificata dal nodo | deposito senza prova rifiutato |
+| A05 | seguire qualsiasi salto del ratchet | un indice enorme impone milioni di derivazioni | limite al salto, controllato prima di derivare | oltre il limite, rifiuto con zero derivazioni |
 
 ## Rust
 
@@ -46,7 +52,9 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | R01 | RNG di test dietro una feature | l'unificazione delle feature la attiva in produzione | crate di test separato | `cargo tree -e normal` non lo contiene |
 | R02 | `panic = "abort"` | le chiavi non vengono azzerate | `unwind` | controllo del profilo nel manifest |
 | R03 | `#[derive(Debug)]` su una struct con chiavi | segreti nei log | `Debug` manuale oscurato | l'output non contiene i byte |
-| R04 | lock tenuto attraverso `.await` | stallo del nodo | dominio sincrono, lock chiuso prima | lint `clippy::await_holding_lock` |
+| R04 | lock tenuto attraverso `.await` | stallo del nodo | dominio sincrono, lock chiuso prima | lint `await_holding_lock`; per i guard tokio, che non vede, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
+| R05 | annullare una future tra tag registrato e inoltro | il messaggio è perso e il nuovo invio risulta replay | registrare tag e frame in uscita insieme, poi inoltrare | interruzione a ogni `.await`, nessun messaggio perso |
+| R06 | `Zeroizing<Vec<u8>>` che cresce | la riallocazione lascia il segreto nel blocco liberato | array a dimensione fissa | un allocatore di test non trova il segreto nei blocchi liberati |
 
 ## Aggiungere una voce
 

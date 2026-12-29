@@ -23,7 +23,7 @@ description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala
 | `WriteCapability` e `ReadCapability` | un'unica `SlotKey` | chi deposita non può leggere |
 | `enum Action { Forward { .. }, Deliver { .. } }` | `Option` e flag booleani | stati impossibili non rappresentabili |
 | `subtle::ConstantTimeEq` su tag e segreti | `==` | il tempo di confronto non rivela byte |
-| `Zeroizing<..>` o `ZeroizeOnDrop`, `Debug` manuale oscurato | `#[derive(Clone, Debug, PartialEq)]` su una chiave | nessuna copia, nessun log |
+| `Zeroizing<[u8; N]>` o `ZeroizeOnDrop`, `Debug` manuale oscurato | `#[derive(Clone, Debug, PartialEq)]` su una chiave | nessuna copia, nessun log |
 | `?` con errori `thiserror` | `.unwrap()`, `.expect()`, `xs[i]` su dati ricevuti | un frame ostile non ferma il nodo |
 | errore dettagliato all'interno, un solo esito in rete | codice d'errore per causa | gli errori non sono un oracolo |
 | `let Some(x) = y else { return .. }` | `match` a due rami annidati | il caso normale resta a sinistra |
