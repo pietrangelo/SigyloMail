@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 //
-// E2E session, design v3 (design/e2e-session.md): what a passive adversary
-// learns from one copy of one party's state. Claims 6-9 of section 9, the
+// E2E session, RFC 0003 (rfcs/0003-e2e-session.md): what a passive adversary
+// learns from one copy of one party's state. Claims 6-9 of section 11, the
 // recovery table and the recovery day. The counters are in ratchet.qnt.
 //
 // The run is the honest alternation of steps; messages within a step are sent
@@ -15,7 +15,10 @@
 //   RK_h      from DH1-3 and SS_0 (oob_secret assumed known: the worst case);
 //   RK_s      if it holds RK_s, or RK_{s-1} and ikm_s;  CK_s,0 from RK_{s-1} and ikm_s;
 //   mk_{s,n}  from CK_{s,j} with j <= n, or a stored skipped key.
-// Left out: active adversaries, a second copy, rollback, bytes. Bounded:
+// Left out: active adversaries, a second copy, rollback, bytes, the roots of the
+// flows and their RESEED (section 12), IK_B, EK_B and oob_secret on Bruno's disk
+// before step 0, the expiry of skipped keys. The recovery day is checked as an
+// order of events, not as a date: a copy on that same day stays ambiguous. Bounded:
 // MAX_STEP steps of MSGS messages. Symbolic: it says nothing about the
 // strength of X25519, ML-KEM or HKDF, only about who can combine what.
 module ratchet_secrecy {
@@ -64,7 +67,7 @@ module ratchet_secrecy {
     val sP = if (P == "A" and rv < 0) -1 else sP0
     val current = sP > rP and sP >= -1
     val L = if (sP > rP) sP else rP
-    val rootF = if (L >= 0) Set(F("root", L, 0)) else Set()
+    val rootF = if (L >= 0) Set(F("root", L, 0)).union(if (MUTANT == "keepOldRoot") Set(F("root", L - 1, 0)) else Set()) else Set()
     val invF = if (P == "A" and rv < 0) Set(F("invA", -1, 0)) else Set()
     // Mutant openOnReceipt: R_{s} and ek_s generated when s-1 arrives.
     val early = MUTANT == "openOnReceipt" and not(current) and rP >= -1 and rv >= 0
@@ -188,11 +191,11 @@ module ratchet_secrecy {
   /// Claim 6, SW-076: forward secrecy: nothing opened before the copy is derivable from it.
   val F_forwardSecrecy: bool = copied implies openedAtCopy.forall(m => not(msgKnown(copyK, kemSteps, m)))
 
-  /// Claim 7 (table of section 9, L as defined there): from step copyL + bound on, every message is secret again.
+  /// Claim 7 (table of section 11, L as defined there): from step copyL + bound on, every message is secret again.
   val R_recovery: bool = copied implies sentMsgs(sentN).forall(m =>
     m._1 >= copyL + bound(VICTIM, CLASS, copyCurrent) implies not(msgKnown(copyK, kemSteps, m)))
 
-  /// Section 7, recovery day. S: for Alice the last even step she accepted, for Bruno the
+  /// SW-129, recovery day. S: for Alice the last even step she accepted, for Bruno the
   /// last even step he opened. If the KEM material of S was created after the
   /// copy (Alice: ek_{S-1} made at the opening of S-1; Bruno: S opened), the day
   /// claims recovery, so every message of step >= S must be secret.
@@ -204,7 +207,7 @@ module ratchet_secrecy {
       if (VICTIM == "B") rs > copyOpened
       else if (MUTANT == "recoveryFromCompletion") rs > copyRecvd
       else rs - 1 > copyOpened
-    val claimed = copied and rs >= 2 and isAfter
+    val claimed = copied and rs >= 0 and isAfter
     claimed implies sentMsgs(sentN).forall(m => m._1 >= rs implies not(msgKnown(copyK, kemSteps, m)))
   }
 
@@ -217,7 +220,8 @@ module ratchet_secrecy {
   /// Claim 8, section 12 of RFC 0001: with no copy, one broken primitive reveals nothing.
   val H_hybrid: bool = sentMsgs(sentN).forall(m => not(msgKnown(Set(), kemSteps, m)))
 
-  /// Claim 9, SW-070: no downgrade: every opened step has a KEM secret in this step or the one before.
+  /// Claim 9, SW-070: no downgrade: every even step has a KEM secret, and each step
+  /// descends from the root before it, so from all of them.
   val D_noDowngrade: bool = 0.to(MAX_STEP).forall(x => x <= recvd implies (kemSteps.contains(x) or kemSteps.contains(x - 1)))
 
   val all_properties: bool = and { F_forwardSecrecy, R_recovery, H_hybrid, D_noDowngrade, RD_recoveryDay }

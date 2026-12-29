@@ -1,4 +1,4 @@
-# E2E session secrecy (design v3): see ratchet_secrecy.qnt.
+# E2E session secrecy (RFC 0003): see ratchet_secrecy.qnt.
 # Each instance runs every property; the lines between them repeat the recovery
 # bound on longer runs, since the checker reads two `all_properties` lines in a row as one.
 holds secAclassical step all_properties samples=200 steps=40
@@ -37,5 +37,6 @@ mutant m04_openOnReceipt step R_recovery
 mutant m05_kemOptional step D_noDowngrade
 mutant m06_noKemInRoot step H_hybrid
 mutant m07_recoveryFromCompletion step RD_recoveryDay
+mutant m08_keepOldRoot step F_forwardSecrecy
 
 verify secAquantum all_properties 9

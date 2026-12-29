@@ -10,7 +10,7 @@ module m01_noTag {
     ROLLBACK = "none", LOSSY = true, INJECT = true, MUTANT = "noTag").* from "./ratchet"
 }
 
-/// fresh = H(mk, rnd) without the plaintext (design v1); a crash repeats rnd.
+/// fresh = H(mk, rnd) without the plaintext (earlier design); a crash repeats rnd.
 /// Must break oneUse.
 module m02_freshRndOnly {
   import ratchet(CAP = 6, WIN = 4, TOTAL = 8, LIFE = 2, RATE = 2, INV_LIFE = 4, MAX_DAY = 8, MAX_SENDS = 8,
@@ -31,7 +31,7 @@ module m04_dirtyFailure {
     ROLLBACK = "none", LOSSY = true, INJECT = true, MUTANT = "dirtyFailure").* from "./ratchet"
 }
 
-/// `pn <= 2000` is not checked at parse (SW-074: the limit before deriving).
+/// `pn <= 2000` is not checked at parse (SW-116: the limit before deriving).
 /// Must break boundedCost.
 module m05_noPnBound {
   import ratchet(CAP = 6, WIN = 4, TOTAL = 8, LIFE = 2, RATE = 2, INV_LIFE = 4, MAX_DAY = 8, MAX_SENDS = 8,
@@ -45,7 +45,7 @@ module m06_noSkip {
     ROLLBACK = "none", LOSSY = true, INJECT = true, MUTANT = "noSkip").* from "./ratchet"
 }
 
-/// At the cap the last envelope is not deposited again (design v1).
+/// At the cap the last envelope is not deposited again (earlier design).
 /// Must break liveness.
 module m07_noRedeposit {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 1, INV_LIFE = 6, MAX_DAY = 10, MAX_SENDS = 6,
@@ -66,16 +66,93 @@ module m09_duplicateAsDiverged {
     ROLLBACK = "none", LOSSY = true, INJECT = true, MUTANT = "duplicateAsDiverged").* from "./ratchet"
 }
 
-/// Rule 2 without the digests of closed steps (design v2).
+/// SW-120 without the digests of closed steps (earlier design).
 /// Must break forkSurfaces.
 module m10_noClosedDigests {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
     ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noClosedDigests").* from "./ratchet"
 }
 
-/// No reply due: a client without mail never answers a peer at the cap (design v2).
+/// A duplicate of the current step does not ask for the last envelope (earlier design).
 /// Must break liveness.
-module m11_noReplyDue {
+module m11_noDueRepeat {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
-    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noReplyDue").* from "./ratchet"
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noDueRepeat").* from "./ratchet"
+}
+
+/// Position 1999 does not ask for a reply: a client without mail never answers.
+/// Must break liveness.
+module m12_noDueSend {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 1, INV_LIFE = 6, MAX_DAY = 10, MAX_SENDS = 6,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "noDueSend").* from "./ratchet"
+}
+
+/// The request is saved although our next step is open (earlier design).
+/// Must break replyDue.
+module m13_dueWhenOpen {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "dueWhenOpen").* from "./ratchet"
+}
+
+/// A duplicate of a closed step asks for a repeat.
+/// Must break replyDue.
+module m14_dueForClosed {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "dueForClosed").* from "./ratchet"
+}
+
+/// The request is not in the saved state: a crash loses it.
+/// Must break replyDue.
+module m15_dueNotSaved {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 1, INV_LIFE = 6, MAX_DAY = 10, MAX_SENDS = 6,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "dueNotSaved").* from "./ratchet"
+}
+
+/// The day of the last repeat is not checked: a full step answers every duplicate.
+/// Must break repeatOnce.
+module m16_noDailyLimit {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noDailyLimit").* from "./ratchet"
+}
+
+/// The total of skipped keys has no limit.
+/// Must break keysBounded.
+module m17_noEvict {
+  import ratchet(CAP = 6, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "noEvict").* from "./ratchet"
+}
+
+/// Beyond the total the newest keys are deleted.
+/// Must break windowKeepsLive.
+module m18_evictHighest {
+  import ratchet(CAP = 6, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "evictHighest").* from "./ratchet"
+}
+
+/// Skipped keys never expire.
+/// Must break keysBounded.
+module m19_keysForever {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "keysForever").* from "./ratchet"
+}
+
+/// Skipped keys expire before the blobs they open.
+/// Must break windowKeepsLive.
+module m20_keysEarly {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "keysEarly").* from "./ratchet"
+}
+
+/// Closed steps are forgotten before their blobs expire.
+/// Must break windowKeepsLive.
+module m21_digestsEarly {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "digestsEarly").* from "./ratchet"
+}
+
+/// `pn` below the position of the chain is accepted.
+/// Must break forkSurfaces.
+module m22_noPnPosition {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noPnPosition").* from "./ratchet"
 }

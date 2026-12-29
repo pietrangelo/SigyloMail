@@ -1,4 +1,4 @@
-# E2E session counters (design v3): see ratchet.qnt.
+# E2E session counters (RFC 0003): see ratchet.qnt.
 # Each line runs every property; the walks between them name one, since the
 # checker reads two `all_properties` lines in a row as one.
 holds main step all_properties samples=200 steps=50
@@ -8,6 +8,12 @@ holds scripted heal3 liveness samples=1 steps=16
 holds rollbackA step all_properties samples=150 steps=50
 holds scriptedWindow window windowKeepsLive samples=1 steps=10
 holds rollbackB step all_properties samples=150 steps=50
+holds scriptedStore evicts windowKeepsLive samples=1 steps=24
+holds scripted fullStep repeatOnce samples=1 steps=24
+holds scripted openStep replyDue samples=1 steps=24
+holds scripted forkPn forkSurfaces samples=1 steps=24
+holds scripted late keysBounded samples=1 steps=24
+holds scripted late windowKeepsLive samples=1 steps=24
 
 reach main step W_skippedUsed
 reach main step W_keyExpired
@@ -21,6 +27,14 @@ reach rollbackB step W_rolledBack
 reach scripted fork2 W_forkDiverged samples=1 steps=20
 reach scripted heal3 W_healedNoMail samples=1 steps=16
 reach scriptedWindow window W_oldKeyKept samples=1 steps=10
+reach absent step W_replyDue
+reach scriptedStore evicts W_evictedOldest samples=1 steps=24
+reach scripted fullStep W_fullAnswersOnce samples=1 steps=24
+reach scripted openStep W_lastWhenOpen samples=1 steps=24
+reach scripted forkPn W_pnDiverged samples=1 steps=24
+
+# Section 10: a fork inside an open sending chain is silent.
+limit scripted forkInChain forkAlwaysShows samples=1 steps=24
 
 mutant m01_noTag step agreement
 mutant m02_freshRndOnly step oneUse
@@ -32,4 +46,15 @@ mutant m07_noRedeposit step liveness
 mutant m08_smallWindow window windowKeepsLive samples=1 steps=10
 mutant m09_duplicateAsDiverged step noFalseAlarm
 mutant m10_noClosedDigests fork2 forkSurfaces samples=1 steps=20
-mutant m11_noReplyDue heal3 liveness samples=1 steps=16
+mutant m11_noDueRepeat heal3 liveness samples=1 steps=24
+mutant m12_noDueSend step liveness
+mutant m13_dueWhenOpen openStep replyDue samples=1 steps=24
+mutant m14_dueForClosed openStep replyDue samples=1 steps=24
+mutant m15_dueNotSaved step replyDue
+mutant m16_noDailyLimit fullStep repeatOnce samples=1 steps=24
+mutant m17_noEvict evicts keysBounded samples=1 steps=24
+mutant m18_evictHighest evicts windowKeepsLive samples=1 steps=24
+mutant m19_keysForever late keysBounded samples=1 steps=24
+mutant m20_keysEarly late windowKeepsLive samples=1 steps=24
+mutant m21_digestsEarly late windowKeepsLive samples=1 steps=24
+mutant m22_noPnPosition forkPn forkSurfaces samples=1 steps=24

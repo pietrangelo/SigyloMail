@@ -44,3 +44,9 @@ module m06_noKemInRoot {
 module m07_recoveryFromCompletion {
   import ratchet_secrecy(VICTIM = "A", CLASS = "classical", MAX_STEP = 4, MSGS = 1, MUTANT = "recoveryFromCompletion").* from "./ratchet_secrecy"
 }
+
+/// The root key of the step before is kept beside the new one.
+/// Must break F_forwardSecrecy.
+module m08_keepOldRoot {
+  import ratchet_secrecy(VICTIM = "A", CLASS = "classical", MAX_STEP = 4, MSGS = 2, MUTANT = "keepOldRoot").* from "./ratchet_secrecy"
+}
