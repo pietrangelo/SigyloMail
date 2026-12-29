@@ -19,7 +19,7 @@ Le dipendenze vanno solo verso il centro.
 
 `core` qui è un anello, da non confondere con il crate `sigylowire-core`.
 
-In nessuno dei due anelli entrano `std::{fs, net, io, process, env, thread, time, os, path, backtrace}`, `std::sync::{mpsc, Condvar}`, `println!`, `dbg!`, `include!` o `env!`. Tempo e casualità arrivano come argomenti o da una porta.
+In nessuno dei due anelli entrano `std::{fs, net, io, process, env, thread, time, os, path, backtrace}`, `std::sync::{mpsc, Condvar}` e due famiglie di macro: quelle che stampano a console, come `println!` e `dbg!`, e quelle che leggono file o ambiente in compilazione, come `include_str!` ed `env!`. Tempo e casualità arrivano come argomenti o da una porta.
 
 Per una durata usa `::core::time::Duration`. I due punti iniziali servono: senza, `core` può indicare l'anello.
 
@@ -35,13 +35,15 @@ role = "domain" # oppure "adapters", "shell", "tool"
 | Ruolo | Può dipendere da | Crate |
 |---|---|---|
 | `domain` | altri domini, `zeroize`, più i puri `thiserror`, `subtle`, `rand_core` | `sigylowire-core`, `sigylowire-mix`, `sigylowire-mailbox`, `sigylomail-client` |
-| `adapters` | domini e librerie, mai altri adattatori o gusci | `sigylowire-crypto`, `sigylowire-runtime` |
+| `adapters` | solo domini e librerie esterne, `dev-dependencies` escluse | `sigylowire-crypto`, `sigylowire-runtime` |
 | `shell` | tutto, ma si limita a collegare | `sigylowire-node`, `sigylomail-cli` |
 | `tool` | ciò che serve | `sigylowire-testkit`, `architecture-guard` |
 
-In Sigylo il dominio ammette solo `zeroize`. Le altre tre librerie sono un'estensione di questo progetto: non fanno I/O e non contengono primitive.
+In Sigylo il dominio ammette solo `zeroize`. Le altre tre librerie sono un'estensione di questo progetto: non fanno I/O e non contengono primitive. Di `rand_core` si usano solo i trait, senza le feature che portano il generatore del sistema.
 
 `#![forbid(unsafe_code)]` vale in ogni crate. Nei domini non ha eccezioni; in un altro crate un'eccezione va isolata e motivata nel design.
+
+`tools/architecture-guard` è più dettagliata di questa pagina: il suo messaggio d'errore dice cosa correggere.
 
 ## Porte
 
