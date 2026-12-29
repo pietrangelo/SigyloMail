@@ -6,6 +6,9 @@
 //!
 //! Only the first header layer means something, as at the last hop of a route:
 //! unique (4) | hops left (1) | ... | tag (16). The rest is filler.
+//!
+//! Tests that need it, fixed vectors or threads live here because the rings of
+//! `src/` allow none of them and no adapters crate exists yet.
 #![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::sync::{Arc, Mutex};
