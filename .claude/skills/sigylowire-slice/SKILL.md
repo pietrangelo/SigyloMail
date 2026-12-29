@@ -10,12 +10,23 @@ Uno slice è un comportamento osservabile, dal tipo di dominio al test che lo di
 ## Ciclo
 
 1. **Nomina.** Trova la regola nella specifica e i termini nel [glossario](../sigylowire/references/domain.md). Se la regola manca, chiedi: non inventarla nel codice.
-2. **Rosso.** Scrivi un test che descrive il comportamento e guardalo fallire per il motivo previsto. Un test che non compila non è ancora rosso.
-3. **Verde.** Scrivi il minimo codice che lo fa passare, con le forme della skill [`sigylowire`](../sigylowire/SKILL.md).
+2. **Rosso.** Scrivi un test che descrive il comportamento e, nel modulo `adversary` accanto, uno per chi prova ad abusarne. Guardali fallire per il motivo previsto. Un test che non compila non è ancora rosso.
+3. **Verde.** Scrivi il minimo codice che lo fa passare, con le forme della skill [`sigylowire`](../sigylowire/SKILL.md) e nell'anello giusto della [Rosette](../sigylowire/references/rosette.md).
 4. **Bello.** Togli duplicazioni, rinomina, accorcia. I test non cambiano in questo passo.
 5. **Attacca.** Applica [`sigylowire-adversary`](../sigylowire-adversary/SKILL.md) al diff. Ogni problema confermato torna al passo 2 come test.
 
 Un test già rosso o già in main non si modifica per farlo passare. Se è il test a essere sbagliato, correggilo in un commit separato che cita la regola della specifica.
+
+## Dove stanno i test
+
+| Test | Dove |
+|---|---|
+| Valori e formato | in fondo al file di `core/`, `mod tests` |
+| Casi d'uso | `application/tests.rs`, con i doppi di `application/fakes.rs` |
+| Abuso | `mod adversary` dentro il modulo di test che riguarda |
+| Librerie vere e vettori fissi | `tests/` dell'adattatore |
+
+Un doppio può anche mentire: un `FrameOpener` disonesto o un archivio guasto dicono più di uno che collabora.
 
 ## Quali test
 
@@ -30,7 +41,7 @@ Un test già rosso o già in main non si modifica per farlo passare. Se è il te
 
 Il nome del test è la regola in forma di frase: `a_forged_frame_does_not_burn_the_tag_of_the_real_one`, non `test_replay_2`. Tempo e casualità entrano dal test, mai dall'ambiente.
 
-I vettori fissi cambiano solo quando cambia la specifica, mai rigenerandoli dal codice che verificano.
+I vettori fissi cambiano solo quando cambia la specifica, mai rigenerandoli dal codice che verificano. Se uno si rompe, il formato è cambiato: serve una nuova `suite` o versione, non una nuova costante.
 
 ## Cancello finale
 

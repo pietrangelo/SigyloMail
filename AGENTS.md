@@ -12,10 +12,12 @@ SigyloWire è un protocollo di messaggistica asincrona a caselle cieche con over
 
 ## Metodo
 
+È il metodo di [Sigylo](https://github.com/pietrangelo/Sigylo), che resta il riferimento quando qui manca una risposta.
+
 - **DDD:** il codice usa i termini del [glossario](.claude/skills/sigylowire/references/domain.md). Un concetto ha un solo tipo e un solo crate proprietario.
 - **TDD:** prima il test che fallisce, poi il codice.
-- **Beautiful Code:** tra due forme corrette vince quella che si legge senza commenti. Le coppie «scrivi / non scrivere» stanno nella skill `sigylowire`.
-- **Adversary:** nessuna modifica è finita finché non è stata attaccata.
+- **Rosette of Beautiful Code:** domini puri a due anelli, adattatori attorno, gusci che collegano soltanto. Le regole stanno in [`rosette.md`](.claude/skills/sigylowire/references/rosette.md).
+- **Adversary:** ogni comportamento ha test scritti dal punto di vista di chi attacca, in un modulo `adversary`. Nessuna modifica è finita finché non è stata attaccata.
 
 ## Un solo proprietario per ogni regola
 
@@ -27,6 +29,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Crate, dipendenze, trait | Design del workspace |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |
+| Anelli, ruoli dei crate, porte | `references/rosette.md` |
 | Errori già individuati e loro test | `references/traps.md` |
 | Procedura TDD e controlli finali | `sigylowire-slice` |
 
