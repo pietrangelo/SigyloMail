@@ -37,7 +37,17 @@ pub(crate) struct LayerKeys {
     pub(crate) replay_tag: ReplayTag,
 }
 
-/// Derives the keys of a layer, all or none. Labels exist only here.
+/// Derives the key that hides a response from the way back, section 6.5. Mailbox
+/// and client get it from the key inside the reply block, which is uniform: it
+/// needs no extraction.
+pub(crate) fn derive_response_key(
+    kdf: &impl KeyDerivation,
+    surb_key: &Prk,
+) -> Result<PayloadKey, SuiteFailure> {
+    Ok(PayloadKey::new(kdf.expand(surb_key, &[b"SigyloWire/1/surb"])?))
+}
+
+/// Derives the keys of a layer, all or none. Labels exist only in this file.
 pub(crate) fn derive_keys(
     kdf: &impl KeyDerivation,
     secret: &LayerSecret,

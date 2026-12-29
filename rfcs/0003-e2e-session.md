@@ -150,8 +150,8 @@ The all-zero nonce is safe because `(ke, km)` encrypts a single plaintext. `fres
 
 ## 7. State
 
-- **Session:** `th`, `RK`, role, `today`, recovery day (SW-129).
-- **Sending:** `step`, `CK`, `n`, `pn`, the private half of `R_s`, `kem_s`, the last envelope with the day it was last deposited again; for Bruno, also envelope 0 of step 0 until he accepts step 1; for Alice, the 64-byte ML-KEM seed of `ek_s` with the day it was made. Or "to be opened", with the number of messages of the previous sending step, which becomes `pn`.
+- **Session:** `th`, `RK`, role, `today`, recovery day (SW-129), day of the last repeated deposit (SW-119), reply requested or not (SW-124).
+- **Sending:** `step`, `CK`, `n`, `pn`, the private half of `R_s`, `kem_s`, the last envelope; for Bruno, also envelope 0 of step 0 until he accepts step 1; for Alice, the 64-byte ML-KEM seed of `ek_s` with the day it was made. Or "to be opened", with the number of messages of the previous sending step, which becomes `pn`.
 - **Receiving:** `step`, `CK`, `n`, the digest `SHA-256(R_s ‖ kem_s)`, the peer's `R_s` and, for Bruno, the peer's `ek_s`. Or "none yet": only Bruno can be there, until step 1. Alice's session exists only after step 0.
 - **Skipped keys:** `(step, n, mk, day stored)`.
 - **Closed steps:** `(step, digest, day closed)`, for the receiving steps already passed.
@@ -172,6 +172,8 @@ The all-zero nonce is safe because `(ke, km)` encrypts a single plaintext. `fres
 2. **When a reply is due** after a duplicate (SW-124), the last envelope, at most once a day.
 3. **The reply to the invitation,** that is envelope 0 of step 0, as SW-132 and SW-145 say.
 
+The limit of once a day is one for the first two cases together: the day of the last repeated deposit is saved in the state, in the transaction that saves the new blob.
+
 The last envelope MUST be deleted when a message of the next step is accepted, and envelope 0 of step 0 when step 1 is.
 
 The last envelope opens the step at a peer that has missed all the others. A peer that already has it refuses it as a duplicate. Without these rules, a long loss in one direction could stop both sides at the cap, each waiting for the other, forever.
@@ -191,7 +193,7 @@ The last envelope opens the step at a peer that has missed all the others. A pee
 
 If the condition is not met, or the skipped key does not exist, it MUST refuse without any derivation. The empty chain `-1` is not added to the closed steps.
 
-**SW-121.** The recipient works on a candidate state. A refusal MUST leave the state as it was, skipped keys included. It costs at most one root step and 3999 chain steps, plus the handshake for Alice's first message.
+**SW-121.** The recipient works on a candidate state. A refusal MUST leave the session state as it was, skipped keys included. Only the ACK_DELETE is saved (SW-061). It costs at most one root step and 3999 chain steps, plus the handshake for Alice's first message.
 
 **SW-122.** The new state, the plaintext and the pending ACK_DELETE MUST be saved in one transaction, after the tag and the checks of SW-123. When a new step is opened, the same transaction deletes our private half of `R_{r+1}` and, for Alice, the seed of `ek_{r+1}`; the sending chain becomes "to be opened".
 
@@ -204,7 +206,7 @@ If the condition is not met, or the skipped key does not exist, it MUST refuse w
 
 Moreover, the session MUST tell the client that a **reply is due** in two cases:
 
-- it accepts a message with `n = 1999`: the peer is at the cap. The client sends a new message, with only confirmations if there is no mail. The transaction of SW-122 also saves that it is due, so a crash does not lose it;
+- it accepts a message of the current step with `n = 1999`: the peer is at the cap. The client sends a new message, with only confirmations if there is no mail. The request is saved in the state, in the transaction of SW-122, until our next step is open;
 - it refuses as duplicate a message of the **current** receiving step while our own next step is open: perhaps the peer has not seen it. The client deposits our last envelope again, at most once a day.
 
 Both use an ordinary deposit turn: the traffic does not change (SW-080).
@@ -215,7 +217,7 @@ A message that arrives before a session exists, or when the invitation no longer
 
 ## 10. Skipped keys, new day, restore
 
-**SW-126.** Skipping derives every position, but MUST store only the last 512 below `pn` and the last 512 below `n`. In total a session keeps at most 2048 skipped keys: beyond that, those with the lowest `(step, n)` are deleted first. A key MUST be deleted when it is used. A session remembers at most 1024 closed steps.
+**SW-126.** Skipping derives every position, but MUST store only the last 512 below `pn` and the last 512 below `n`. In total a session keeps at most 2048 skipped keys: beyond that, those with the lowest `(step, n)` are deleted first. A key MUST be deleted when it is used. A session remembers at most 1024 closed steps: beyond that, the lowest are deleted first.
 
 With 32 messages a day and blobs that live 15 days, only the last 480 positions can still arrive. 512 corresponds to 16 days. This holds because an old envelope does not travel again in a new slot (SW-119). For the same reason at most 512 steps close in 16 days.
 
@@ -311,6 +313,7 @@ They are written **before** the code. Clock and random generator are injected.
 | Every bit of the envelope flipped, one at a time, in steps 0, 1 and 2: refused, nothing decrypted, state unchanged; the original is then accepted | SW-117, SW-121 |
 | Simulated crash at every step of sending: no envelope outside before the save, no `(ke, km)` for two plaintexts | SW-118 |
 | Everything lost in one direction until both are at 2000 messages: nothing new encrypted, one deposit a day of the same 5840 bytes, after a restart too; when the link heals the session goes on. A peer that has the last envelope refuses it as a duplicate | SW-119, SW-124 |
+| At the cap and with a reply due on the same day, before and after a restart: a single repeated deposit | SW-119, SW-124 |
 | Content without confirmation: new envelope, new position, same `msg_id`. No old envelope in a new slot outside the three exceptions. Envelope 0 of step 0 available until step 1 is accepted, then absent | SW-119 |
 | `n` 1998 accepted: no reply due; 1999: due, after a crash and restart too. Duplicate of the current step with our next step open: due, one deposit a day; with it not yet open, or duplicate of a closed step: not due. Same number and instants of frames in all cases | SW-080, SW-124 |
 | Loss, reordering and duplication at random, over many steps, compared with the model: every delivered plaintext is right and delivered once | SW-120, SW-122 |
@@ -324,7 +327,7 @@ They are written **before** the code. Clock and random generator are injected.
 | Every cause of refusal in the list of SW-124: the right kind. Fork after a rollback: "diverged" with a notice at the first message that gets through, on either side, never silence; the next good message is accepted | SW-124 |
 | First message with a wrong tag: no session saved, keys of the block still present, the good one is then accepted. Crash at every step: session and deletion together | SW-125 |
 | Jump from 0 to 1999 in both chains: at most 512 keys below `pn` and 512 below `n`; at 2049 keys the lowest `(step, n)` is deleted. Key used twice: the second time duplicate | SW-126 |
-| Key stored and step closed on day `d`: still there on `d + 15`, absent on `d + 16`, without messages and after a restart too. A day equal or earlier changes nothing. 512 steps closed in 16 days: all listed; never more than 1024 | SW-126, SW-127 |
+| Key stored and step closed on day `d`: still there on `d + 15`, absent on `d + 16`, without messages and after a restart too. A day equal or earlier changes nothing. 512 steps closed in 16 days: all listed; at the 1025th the lowest goes | SW-126, SW-127 |
 | Negative compilation: two operations at once on one session | SW-128 |
 | Recovery day for both roles over a long exchange: equal to the generation day of the material, not to the day of the step. Recovery stalled because one side does not write: shown after 7 days, not before | SW-129 |
 | Copy of the state in each of the four rows of §11: with the secrets of a broken primitive given to the adversary, the first secret step is that of the table | SW-113, SW-114 |

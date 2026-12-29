@@ -13,7 +13,7 @@ use crate::core::{Action, Epoch, Frame, ReplayError, ReplayTag};
 ///   the header's filler or on the payload, which anyone on the way can change;
 /// - `open_payload` returns [`Action::Deliver`] only if the payload opens with
 ///   [`PAYLOAD_CHECK_LEN`](crate::PAYLOAD_CHECK_LEN) zeros. A forwarding hop
-///   cannot check the payload, so it does not have to.
+///   and the gateway of a client cannot check the payload, so they do not have to.
 pub trait FrameOpener {
     /// What the header yields: routing instructions and payload key. It should
     /// wipe itself on drop.

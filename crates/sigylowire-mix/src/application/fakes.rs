@@ -80,6 +80,8 @@ pub enum Lie {
     FailsToExpand(usize),
     /// `encrypt` fails at the call with this index and leaves the plaintext.
     FailsToEncrypt(usize),
+    /// `encrypt` does not come back: the library panics.
+    PanicsOnEncrypt,
     /// `decrypt` does its work and then says that it failed.
     FailsToDecrypt,
 }
@@ -96,6 +98,11 @@ impl FakeSuite {
         let suite = Self::default();
         suite.lie.set(Some(lie));
         suite
+    }
+
+    /// Stops lying.
+    pub fn repent(&self) {
+        self.lie.set(None);
     }
 
     /// The calls since the last time, which are then forgotten.
@@ -214,6 +221,7 @@ impl PayloadCipher for FakeSuite {
         if matches!(self.lie.get(), Some(Lie::FailsToEncrypt(failing)) if failing == index) {
             return Err(SuiteFailure);
         }
+        assert!(!matches!(self.lie.get(), Some(Lie::PanicsOnEncrypt)), "as the lie says");
         xor(payload, &toy::<PAYLOAD_LEN>("payload", &[key]));
         Ok(())
     }
@@ -240,13 +248,19 @@ pub fn shared_secret(key: &[u8; 32], ciphertext: &[u8; KEM_CIPHERTEXT_LEN]) -> [
     toy("secret", &[key, ciphertext])
 }
 
-fn expand<const N: usize>(prk: &[u8; 32], info: &[u8]) -> [u8; N] {
+/// What `expand` gives for these arguments.
+pub fn expand<const N: usize>(prk: &[u8; 32], info: &[u8]) -> [u8; N] {
     toy("expand", &[prk, info])
 }
 
 fn seal(enc: &[u8; 32], mac: &[u8; 32], ad: &[u8], body: &mut [u8]) -> [u8; HEADER_MAC_LEN] {
     xor(body, &toy::<HEADER_LEN>("stream", &[enc]));
     toy("mac", &[mac, ad, body])
+}
+
+/// Adds or removes a payload layer: in this double the two are the same.
+pub fn toggle_layer(key: &[u8; 192], payload: &mut [u8]) {
+    xor(payload, &toy::<PAYLOAD_LEN>("payload", &[key]));
 }
 
 /// Section 6.2 written out a second time, straight on the toy functions. The

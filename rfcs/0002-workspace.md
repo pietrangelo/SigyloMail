@@ -127,6 +127,18 @@ let action = opener.open_payload(instructions, &frame)?;
 
 The filter is an exact set with a capacity per epoch. A Bloom filter would silently discard legitimate messages. When the set is full it refuses the new frame, it does not forget the old ones.
 
+**The way back is in the types too.** The mailbox receives a closed `Delivery`: `into_parts` checks the epoch of the SURB and only then gives command, SURB and body. `respond` consumes the SURB, so a second response does not compile. `PendingReplies` removes the keys before opening.
+
+```rust,ignore
+let (surb, pending) = builder.surb(epoch, &way_back, session, rng)?;   // client
+replies.expect(pending)?;                                              // before sending
+let RequestParts { command, surb, body } = delivery.into_parts()?;     // mailbox, SW-047
+let frame = builder.respond(surb, &response)?;
+let opened = replies.open(now, &deliver_frame);                        // client, once
+```
+
+That the first hop of the SURB is an L1 mix must be checked by the node, which has the epoch document.
+
 `KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, where `rosette.md` already places it, when `mailbox` also has to derive slots.
 
 ## 6. Planned traits
@@ -176,7 +188,7 @@ pub trait MixStrategy {
 }
 
 /// With no mail queued, `Deposit` writes a dummy flow.
-pub enum Emission { Deposit, Read, Loop }
+pub enum Emission { Deposit, Read }
 
 /// One instance per gateway. The signature does not expose the state of the queue.
 /// That the timings do not depend on it is verified by the test of SW-080.
@@ -423,8 +435,8 @@ pub enum Effect<'a> {
     Sent { envelope: &'a Envelope },
     /// As `Sent`, for the last envelope in a new slot (SW-119).
     DepositedAgain { envelope: &'a Envelope },
-    /// Save the plaintext and `reply_due`, queue the ACK_DELETE (SW-122, SW-124).
-    Received { plaintext: &'a Plaintext, reply_due: bool },
+    /// Save the plaintext and queue the ACK_DELETE (SW-122).
+    Received { plaintext: &'a Plaintext },
     /// Only the state (SW-127).
     NewDay,
 }
@@ -516,7 +528,8 @@ impl Session {
         -> Result<Outgoing<'_>, SendError>;
     /// `message` is the content of an opened blob. A malformed envelope is `Diverged`.
     pub fn receive<S: SessionSuite>(&mut self, suite: &S, message: &[u8]) -> Result<Incoming<'_>, ReceiveError>;
-    /// The last envelope once more. `None` if it was already deposited again today or no longer exists.
+    /// The last envelope once more. `None` if it was already deposited again today, for either reason,
+    /// or no longer exists.
     pub fn deposit_again(&mut self) -> Option<Outgoing<'_>>;
     /// Expiry of skipped keys and closed steps. A day not later than the current one changes nothing.
     pub fn new_day<T: SessionStore>(&mut self, today: SlotDay, store: &mut T) -> Result<(), T::Error>;
@@ -527,6 +540,9 @@ impl Session {
     pub fn recovery_day(&self) -> SlotDay;
     /// The step is full: `send` would answer `AwaitingReply`, and `deposit_again` is due every day.
     pub fn awaiting_reply(&self) -> bool;
+    /// The peer is at the cap and waits for a message from us: part of the saved state,
+    /// true until our next step is open (SW-124).
+    pub fn reply_due(&self) -> bool;
     /// The replier's reply, for SW-145. `None` once step 1 has been accepted.
     pub fn first_envelope(&self) -> Option<&Envelope>;
     pub fn export(&self) -> Record;
@@ -537,21 +553,19 @@ impl NewReply {
     pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error>;
 }
 impl NewAcceptance {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Delivered), T::Error>;
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Plaintext), T::Error>;
 }
 /// It does not show the envelope. Only a committed send releases it.
 impl Outgoing<'_> {
     pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Envelope, T::Error>;
 }
 impl Incoming<'_> {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Delivered, T::Error>;
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Plaintext, T::Error>;
 }
-/// `reply_due`: the peer is at the cap and waits for a message from us (SW-124).
-pub struct Delivered { pub plaintext: Plaintext, pub reply_due: bool }
 ```
 
 - **Atomicity.** `SessionStore` is implemented in this crate over `ClientStore`, with one `StoreTx` per `commit`. It closes the envelope in the two blobs with `BlobCipher` inside the transaction, so the session knows neither slots nor contacts. The envelope that `commit` returns is already saved: what leaves the device are the saved blobs.
-- **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`. `Refusal` reaches the interface, never the network (SW-124).
+- **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`: then it saves the ACK_DELETE alone, because the session has not changed. If that save, or a `commit`, fails there is no ACK_DELETE (SW-061). `Refusal` reaches the interface, never the network (SW-124).
 - **`deposit_again`** is called only with `awaiting_reply`, or after `Duplicate { deposit_again: true }`.
 - **`KeyDerivation` is neither reused nor replaced.** The session has its own port, `SessionKeySchedule`, with typed secrets. That of `mix` extracts from a single `LayerSecret`, the handshake from four secrets. It stays where it is, and its move to `core` (§5) concerns slots, not the session. The session also defines its own `SuiteFailure`, so the client does not depend on `mix`.
 
@@ -622,7 +636,7 @@ The test fails before the code exists. The `SW-nnn` requirements and their tests
 5. **Simulation** of clients, mixes and mailboxes in a single process, with injected time and randomness. One seed reproduces the whole execution.
 6. **Fuzzing** of parsing, layer opening and reassembly.
 
-The first three already exist for part of the code. The others are planned. Every attack found in review becomes a permanent test.
+The first four already exist for part of the code. The others are planned. Every attack found in review becomes a permanent test.
 
 ## 9. Order of work
 
@@ -630,16 +644,17 @@ The first three already exist for part of the code. The others are planned. Ever
 |---|---|---|
 | 1 | `core`: frame, padding, epochs, anti-replay | done |
 | 2 | `mix` and `crypto`: layers of a request | done |
-| 3 | `mix`: SURB, delays, cover; `testkit` | to do |
-| 4 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
-| 5 | `client` with the E2E session of RFC 0003 and encrypted store; its ports in `crypto` | to do |
-| 6 | complete `runtime`, `node` and `cli` | to do |
+| 3 | `mix`: SURB | done |
+| 4 | `mix`: delays, cover; `testkit` | to do |
+| 5 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
+| 6 | `client` with the E2E session of RFC 0003 and encrypted store; its ports in `crypto` | to do |
+| 7 | complete `runtime`, `node` and `cli` | to do |
 
-After step 4 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
+After step 5 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
 
 ## 10. Open questions
 
 - Find an external cryptographer for the E2E session and for the layer codec, before any real use.
-- Bring into RFC 0001, or reject, the suspension of traffic when the save fails (§6.4).
+- When the save fails there is no ACK_DELETE (SW-061). Whether the client must then suspend all traffic is still to be brought into RFC 0001 or rejected (§6.4).
 - No crate covers the token issuer and the five authorities that sign the epoch document. In tests `testkit` will simulate them. A public network needs two separate services, and who runs them has to be decided.
 - The binary encoding of the epoch document requires an RFC of its own.
