@@ -147,6 +147,8 @@ pub struct DeleteCap { pub secret: Zeroizing<[u8; 32]>, pub write_hash: [u8; 32]
 pub struct WriteSlot(SlotId);
 /// Slot che si può cancellare. Si ottiene solo da un `DeleteCap`.
 pub struct DeleteSlot(SlotId);
+impl WriteSlot { pub fn id(&self) -> &SlotId { &self.0 } }
+impl DeleteSlot { pub fn id(&self) -> &SlotId { &self.0 } }
 
 pub trait CapabilitySlot {
     type Slot;
@@ -346,7 +348,8 @@ pub trait Clock: Send + Sync {
 /// Un client non è un nodo: il gateway lo conosce solo come connessione (SW-092).
 pub enum Peer { Node(NodeId), Client(LinkId) }
 
-/// Un client apre collegamenti solo verso i propri gateway, mai verso la casella che usa.
+/// Un client apre collegamenti solo verso i propri gateway. Le richieste a una casella
+/// passano dal mixnet, da un gateway di un altro operatore (SW-013).
 /// `WireFrame` ha un'unica dimensione: un messaggio più corto non è esprimibile.
 pub trait FrameTransport: Send + Sync {
     type Error: core::error::Error + Send + Sync + 'static;
