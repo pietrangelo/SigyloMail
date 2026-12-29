@@ -85,8 +85,8 @@ jobs:
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh
 
-  models:
-    name: Models
+  model-shards:
+    name: Models, part ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Half of the plans each, by position in the list: a new plan needs no change here.
@@ -124,3 +124,32 @@ jobs:
           SHARD: ${{ matrix.shard }}
           NODE_OPTIONS: --max-semi-space-size=64 # about 10% less time in garbage collection
         run: ./check.sh $(ls *.plan | sed 's/\.plan$//' | awk "NR % 2 == $SHARD")
+      # The traces that the Rust tests replay: none stale, none left uncommitted.
+      - name: Committed traces are current
+        if: matrix.shard == 0 && hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: |
+          ./gen_traces.sh
+          changed=$(git status --porcelain -- traces)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "::error::Run models/gen_traces.sh and commit models/traces"
+            exit 1
+          fi
+
+  # One stable name for the branch ruleset, whatever the number of shards.
+  # Without always() a failed shard would skip it, and a skipped check counts as passed.
+  models:
+    name: Models
+    needs: model-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every part has passed
+        env:
+          RESULT: ${{ needs.model-shards.result }}
+        run: |
+          echo "model-shards: $RESULT"
+          [ "$RESULT" = success ]

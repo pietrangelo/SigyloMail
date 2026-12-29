@@ -71,4 +71,5 @@ Versions: [RFC 0002, §7](../../../rfcs/0002-workspace.md#7-libraries). Audits a
 | Terms, invariants, owning crate | [`references/domain.md`](references/domain.md) |
 | Rings, crate roles, ports | [`references/rosette.md`](references/rosette.md) |
 | Why an obvious form is dangerous, and the test that blocks it | [`references/traps.md`](references/traps.md) |
+| Flows already modelled, with crashes, retries and clocks | [Quint models](../../../models/README.md) |
 | Shape of a domain module with its tests | [`examples/ingress.rs`](examples/ingress.rs) |

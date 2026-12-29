@@ -9,6 +9,7 @@ SigyloWire is an asynchronous messaging protocol with blind mailboxes and a mixn
 | Write or change protocol code | [`sigylowire`](.claude/skills/sigylowire/SKILL.md) |
 | Add a behaviour, from the test to the merge | [`sigylowire-slice`](.claude/skills/sigylowire-slice/SKILL.md) |
 | Attack a specification, a design or a diff | [`sigylowire-adversary`](.claude/skills/sigylowire-adversary/SKILL.md) |
+| Check a flow that depends on order, crashes or time | [Quint models](models/README.md) |
 
 ## Method
 
@@ -41,6 +42,7 @@ Correct a rule where it lives. Elsewhere put a link, never a copy.
 | Threat model, format, sizes, epochs, commands, suites, `SW-nnn` requirements | Specification: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
 | Libraries, versions, traits still to be written | Workspace design: [RFC 0002](rfcs/0002-workspace.md) |
 | Numeric values in the code | `layout` module of `sigylowire-core` |
+| Models: what they prove, `.plan` format, how to write and run them | [`models/README.md`](models/README.md) |
 | Vocabulary | `references/domain.md` |
 | Rings, crate roles, ports | `references/rosette.md` |
 | Errors already identified and their tests | `references/traps.md` |
