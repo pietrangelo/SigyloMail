@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/sigylowire-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license-file = "LICENSE"
+repository = "https://github.com/pietrangelo/SigyloMail"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+cast_possible_truncation = "deny"
+
+# Real AEAD in the exhaustive bit-flip tests: too slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 3
