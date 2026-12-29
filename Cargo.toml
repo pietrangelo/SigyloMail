@@ -4,6 +4,7 @@ members = [
     "crates/sigylowire-core",
     "crates/sigylowire-crypto",
     "crates/sigylowire-mix",
+    "tools/anonymity-sim",
     "tools/architecture-guard",
 ]
 

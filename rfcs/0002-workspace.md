@@ -65,6 +65,7 @@ The arrow goes from what depends to what it depends on. For readability, the dir
 | `sigylowire-node` | shell | Configuration, start-up, orderly shutdown | Logic |
 | `sigylomail-cli` | shell | User commands, passphrase | Logic |
 | `sigylowire-testkit` | tool | Simulated network, deterministic time and randomness, adversary | Enter the binaries |
+| `anonymity-sim` | tool | Statistical model of anonymity | Run protocol code |
 
 Only `runtime` is asynchronous. `testkit` is a separate crate and not a Cargo feature: a feature can be activated by unification in production too, and would bring a predictable random generator with it.
 

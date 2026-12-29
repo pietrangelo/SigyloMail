@@ -36,6 +36,7 @@ const CRATES: &[(&str, Role)] = &[
     ("sigylomail-cli", Role::Shell),
     ("sigylowire-testkit", Role::Tool),
     ("architecture-guard", Role::Tool),
+    ("anonymity-sim", Role::Tool),
 ];
 
 /// Features that give `rand_core` the generator of the operating system. No
