@@ -231,12 +231,14 @@ def published_lioness():
     return v
 
 
-def request_cell():
-    """DEPOSIT, three reserved zeros, then a pattern of period 251 in the SURB and the body.
+def request_cell(epoch):
+    """DEPOSIT, three reserved zeros, the epoch of the SURB, then a pattern of period 251 to the end.
 
-    The pattern makes a misplaced byte visible. It is not a well-formed SURB or DEPOSIT.
+    The SURB has the epoch of its request frame (SW-021), or the mailbox refuses it (SW-047).
+    The pattern makes a misplaced byte visible. After the epoch, neither SURB nor DEPOSIT is well-formed.
     """
-    return bytes([DEPOSIT, 0, 0, 0]) + bytes((i * 7 + 3) % 251 for i in range(CELL - 4))
+    pattern = bytes((i * 7 + 3) % 251 for i in range(CELL - 4))
+    return bytes([DEPOSIT, 0, 0, 0]) + epoch.to_bytes(4, "big") + pattern[4:]
 
 
 def mix_prefix(epoch):
@@ -269,11 +271,12 @@ def next_frame(j, prefix, routing, inner, payload):
 
 
 def layered_frame():
-    prefix = mix_prefix(0x01020304)
+    epoch = 0x01020304
+    prefix = mix_prefix(epoch)
     delays = {1: 1, 2: 60_000, 3: 479_999}
     hops = route(0x00, 0xA0, b"eseed", delays, bytes([TO_MAILBOX]) + bytes(39))
 
-    cell = request_cell()
+    cell = request_cell(epoch)
     frame = build(prefix, hops, cell)
     assert len(frame) == FRAME and len(cell) == CELL
     values = {"prefix": prefix, "cell": cell, "frame": frame}
