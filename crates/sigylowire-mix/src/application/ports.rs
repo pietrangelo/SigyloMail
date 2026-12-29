@@ -117,6 +117,13 @@ pub trait PayloadCipher {
 #[error("cryptographic suite failure")]
 pub struct SuiteFailure;
 
+/// Whoever opens a frame treats a failure like any frame that is not authentic.
+impl From<SuiteFailure> for AuthenticationFailed {
+    fn from(_: SuiteFailure) -> Self {
+        Self
+    }
+}
+
 /// Everything a layer needs. Whatever implements the four ports has it.
 pub trait LayerSuite: HybridKem + KeyDerivation + HeaderCipher + PayloadCipher {}
 

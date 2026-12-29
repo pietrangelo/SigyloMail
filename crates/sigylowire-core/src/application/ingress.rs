@@ -186,8 +186,10 @@ impl<O: EpochKeys, G, L> NodeIngress<O, G, L> {
     /// # Errors
     ///
     /// [`KeyRefused`], also for every epoch before the oldest of the window.
-    pub fn install_key(&mut self, _epoch: Epoch, _key: O::PrivateKey) -> Result<(), KeyRefused> {
-        // STUB
-        Err(KeyRefused::EpochForgotten)
+    pub fn install_key(&mut self, epoch: Epoch, key: O::PrivateKey) -> Result<(), KeyRefused> {
+        if epoch < self.window.oldest() {
+            return Err(KeyRefused::EpochForgotten);
+        }
+        self.opener.install_key(epoch, key)
     }
 }

@@ -69,13 +69,12 @@ impl<S: LayerSuite> FrameBuilder<S> {
                 position: hop.position,
                 ciphertext: &ciphertext,
             };
-            let keys = derive_keys(&self.suite, &secret, &context);
+            let keys = derive_keys(&self.suite, &secret, &context)?;
 
             let mut body = [hop.routing.to_bytes().as_slice(), &layers].concat();
             let mac = self.suite.seal(&keys.header, &context.associated_data(), &mut body);
             layers = Layer { ciphertext: &ciphertext, sealed: &body, mac: &mac }.to_vec();
-            // STUB: the failure is ignored.
-            let _ = self.suite.encrypt(&keys.payload, payload.as_mut_bytes());
+            self.suite.encrypt(&keys.payload, payload.as_mut_bytes())?;
         }
 
         let first_hop = route.mixes()[0].id;

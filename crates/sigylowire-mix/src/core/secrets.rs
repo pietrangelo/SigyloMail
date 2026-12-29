@@ -9,7 +9,7 @@ pub const PAYLOAD_KEY_LEN: usize = 192;
 
 /// Declares a secret of fixed size: wiped on drop, without `Clone` or `==`, and
 /// with a `Debug` that shows nothing. It lives on the heap, so that moving it
-/// leaves no copies behind.
+/// copies nothing. What was on the stack before `new` is out of its reach.
 macro_rules! secret {
     ($(#[$doc:meta])* $name:ident, $len:expr) => {
         $(#[$doc])*

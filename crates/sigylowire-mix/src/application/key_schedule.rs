@@ -1,7 +1,6 @@
 use sigylowire_core::{NodeId, PREFIX_LEN, ReplayTag};
-use zeroize::Zeroizing;
 
-use super::ports::KeyDerivation;
+use super::ports::{KeyDerivation, SuiteFailure};
 use crate::core::{
     layer::KEM_CIPHERTEXT_LEN,
     position::HopPosition,
@@ -38,12 +37,12 @@ pub(crate) struct LayerKeys {
     pub(crate) replay_tag: ReplayTag,
 }
 
-/// Derives the keys of a layer. Labels exist only here.
+/// Derives the keys of a layer, all or none. Labels exist only here.
 pub(crate) fn derive_keys(
     kdf: &impl KeyDerivation,
     secret: &LayerSecret,
     context: &LayerContext<'_>,
-) -> LayerKeys {
+) -> Result<LayerKeys, SuiteFailure> {
     let position = [context.position.index()];
     let ciphertext_digest = kdf.digest(context.ciphertext);
     let in_context = |label| -> [&[u8]; 5] {
@@ -51,19 +50,10 @@ pub(crate) fn derive_keys(
     };
 
     let prk = kdf.extract(b"SigyloWire/1/layer", secret);
-    let header = Prk::new(expand(kdf, &prk, &in_context(b"header")));
-    LayerKeys {
-        header: HeaderKeys::new(expand(kdf, &header, &[b"enc"]), expand(kdf, &header, &[b"mac"])),
-        payload: PayloadKey::new(expand(kdf, &prk, &in_context(b"payload"))),
-        replay_tag: ReplayTag::new(*expand(kdf, &prk, &in_context(b"replay"))),
-    }
-}
-
-/// STUB: a failure becomes a key of zeros.
-fn expand<const N: usize>(
-    kdf: &impl KeyDerivation,
-    prk: &Prk,
-    info: &[&[u8]],
-) -> Zeroizing<[u8; N]> {
-    kdf.expand(prk, info).unwrap_or_else(|_| Zeroizing::new([0; N]))
+    let header = Prk::new(kdf.expand(&prk, &in_context(b"header"))?);
+    Ok(LayerKeys {
+        header: HeaderKeys::new(kdf.expand(&header, &[b"enc"])?, kdf.expand(&header, &[b"mac"])?),
+        payload: PayloadKey::new(kdf.expand(&prk, &in_context(b"payload"))?),
+        replay_tag: ReplayTag::new(*kdf.expand(&prk, &in_context(b"replay"))?),
+    })
 }

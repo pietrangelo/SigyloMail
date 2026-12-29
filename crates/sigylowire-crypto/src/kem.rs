@@ -20,7 +20,8 @@ pub const NODE_PUBLIC_KEY_LEN: usize = 1_216;
 /// The X-Wing private key of a node for one epoch.
 ///
 /// Wiped on drop. There is no `Clone`, no way to read it back, and `Debug` shows
-/// nothing. It lives on the heap, so that moving it leaves no copies behind.
+/// nothing. It lives on the heap, so that moving it copies nothing. Building it
+/// does leave a copy of the seed on the stack: `x-wing` cannot build in place.
 pub struct NodePrivateKey(Box<DecapsulationKeyRejectNonContrib>);
 
 impl NodePrivateKey {

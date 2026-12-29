@@ -11,8 +11,8 @@
 //! | [`HeaderCipher`](sigylowire_mix::HeaderCipher) | ChaCha20, then HMAC-SHA256 |
 //! | [`PayloadCipher`](sigylowire_mix::PayloadCipher) | LIONESS over ChaCha20 and keyed BLAKE2b-256 |
 //!
-//! None of the libraries for X-Wing, ML-KEM, BLAKE2 and LIONESS has a known
-//! independent audit, and neither has this crate.
+//! This crate has no independent audit. Of the cryptographic libraries underneath,
+//! only `chacha20` is known to have one, of an earlier version.
 #![forbid(unsafe_code)]
 
 mod header;
@@ -36,7 +36,8 @@ pub use kem::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PostQuantumSuite;
 
-/// Moves a secret out of a library's array, which would not be wiped by itself.
+/// Copies a secret out of a library's array and wipes that array, which does not
+/// wipe itself. Copies that the library or the compiler made are out of reach.
 fn secret_from(output: Array<u8, U32>) -> Zeroizing<[u8; 32]> {
     let output = Zeroizing::new(output);
     let mut secret = Zeroizing::new([0; 32]);

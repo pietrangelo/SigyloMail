@@ -48,8 +48,10 @@ impl<S: HybridKem> fmt::Debug for LayerOpener<S> {
     }
 }
 
-/// What an authentic layer yields. The payload key is wiped on drop, and `Debug`
-/// shows nothing.
+/// What an authentic layer yields. `Debug` shows nothing.
+///
+/// Only the payload key is wiped on drop. The rest leaves the node in the
+/// forwarded frame, whose buffers are not wiped either.
 pub struct LayerInstructions {
     routing: Routing,
     /// The layers of the nodes that follow, at the start of the field.
@@ -81,7 +83,7 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
             position: self.position,
             ciphertext: layer.ciphertext,
         };
-        let keys = derive_keys(&self.suite, &secret, &context);
+        let keys = derive_keys(&self.suite, &secret, &context)?;
 
         let mut body = Zeroizing::new(layer.sealed.to_vec());
         self.suite.open(&keys.header, &context.associated_data(), &mut body, layer.mac)?;
@@ -101,8 +103,7 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
     ) -> Result<Action, AuthenticationFailed> {
         let mut payload = Plaintext::zeroed();
         payload.as_mut_bytes().copy_from_slice(frame.payload);
-        // STUB: the failure is ignored.
-        let _ = self.suite.decrypt(&instructions.payload_key, payload.as_mut_bytes());
+        self.suite.decrypt(&instructions.payload_key, payload.as_mut_bytes())?;
 
         match instructions.routing {
             Routing::Forward { next, delay } => Ok(Action::Forward(Relay {
