@@ -65,4 +65,4 @@ In Sigylo the domain admits only `zeroize`. The other three libraries are an ext
 
 `tools/architecture-guard` checks roles, dependencies, rings and purity of the domains in CI. It repeats the table of roles in `CRATES` (`src/manifest.rs`): a new crate is added here and there, otherwise the check fails. Locally: `cargo run --locked -p architecture-guard`. What it does not see is written at the top of its `src/lib.rs`.
 
-One gap remains: the tests of `sigylowire-core` with a real AEAD live in its `tests/`, until there is an adapter crate to host them.
+One exception remains: `tests/ingress.rs` of `sigylowire-core` uses a real AEAD, through a test-only adapter in `tests/support` and dev-dependencies. It is not the production suite: that one is in `sigylowire-crypto`, and its tests are in the `tests/` of that crate.
