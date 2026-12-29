@@ -190,7 +190,7 @@ mod tests {
             assert_eq!(window.oldest(), Epoch::new(11));
         }
 
-        /// SW-042 (trappola D03). Neither the stored epoch nor those open by the clock.
+        /// SW-042 (trap D03). Neither the stored epoch nor those open by the clock.
         #[test]
         fn restarting_refuses_the_stored_epoch_and_every_open_one() {
             let first_accepted = |stored, offset| {

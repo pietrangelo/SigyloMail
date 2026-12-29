@@ -5,10 +5,10 @@ on:
   push:
     branches: [main]
   schedule:
-    # Lunedì mattina: una vulnerabilità può essere pubblicata anche se il codice non cambia.
+    # Monday morning: a vulnerability can be published even if the code does not change.
     - cron: "17 5 * * 1"
 
-# Nessun permesso di scrittura e nessun segreto: qui gira anche codice proposto da estranei.
+# No write permission and no secret: code proposed by strangers runs here too.
 permissions:
   contents: read
 
@@ -16,8 +16,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# I passi condizionati da hashFiles partono da soli quando il file arriva in main.
-# L'unica action esterna è actions/checkout, fissata per hash.
+# The steps conditioned on hashFiles start by themselves when the file reaches main.
+# The only external action is actions/checkout, pinned by hash.
+# The job names Rust, Dipendenze and Skill are required checks in the branch ruleset: do not rename them.
 jobs:
   rust:
     name: Rust
@@ -37,13 +38,13 @@ jobs:
             rustup default stable
           fi
           rustup component add clippy rustfmt
-      - name: Formattazione
+      - name: Formatting
         if: hashFiles('Cargo.toml') != ''
         run: cargo fmt --all --check
       - name: Clippy
         if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Architettura
+      - name: Architecture
         if: hashFiles('Cargo.toml') != ''
         run: cargo run --locked -p architecture-guard
       - name: Test
@@ -58,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Vulnerabilità, licenze e sorgenti
+      - name: Vulnerabilities, licences and sources
         if: hashFiles('Cargo.toml') != ''
         env:
           VERSION: 0.22.3
@@ -80,6 +81,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Struttura, link ed esempi
+      - name: Structure, links and examples
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh

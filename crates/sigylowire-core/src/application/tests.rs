@@ -26,7 +26,7 @@ fn a_tag_is_fresh_once_per_epoch() {
 mod adversary {
     use super::*;
 
-    /// SW-041 (trappola A02).
+    /// SW-041 (trap A02).
     #[test]
     fn a_full_epoch_refuses_new_tags_and_forgets_none() {
         let mut guard = guard(2);

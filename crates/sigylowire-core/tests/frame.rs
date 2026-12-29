@@ -61,7 +61,7 @@ mod adversary {
         }
     }
 
-    /// Trappola D04. Whatever the value, each prefix byte has one meaning or none.
+    /// Trap D04. Whatever the value, each prefix byte has one meaning or none.
     #[test]
     fn every_undefined_prefix_value_is_rejected() {
         let parse_with = |offset: usize, value: u8| {

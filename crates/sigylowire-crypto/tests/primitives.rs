@@ -262,7 +262,7 @@ mod adversary {
         refused(&header_keys([7; 32], &[9; 32]), b"ad", sealed, &mac);
     }
 
-    /// SW-036, trappole D07 and M09. One bit anywhere, in either half of the
+    /// SW-036, traps D07 and M09. One bit anywhere, in either half of the
     /// block, and neither the zeros nor any piece of the request survive.
     #[test]
     fn one_flipped_bit_makes_the_whole_payload_random() {

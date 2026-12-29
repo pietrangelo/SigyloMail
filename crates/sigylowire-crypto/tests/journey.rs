@@ -55,7 +55,7 @@ fn the_builder_agrees_with_a_frame_composed_by_hand() {
     assert!(wrap(&mut rng()) == ByHand::honest(HopPosition::First).build(&mut rng()));
 }
 
-/// SW-033, trappola M06. At every hop, not only when they leave: nothing but
+/// SW-033, trap M06. At every hop, not only when they leave: nothing but
 /// prefix and destination links two sendings of the same request.
 #[test]
 fn two_sendings_of_a_request_share_nothing_but_prefix_and_destination() {
@@ -128,7 +128,7 @@ mod adversary {
         node.replay_guard().remembered() == 0
     }
 
-    /// SW-030, SW-034, SW-040, trappola D01. Every byte of prefix, destination,
+    /// SW-030, SW-034, SW-040, trap D01. Every byte of prefix, destination,
     /// ciphertext, sealed routing, nested layers and MAC, at every hop. The
     /// genuine frame still passes afterwards.
     #[test]
@@ -179,7 +179,7 @@ mod adversary {
         assert!(node.accept(now(), &genuine[..], &mut rng()).is_ok());
     }
 
-    /// SW-035, trappola M13. A mark in the filler is not noticed and does not
+    /// SW-035, trap M13. A mark in the filler is not noticed and does not
     /// matter: the output is the same, byte by byte, as without it.
     #[test]
     fn a_mark_in_the_filler_passes_and_does_not_come_out() {
@@ -204,7 +204,7 @@ mod adversary {
         }
     }
 
-    /// SW-036, trappole D07 and M09. A mix cannot see the mark; the edge refuses
+    /// SW-036, traps D07 and M09. A mix cannot see the mark; the edge refuses
     /// the frame and has no request, hence no slot, to look at.
     #[test]
     fn a_mark_in_the_payload_is_refused_by_the_edge() {
