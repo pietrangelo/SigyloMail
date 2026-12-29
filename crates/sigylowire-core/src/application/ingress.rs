@@ -3,12 +3,10 @@ use std::fmt;
 use rand_core::CryptoRng;
 use thiserror::Error;
 
-use crate::{
-    epoch::{Epoch, EpochLog, EpochLogUnavailable, EpochWindow, UnixTime},
-    frame::{Frame, FrameError, Kind},
-    opener::{Action, AuthenticationFailed, Forward, FrameOpener, NodeId},
-    replay::{ReplayError, ReplayGuard},
-    request::Request,
+use super::ports::{AuthenticationFailed, EpochLog, EpochLogUnavailable, FrameOpener, ReplayGuard};
+use crate::core::{
+    Action, Epoch, EpochWindow, Forward, Frame, FrameError, Kind, NodeId, ReplayError, Request,
+    UnixTime,
 };
 
 /// A fresh, authentic frame.

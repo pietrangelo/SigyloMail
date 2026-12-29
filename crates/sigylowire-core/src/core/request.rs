@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::{
+use super::{
     layout::{REQUEST_BODY_LEN, REQUEST_LEN, SURB_LEN},
     plaintext::Plaintext,
 };

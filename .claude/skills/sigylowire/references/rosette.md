@@ -63,4 +63,6 @@ In Sigylo il dominio ammette solo `zeroize`. Le altre tre librerie sono un'esten
 
 ## Stato
 
-Il primo slice di `sigylowire-core` precede questa pagina: i moduli non sono ancora divisi in anelli e nulla controlla la forma in CI. In Sigylo lo fa `tools/architecture-guard`. Fino ad allora la regola si verifica in revisione. Aggiorna questa sezione nella modifica che la rende falsa.
+`tools/architecture-guard` controlla in CI ruoli, dipendenze, anelli e purezza dei domini. Ripete la tabella dei ruoli in `CRATES` (`src/manifest.rs`): un crate nuovo si aggiunge qui e lì, altrimenti il controllo fallisce. In locale: `cargo run --locked -p architecture-guard`. Ciò che non vede è scritto in testa al suo `src/lib.rs`.
+
+Resta un vuoto: i test di `sigylowire-core` con un AEAD vero stanno nella sua `tests/`, finché non esiste un crate adattatore che li ospiti.
