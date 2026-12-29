@@ -3,7 +3,10 @@ use std::fmt;
 use rand_core::CryptoRng;
 use thiserror::Error;
 
-use super::ports::{AuthenticationFailed, EpochLog, EpochLogUnavailable, FrameOpener, ReplayGuard};
+use super::ports::{
+    AuthenticationFailed, EpochKeys, EpochLog, EpochLogUnavailable, FrameOpener, KeyRefused,
+    ReplayGuard,
+};
 use crate::core::{
     Action, Epoch, EpochWindow, Forward, Frame, FrameError, Kind, NodeId, ReplayError, Request,
     UnixTime,
@@ -110,8 +113,9 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
 
     /// Moves time on and destroys keys and tags of the epochs that closed.
     ///
-    /// [`accept`](Self::accept) does it too, but a node without traffic must
-    /// call this at least once per epoch, or expired keys stay in memory.
+    /// [`accept`](Self::accept) and [`install_key`](Self::install_key) do it too,
+    /// but a node that does neither must call this at least once per epoch, or
+    /// expired keys stay in memory.
     pub fn advance_to(&mut self, now: UnixTime) {
         self.window.advance_to(now);
         self.close_epochs();
@@ -173,5 +177,29 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     /// The replay guard, for metrics.
     pub const fn replay_guard(&self) -> &G {
         &self.guard
+    }
+}
+
+impl<O: EpochKeys, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
+    /// Adds the private key of an epoch, received at `now`, while the node runs.
+    ///
+    /// Time moves on first, as in [`accept`](Self::accept): keys and tags of the
+    /// epochs that closed are destroyed even if this key is refused. Those of the
+    /// open epochs stay, and nothing is written to the epoch log.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRefused`], also for every epoch before the oldest of the window.
+    pub fn install_key(
+        &mut self,
+        now: UnixTime,
+        epoch: Epoch,
+        key: O::PrivateKey,
+    ) -> Result<(), KeyRefused> {
+        self.advance_to(now);
+        if epoch < self.window.oldest() {
+            return Err(KeyRefused::EpochForgotten);
+        }
+        self.opener.install_key(epoch, key)
     }
 }

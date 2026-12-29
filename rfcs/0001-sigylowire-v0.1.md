@@ -5,7 +5,7 @@
 | Stato | Bozza, in revisione avversaria |
 | Data | 2026-12-29 |
 | Ambito | Protocollo di rete SigyloWire e obblighi del client SigyloMail |
-| Codice | Nessuno: questo documento è la fonte per design, implementazione e test |
+| Codice | In corso, in `crates/`: questo documento resta la fonte per design, implementazione e test |
 
 SigyloWire è un protocollo di messaggistica asincrona simile all'email: caselle, inoltro, client spesso offline. Protegge il contenuto e soprattutto i metadati: chi scrive a chi, da dove e quando. Combina un mixnet a strati con caselle cieche, e usa crittografia ibrida classica + post-quantistica (PQ) in ogni punto in cui un segreto registrato oggi potrebbe essere aperto domani.
 
@@ -156,6 +156,8 @@ La regola funziona perché due finestre consecutive si sovrappongono per 1800 s,
 
 **SW-022.** Alla fine della finestra il nodo DEVE cancellare insieme la chiave privata dell'epoca e il relativo insieme anti-replay. Mai uno senza l'altra: un insieme cancellato prima riapre il replay.
 
+Il nodo installa la chiave di una nuova epoca mentre è in funzione: prima porta la finestra all'ora corrente e chiude le epoche scadute, poi conserva chiavi e insiemi anti-replay di quelle ancora aperte. Rifiuta la chiave di un'epoca già chiusa o esclusa da SW-042, e una seconda chiave per la stessa epoca.
+
 ### 5.2 Giorno di slot
 
 `D(t) = floor(t / 86400)`. Regola la derivazione degli slot (§7), i token (§11) e la scadenza dei blob. È un tipo distinto dall'epoca e i due NON DEVONO essere confrontabili nel codice.
@@ -227,12 +229,24 @@ Strato_5 = vuoto
 |Strato_j| = (5 − j) · 1192        →  4768, 3576, 2384, 1192
 ```
 
+`ChaCha20(k, nonce = 0, x)` è lo XOR di `x` con il keystream di RFC 8439: nonce di 12 byte a zero, contatore iniziale 0. `frame[0..8]` sono i byte da 0 a 7 del frame, sempre con `kind` = MIX (`0x01`), anche quando il client prepara un SURB e il frame non esiste ancora: `epoch` è allora quella del SURB.
+
 | `routing_j` | Lunghezza | Campo |
 |---:|---:|---|
 | 0 | 1 | `cmd`: `0x01` inoltra, `0x02` consegna alla casella, `0x03` consegna al client |
 | 1 | 3 | zero |
 | 4 | 4 | `delay_ms`, `u32`, al massimo 600.000; zero per gli edge |
 | 8 | 32 | `NodeId` successivo; oppure zero; oppure `session_id` (16) ‖ `surb_id` (16) |
+
+Ogni posizione ammette solo questi valori. Tutto il resto è un **routing non valido**:
+
+| Posizione | `cmd` | Byte 1–3 | `delay_ms` | Byte 8–39 |
+|---|---|---|---|---|
+| `j` = 1, 2, 3 (mix) | `0x01` | zero | da 0 a 600.000 | `NodeId` successivo |
+| `j` = 4 (edge), richiesta | `0x02` | zero | 0 | zero |
+| `j` = 4 (edge), risposta | `0x03` | zero | 0 | `session_id` ‖ `surb_id` |
+
+**SW-045.** Un nodo DEVE scartare un frame con routing non valido anche se l'header è autentico. Il controllo fa parte del passo 4 di §6.7: precede la registrazione di `rt`, che quindi resta fuori dall'insieme anti-replay.
 
 Derivazione al nodo `j`, con `sk` la chiave privata X-Wing dell'epoca:
 
@@ -247,6 +261,8 @@ kp    = HKDF-Expand(prk, "payload" ‖ ctx, 192)
 rt    = HKDF-Expand(prk, "replay"  ‖ ctx, 32)
 ```
 
+HKDF è quello di RFC 5869. Le stringhe tra virgolette sono ASCII, senza terminatore né lunghezza. `info` è la semplice concatenazione dei byte indicati: non è ambigua, perché `ctx` ha sempre 73 byte e nessuna etichetta è prefisso di un'altra. `j` è un solo byte, da `0x01` a `0x04`: è la posizione del nodo che apre, che il nodo conosce dalla topologia e non legge dal frame. `NodeId_j` è il `NodeId` dello stesso nodo. `SHA-256(ct_j)` copre tutti i 1120 byte.
+
 La cifratura dell'header è *encrypt-then-MAC*: il nodo verifica `mac_j` in tempo costante prima di decifrare. In questo documento «AEAD dell'header» indica questa costruzione. Il nonce fisso è sicuro perché ogni chiave cifra un solo messaggio: ogni `ct` viene da un'incapsulazione nuova.
 
 **Perché non ChaCha20-Poly1305.** La prova di Outfox richiede che un header si apra con una sola chiave (AEAD *committing*). Poly1305 non lo garantisce. Un MAC HMAC-SHA256 intero di 32 byte, con `ke` e `km` derivate dalla stessa `kh`, vincola la chiave finché SHA-256 resiste alle collisioni. Costa 16 byte per strato. Il MAC NON DEVE essere troncato.
@@ -254,6 +270,8 @@ La cifratura dell'header è *encrypt-then-MAC*: il nodo verifica `mac_j` in temp
 **SW-033.** Ogni strato DEVE usare una nuova incapsulazione. Riusare `ct`, `ss` o un header già inviato è vietato, anche nelle ritrasmissioni.
 
 **SW-034.** X-Wing non segnala un ciphertext alterato: restituisce un altro segreto. Il nodo NON DEVE trattare la decapsulazione come una prova di autenticità né modificare alcuno stato prima che l'AEAD sia verificato.
+
+**SW-046.** Se il risultato di X25519 nella decapsulazione è di 32 byte a zero, il nodo DEVE scartare il frame come uno non autentico. Succede solo quando gli ultimi 32 byte di `ct_j` sono un punto di ordine basso: il segreto dipenderebbe dal solo ML-KEM. La bozza di X-Wing non chiede questo controllo, e nessun mittente onesto ne è toccato. Chi incapsula non lo ripete: un nodo con una chiave pubblica debole può comunque rivelare il proprio segreto.
 
 **Taglia costante.** L'header utile si accorcia di 1192 byte a ogni hop. Prima di inoltrare, il nodo `j` scrive `Strato_{j+1}` all'inizio del campo e riscrive con byte casuali **tutti** i `j · 1192` byte che seguono.
 
@@ -272,11 +290,31 @@ interno = zero (16) ‖ cella (11560)
 payload = Enc(kp_1, Enc(kp_2, Enc(kp_3, Enc(kp_4, interno))))
 ```
 
-Ogni nodo applica `Dec` con la propria `kp`. L'edge finale verifica i 16 byte a zero in tempo costante. Se non corrispondono, scarta in silenzio.
+LIONESS [LIONESS] è qui la rete di Feistel a quattro giri costruita su due primitive, senza altri parametri:
+
+- `S(k, n)`: i primi `n` byte del keystream ChaCha20 [RFC 8439] con chiave `k` di 32 byte, nonce di 12 byte a zero, contatore iniziale 0;
+- `H(k, m)`: BLAKE2b [RFC 7693] di `m` con chiave `k` di 64 byte e uscita di 32 byte, usando la chiave nativa di BLAKE2b, non HMAC; sale e personalizzazione assenti.
+
+```
+kp     = K1 (32) ‖ K2 (64) ‖ K3 (32) ‖ K4 (64)
+blocco = L (32) ‖ R (11544)
+
+Enc:  R = R ⊕ S(L ⊕ K1, |R|)        Dec:  L = L ⊕ H(K4, R)
+      L = L ⊕ H(K2, R)                    R = R ⊕ S(L ⊕ K3, |R|)
+      R = R ⊕ S(L ⊕ K3, |R|)              L = L ⊕ H(K2, R)
+      L = L ⊕ H(K4, R)                    R = R ⊕ S(L ⊕ K1, |R|)
+```
+
+I giri si eseguono dall'alto in basso e ognuno usa i valori aggiornati dal precedente. L'uscita è `L ‖ R`. La stessa costruzione, con la stessa divisione della chiave, vale per la chiave derivata da `ks` in §6.5.
+
+Ogni nodo applica `Dec` con la propria `kp`. Chi apre l'ultimo strato verifica i 16 byte a zero in tempo costante e, se non corrispondono, scarta in silenzio:
+
+- in una **richiesta** (`cmd` `0x02`) è l'edge finale, dopo il proprio `Dec`;
+- in una **risposta** (`cmd` `0x03`) è il client, dopo l'apertura con la chiave derivata da `ks` (§6.5). Per il gateway quei byte sono ancora cifrati: NON DEVE controllarli e consegna il payload così com'è. Per il client una risposta scartata equivale a una risposta persa (§14).
 
 **SW-036.** Nessun dato utile all'instradamento verso lo slot può stare nell'header. Un nodo che marca il payload distrugge quindi anche `slot_id`, e l'edge finale non ha nulla da correlare oltre alla perdita.
 
-Resta un segnale di un bit: se il primo e l'ultimo nodo sono complici, un frame distrutto all'inizio e illeggibile alla fine conferma il percorso. È un limite noto di questa famiglia di formati [EROR]. L'attacco costa la perdita del frame, che i loop rendono osservabile (§10).
+Resta un segnale di un bit: se il primo e l'ultimo nodo sono complici, un frame distrutto all'inizio e illeggibile alla fine conferma il percorso. Vale per le richieste: in una risposta il gateway non distingue un payload alterato da uno integro. È un limite noto di questa famiglia di formati [EROR]. L'attacco costa la perdita del frame, che i loop rendono osservabile (§10).
 
 ### 6.4 Cella
 
@@ -307,9 +345,9 @@ Offset fissi, nessun campo lunghezza.
 | 36 | 4768 | header già costruito: L1, L2, L3, gateway del client |
 | 4804 | 32 | `ks`, da cui si deriva la chiave LIONESS della risposta |
 
-Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette l'header nel frame e lo invia. Ogni hop applica `Dec`. Il gateway legge `session_id` e `surb_id` e consegna un frame DELIVER. Il client ritrova le chiavi tramite `surb_id`, riapplica `Enc` con quelle dei nodi in ordine inverso, poi apre con `ks`.
+Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette nel frame l'header, l'`epoch` del SURB e il primo hop come `dest`, e lo invia. L'`epoch` è sempre quella del SURB, mai quella corrente di chi risponde: `mac_j` la copre. Ogni hop applica `Dec`. Il gateway legge `session_id` e `surb_id` e consegna un frame DELIVER. Il client ritrova le chiavi tramite `surb_id`, riapplica `Enc` con quelle dei nodi in ordine inverso, poi apre con la chiave derivata da `ks` e verifica i 16 byte a zero (§6.3).
 
-`HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS.
+`HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS. `ks` DEVE essere di 32 byte casuali uniformi, nuovi per ogni SURB: per questo si usa direttamente come PRK, senza `HKDF-Extract`.
 
 **SW-038.** Un SURB vale una volta sola. Il client DEVE cancellarne le chiavi all'arrivo della risposta o un'ora dopo la fine della finestra dell'epoca, e scartare in silenzio `surb_id` ignoti o già usati. `session_id` è casuale, scelto dal client a ogni connessione al gateway.
 
@@ -332,9 +370,9 @@ L'ordine è normativo:
 1. lunghezza e prefisso (SW-030);
 2. `dest` (SW-032) ed epoca (SW-020);
 3. limite di frequenza del collegamento (§11.3), prima di qualunque operazione con chiave privata;
-4. decapsulazione, derivazione, AEAD dell'header;
+4. decapsulazione (SW-046), derivazione, AEAD dell'header, controllo del routing (SW-045);
 5. `check_and_insert(epoch, rt)` in una sola operazione atomica;
-6. `Dec` del payload;
+6. `Dec` del payload e, solo con `cmd` `0x02`, verifica dei 16 byte a zero (§6.3);
 7. attesa di `delay_ms`, poi inoltro o consegna.
 
 **SW-040.** L'inserimento avviene solo dopo la verifica dell'AEAD, altrimenti chiunque potrebbe riempire l'insieme o bloccare un frame legittimo.
@@ -671,16 +709,20 @@ Versioni lette il 2026-12-29. «Audit» significa verifica indipendente pubblica
 | Cifratura dell'header | `chacha20`, `hmac`, `sha2` (RustCrypto) | Composizione *encrypt-then-MAC* classica, da scrivere una volta sola in `sigylowire-crypto` |
 | E2E | libsignal v0.110.0, spqr 1.7.1 | In uso in Signal. SPQR ha verifiche formali di parti del codice. Uso esterno non supportato |
 | ML-KEM-768 | `libcrux-ml-kem` 0.0.13 | Verificata formalmente, ma pre-1.0 |
-| ML-KEM-768, alternativa | `ml-kem` 0.3.8 (RustCrypto) | Mai sottoposta ad audit, lo dichiara il README |
-| X-Wing | `x-wing` 0.1.1 (RustCrypto) | Mai sottoposta ad audit. `libcrux-kem` 0.0.12 implementa la bozza 06, non la 11 |
+| ML-KEM-768, alternativa | `ml-kem` 0.3.7 (RustCrypto) | Usata da `x-wing`. Mai sottoposta ad audit, lo dichiara il README. È la versione scelta con l'MSRV 1.88 del workspace: la 0.3.8 richiede Rust 1.89 |
+| X-Wing | `x-wing` 0.1.1 (RustCrypto) | Supera i vettori della bozza 11. Mai sottoposta ad audit. `libcrux-kem` 0.0.12 dichiara la bozza 06: le differenze con la 11 sono editoriali e i vettori sono gli stessi |
 | ML-DSA-65 | `libcrux-ml-dsa` 0.0.13, o aws-lc-rs | Usare versioni successive agli avvisi RustSec del 2026 |
 | AEAD | `chacha20poly1305` 0.11.0 | Audit NCC Group, senza problemi significativi |
 | Curve | `curve25519-dalek` ≥ 5.1.0 | Evitare versioni precedenti: RUSTSEC-2026-0620 |
 | TLS | `rustls` ≥ 0.23.46 con aws-lc-rs | Versioni precedenti: RUSTSEC-2026-0349, ritorno allo scambio di chiavi classico |
 | RSA cieco | `blind-rsa-signatures` 0.19.0 | Nessun audit trovato |
 | Prova di lavoro | `equix` 0.8.2 | Del progetto Tor, licenza LGPL-3.0 |
-| LIONESS | `lioness-rs` 0.2.0 | Usata da `sphinx-packet` di Nym. Nessun audit specifico trovato |
+| LIONESS | `lioness-rs` 0.2.0 | Usata da `sphinx-packet` di Nym. Nessun audit trovato |
+| Hash con chiave in LIONESS | `blake2` 0.11.0 (RustCrypto) | Nessun audit trovato |
+| HKDF, HMAC, hash | `hkdf` 0.13.0, `hmac` 0.13.0, `sha2` 0.11.3; `sha3` 0.12.0 e `shake` 0.1.0 tramite `x-wing` e `ml-kem` (RustCrypto) | Nessun audit noto |
 | Azzeramento, confronti | `zeroize` 1.9.2, `subtle` 2.6.1 | Diffuse |
+
+Nessuna delle librerie per X-Wing, ML-KEM e LIONESS in tabella ha un audit indipendente noto. La verifica formale di `libcrux-ml-kem` riguarda il codice di quella libreria e non lo sostituisce.
 
 **Non scriviamo noi:** KEM, firme, AEAD, hash, KDF, ratchet, TLS, firme cieche, LIONESS, generatore casuale.
 
@@ -737,15 +779,16 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | Epoca ai bordi: `inizio−901`, `inizio−900`, `fine+899`, `fine+900` | SW-020 |
 | Per ogni secondo di due epoche: andata e ritorno di 1200 s, con client e nodo sfasati ciascuno di ±120 s in ogni combinazione, sempre accettati | SW-021 |
 | Chiave e insieme anti-replay spariscono insieme | SW-022 |
+| Chiave di `E+1` installata a nodo attivo: un frame di `E+1` si apre, il replay di un frame di `E` è ancora rifiutato. Chiave di un'epoca chiusa, o seconda chiave per la stessa epoca: rifiutata | SW-022, SW-042 |
 | Ritorno dopo 14 giorni: al massimo 14 documenti giornalieri più quello corrente | SW-025 |
 | Documento con 3 firme, con una firma PQ mancante, con epoca precedente: rifiutato | SW-024, SW-025 |
 | Vettori X-Wing della bozza 11 | SW-100 |
 | Bit-flip in `ct`, routing cifrato e tag: errore AEAD, stato invariato | SW-034, SW-040 |
 | Bit-flip nel riempimento dell'header: il frame passa, il riempimento in uscita è diverso | SW-035 |
-| Bit-flip nel payload al primo hop: l'ultimo scarta e non ricava lo slot | SW-036 |
+| Bit-flip nel payload di una richiesta al primo hop: l'ultimo scarta e non ricava lo slot | SW-036 |
 | Due invii dello stesso blob: nessun blocco di 16 byte in comune oltre al prefisso | SW-033 |
 | Campi riservati diversi da zero: REFUSED | SW-037 |
-| SURB: andata e ritorno; secondo uso scartato | SW-038 |
+| SURB: andata e ritorno, anche se chi risponde è già nell'epoca successiva; secondo uso scartato; un bit alterato nel payload della risposta: il gateway consegna, il client scarta | SW-038, §6.3, §6.5 |
 | Padding: 0, 1, 6101, 6102 byte; 6103 rifiutato; un byte non zero in ogni posizione rifiutato | SW-039 |
 | Lo stesso frame da N thread: un solo `Fresh` | SW-041 |
 | Insieme pieno: tag noto sempre `Replay`, tag nuovo `Full` | SW-041 |
@@ -770,6 +813,9 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | MAC dell'header alterato, troncato o calcolato con un'altra chiave: scarto prima di decifrare | SW-034 |
 | Segno in ogni byte del riempimento: assente nell'uscita del nodo onesto, per j = 1, 2, 3 | SW-035 |
 | `delay_ms` 600.000 accettato, 600.001 scartato | SW-044 |
+| Header autentico con routing non valido (`cmd` ignoto o di un'altra posizione, ogni byte riservato diverso da zero, ritardo diverso da zero all'edge, `NodeId` diverso da zero nella consegna alla casella): scarto, insieme anti-replay invariato | SW-045 |
+| `ct` con una chiave X25519 di ordine basso e header costruito sul segreto che ne risulta: scarto, stato invariato | SW-046 |
+| Vettore LIONESS pubblicato e vettore di un frame intero da un'implementazione indipendente: chiavi, routing e payload uguali a ogni hop | §6.2, §6.3 |
 | FETCH vuota, poi DEPOSIT: nessun ACK_DELETE, il blob resta | SW-061 |
 | 10.000 percorsi casuali su una rete piccola: nessun operatore ripetuto tra i mix, scelta dei mix indipendente dai gateway, nessuna casella raggiunta dal gateway dello stesso operatore | SW-010, SW-011, SW-013 |
 | Server TLS che offre solo X25519, o certificato diverso dall'impronta: connessione rifiutata | SW-012 |
@@ -823,6 +869,9 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 ## 17. Riferimenti
 
 - **[OUTFOX]** Outfox: a Postquantum Packet Format for Layered Mixnets. <https://arxiv.org/abs/2412.19937>
+- **[LIONESS]** R. Anderson, E. Biham, Two Practical and Provably Secure Block Ciphers: BEAR and LION, FSE 1996. LIONESS è definito al §6. <https://www.cl.cam.ac.uk/archive/rja14/Papers/bear-lion.pdf>
+- **[RFC 8439]** ChaCha20 e Poly1305. <https://www.rfc-editor.org/rfc/rfc8439>
+- **[RFC 7693]** BLAKE2. <https://www.rfc-editor.org/rfc/rfc7693>
 - **[EROR]** Attacco di marcatura al payload di Sphinx e formato alternativo. <https://eprint.iacr.org/2024/020>
 - **[LOOPIX]** The Loopix Anonymity System, USENIX Security 2017. <https://arxiv.org/abs/1703.00536>
 - **[TRILEMMA]** Anonymity Trilemma: Strong Anonymity, Low Bandwidth Overhead, Low Latency. <https://eprint.iacr.org/2017/954>

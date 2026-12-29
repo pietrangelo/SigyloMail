@@ -8,13 +8,20 @@
 
 mod support;
 
-use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Mutex, thread};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
+    rc::Rc,
+    sync::Mutex,
+    thread,
+};
 
 use sigylowire_core::{
-    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochLog,
-    EpochLogUnavailable, EpochWindow, FRAME_LEN, Frame, FrameError, FrameOpener, HEADER_LAYER_LEN,
-    HEADER_LEN, HopDelay, MalformedRequest, NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN,
-    ReplayError, ReplayGuard, ReplayTag, Request, SURB_LEN, UnixTime,
+    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochKeys,
+    EpochLog, EpochLogUnavailable, EpochWindow, FRAME_LEN, Frame, FrameError, FrameOpener,
+    HEADER_LAYER_LEN, HEADER_LEN, HopDelay, InMemoryReplayGuard, KeyRefused, MalformedRequest,
+    NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN, ReplayError, ReplayGuard, ReplayTag, Request,
+    SURB_LEN, UnixTime,
 };
 use support::{
     HOP_DELAY_MS, Log, NEXT_HOP, NODE, NOW, TestHop, Wire, guard, middle_of, node, node_logging_to,
@@ -170,8 +177,188 @@ fn keys_are_destroyed_at_start_and_without_traffic() {
     assert_eq!(spy.oldest_key.get(), Some(at(5)));
 }
 
+/// An opener with a key per epoch. It is careless: it takes the key of any epoch
+/// and drops none, so only the node keeps closed epochs closed. It does write
+/// down which keys it was told to destroy.
+#[derive(Clone, Default)]
+struct KeyRing {
+    keys: Rc<RefCell<BTreeMap<Epoch, TestHop>>>,
+    oldest: Rc<Cell<Option<Epoch>>>,
+}
+
+impl KeyRing {
+    fn epochs(&self) -> Vec<Epoch> {
+        self.keys.borrow().keys().copied().collect()
+    }
+}
+
+impl FrameOpener for KeyRing {
+    type Instructions = u8;
+
+    fn open_header(&self, frame: &Frame<'_>) -> Result<Opened<u8>, AuthenticationFailed> {
+        self.keys.borrow().get(&frame.epoch).ok_or(AuthenticationFailed)?.open_header(frame)
+    }
+    fn open_payload(&self, left: u8, frame: &Frame<'_>) -> Result<Action, AuthenticationFailed> {
+        self.keys.borrow().get(&frame.epoch).ok_or(AuthenticationFailed)?.open_payload(left, frame)
+    }
+    fn forget_before(&mut self, oldest: Epoch) {
+        self.oldest.set(Some(oldest));
+    }
+}
+
+impl EpochKeys for KeyRing {
+    type PrivateKey = TestHop;
+
+    fn install_key(&mut self, epoch: Epoch, key: TestHop) -> Result<(), KeyRefused> {
+        let mut keys = self.keys.borrow_mut();
+        let Entry::Vacant(vacant) = keys.entry(epoch) else {
+            return Err(KeyRefused::AlreadyInstalled);
+        };
+        vacant.insert(key);
+        Ok(())
+    }
+}
+
+/// A node whose opener has the key 7 for `NOW` and nothing else.
+fn node_with_keys(
+    log: Log,
+    window: EpochWindow,
+) -> (KeyRing, NodeIngress<KeyRing, InMemoryReplayGuard, Log>) {
+    let mut ring = KeyRing::default();
+    ring.install_key(NOW, TestHop::new(7)).unwrap();
+    (ring.clone(), NodeIngress::new(NODE, ring, guard(8), log, window))
+}
+
+/// SW-022. Rebuilding the node to give it a key would lose tags, log and window.
+#[test]
+fn a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest() {
+    let log = Log::default();
+    let (_, mut node) = node_with_keys(log.clone(), EpochWindow::starting_at(now()));
+    let old = TestHop::new(7).deposit(NOW, 1, b"x");
+    let new = TestHop::new(8).deposit(at(1), 1, b"y");
+    assert!(node.accept(now(), &old[..], &mut rng()).is_ok());
+    assert_eq!(reason(node.accept(after_now(0), &new[..], &mut rng())), FORGED);
+
+    assert_eq!(node.install_key(after_now(0), at(1), TestHop::new(8)), Ok(()));
+    assert_eq!(node.replay_guard().remembered(), 1);
+    assert_eq!(log.entries(), [NOW]);
+
+    let (epoch, received) = delivered(node.accept(after_now(0), &new[..], &mut rng()));
+    assert_eq!((epoch, received.body()[0]), (at(1), b'y'));
+    for wire in [&old, &new] {
+        assert_eq!(reason(node.accept(after_now(0), &wire[..], &mut rng())), REPLAYED);
+    }
+    assert_eq!(log.entries(), [NOW, at(1)]);
+}
+
+/// The refusal of the opener reaches the caller.
+#[test]
+fn a_second_key_for_an_epoch_is_refused_and_the_first_stays() {
+    let (_, mut node) = node_with_keys(Log::default(), EpochWindow::starting_at(now()));
+    assert_eq!(node.install_key(now(), NOW, TestHop::new(8)), Err(KeyRefused::AlreadyInstalled));
+    let wire = TestHop::new(7).deposit(NOW, 1, b"x");
+    assert!(node.accept(now(), &wire[..], &mut rng()).is_ok());
+}
+
 mod adversary {
     use super::*;
+
+    /// SW-022. The opener would take the key: the node must not even offer it.
+    #[test]
+    fn a_key_for_a_closed_epoch_never_reaches_the_opener() {
+        let (ring, mut node) =
+            node_with_keys(Log::default(), EpochWindow::starting_at(start_of_now()));
+        assert_eq!(
+            node.install_key(start_of_now(), at(-2), TestHop::new(9)),
+            Err(KeyRefused::EpochForgotten)
+        );
+        // Still open for the tolerance.
+        assert_eq!(node.install_key(start_of_now(), at(-1), TestHop::new(9)), Ok(()));
+
+        node.advance_to(after_now(900));
+        node.advance_to(now());
+        for closed in [Epoch::new(0), at(-2), NOW] {
+            let refused = node.install_key(now(), closed, TestHop::new(9));
+            assert_eq!(refused, Err(KeyRefused::EpochForgotten));
+        }
+        assert_eq!(node.install_key(now(), at(1), TestHop::new(9)), Ok(()));
+        assert_eq!(ring.epochs(), [at(-1), NOW, at(1)]);
+    }
+
+    /// SW-022. No frame and no tick since `NOW`, then a key three epochs later:
+    /// what counts is the time of the call, not the last time the node looked.
+    #[test]
+    fn a_late_key_is_judged_by_the_clock_of_its_arrival() {
+        let (ring, mut node) = node_with_keys(Log::default(), EpochWindow::starting_at(now()));
+        let wire = TestHop::new(7).deposit(NOW, 1, b"x");
+        assert!(node.accept(now(), &wire[..], &mut rng()).is_ok());
+
+        let late = node.install_key(middle_of(at(3)), at(1), TestHop::new(9));
+        assert_eq!(late, Err(KeyRefused::EpochForgotten));
+        assert_eq!(ring.epochs(), [NOW]);
+        // Refused or not, keys and tags of the closed epochs are gone.
+        assert_eq!(ring.oldest.get(), Some(at(3)));
+        assert_eq!(node.replay_guard().remembered(), 0);
+        assert_eq!(node.install_key(middle_of(at(3)), at(3), TestHop::new(9)), Ok(()));
+    }
+
+    /// SW-020. The same instant that closes an epoch to frames closes it to keys.
+    #[test]
+    fn a_key_is_refused_from_the_second_its_epoch_closes() {
+        for (seconds, expected) in
+            [(3_600 + 899, Ok(())), (3_600 + 900, Err(KeyRefused::EpochForgotten))]
+        {
+            let (_, mut node) = node_with_keys(Log::default(), EpochWindow::starting_at(now()));
+            let outcome = node.install_key(after_now(seconds), at(1), TestHop::new(9));
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    /// SW-022. The time of an installation is remembered like that of a frame.
+    #[test]
+    fn a_clock_set_back_after_an_installation_reopens_nothing() {
+        let (ring, mut node) = node_with_keys(Log::default(), EpochWindow::starting_at(now()));
+        assert_eq!(node.install_key(middle_of(at(3)), at(3), TestHop::new(9)), Ok(()));
+        for closed in [NOW, at(1), at(2)] {
+            let refused = node.install_key(now(), closed, TestHop::new(9));
+            assert_eq!(refused, Err(KeyRefused::EpochForgotten));
+        }
+        assert_eq!(ring.epochs(), [NOW, at(3)]);
+        assert_eq!(ring.oldest.get(), Some(at(3)));
+        // The careless opener still has this key.
+        let wire = TestHop::new(7).deposit(NOW, 1, b"x");
+        assert_eq!(reason(node.accept(now(), &wire[..], &mut rng())), DiscardReason::OutsideWindow);
+    }
+
+    /// SW-042. By the clock `NOW` is open, but its tags are lost.
+    #[test]
+    fn a_restarted_node_takes_keys_only_for_epochs_never_opened() {
+        let window = EpochWindow::resuming_after(NOW, now());
+        let mut node = NodeIngress::new(NODE, KeyRing::default(), guard(8), Log::default(), window);
+        for closed in [at(-1), NOW] {
+            let refused = node.install_key(now(), closed, TestHop::new(7));
+            assert_eq!(refused, Err(KeyRefused::EpochForgotten));
+        }
+        assert_eq!(node.install_key(now(), at(1), TestHop::new(7)), Ok(()));
+        for (epoch, accepted) in [(NOW, false), (at(1), true)] {
+            let wire = TestHop::new(7).deposit(epoch, 1, b"x");
+            assert_eq!(node.accept(after_now(0), &wire[..], &mut rng()).is_ok(), accepted);
+        }
+    }
+
+    /// SW-020. Keys arrive early. Having one opens nothing before its time.
+    #[test]
+    fn a_key_that_arrives_early_does_not_move_the_window() {
+        let (_, mut node) = node_with_keys(Log::default(), EpochWindow::starting_at(now()));
+        assert_eq!(node.install_key(now(), at(1), TestHop::new(7)), Ok(()));
+        let [current, early] = [NOW, at(1)].map(|epoch| TestHop::new(7).deposit(epoch, 1, b"x"));
+        assert_eq!(
+            reason(node.accept(now(), &early[..], &mut rng())),
+            DiscardReason::OutsideWindow
+        );
+        assert!(node.accept(now(), &current[..], &mut rng()).is_ok());
+        assert!(node.accept(after_now(0), &early[..], &mut rng()).is_ok());
+    }
 
     fn flipped(wire: &Wire, bit: usize) -> Wire {
         let mut wire = wire.clone();

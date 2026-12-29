@@ -45,6 +45,31 @@ pub trait FrameOpener {
     fn forget_before(&mut self, oldest: Epoch);
 }
 
+/// Port: a [`FrameOpener`] that receives the private keys of coming epochs while
+/// it runs.
+pub trait EpochKeys: FrameOpener {
+    /// Key of a node for one epoch. It must wipe itself on drop.
+    type PrivateKey;
+
+    /// Adds the private key for the frames of `epoch`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRefused`]: whatever was installed before stays as it was.
+    fn install_key(&mut self, epoch: Epoch, key: Self::PrivateKey) -> Result<(), KeyRefused>;
+}
+
+/// Why a private key was not installed. The key is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum KeyRefused {
+    /// The epoch is over: a key back in memory would open its replays.
+    #[error("the epoch is already forgotten")]
+    EpochForgotten,
+    /// One key per epoch: replacing it would lose the frames on their way.
+    #[error("the epoch already has a key")]
+    AlreadyInstalled,
+}
+
 /// The frame is not authentic for this node and epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("authentication failed")]
