@@ -81,6 +81,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The Claude configuration is encrypted
+        run: .claude/cc/cc check
+      - name: A stranger's branch runs nothing in an unlocked clone
+        run: bash tools/cc-test.sh
+      # There is no key here, on purpose: on encrypted skills this step says that it did not check them.
       - name: Structure, links and examples
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh
