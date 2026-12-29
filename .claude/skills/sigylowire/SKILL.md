@@ -1,74 +1,74 @@
 ---
 name: sigylowire
-description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala quando il lavoro tocca un crate `sigylowire-*` o `sigylomail-*`, il frame, slot, epoche, anti-replay, ratchet, mixnet, FETCH/DEPOSIT/ACK_DELETE/EPOCH_SYNC, chiavi, crittografia post-quantistica o errori di rete.
+description: Write or change Rust code of SigyloWire and SigyloMail. Use it when the work touches a `sigylowire-*` or `sigylomail-*` crate, the frame, slots, epochs, anti-replay, ratchet, mixnet, FETCH/DEPOSIT/ACK_DELETE/EPOCH_SYNC, keys, post-quantum cryptography or network errors.
 ---
 
-# Scrivere SigyloWire
+# Writing SigyloWire
 
-- **Prima di scrivere:** cerca il concetto nel [glossario](references/domain.md) e poi nel codice (`rg 'pub (struct|enum|trait|fn)' crates/`). Se esiste, estendi il proprietario.
-- **Dove metterlo:** scegli crate e anello con la [Rosette](references/rosette.md).
-- **Ciclo interno:** segui [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
-- **Prima di consegnare:** confronta il diff con le [trappole](references/traps.md).
+- **Before writing:** look for the concept in the [glossary](references/domain.md) and then in the code (`rg 'pub (struct|enum|trait|fn)' crates/`). If it exists, extend its owner.
+- **Where to put it:** choose crate and ring with the [Rosette](references/rosette.md).
+- **Inner cycle:** follow [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
+- **Before delivering:** compare the diff with the [traps](references/traps.md).
 
-> **Stato:** pre-alpha, nessun audit. La fonte è la [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md): i requisiti `SW-nnn` citati qui stanno lì, con il loro test.
+> **Status:** pre-alpha, no audit. The source is [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md): the `SW-nnn` requirements cited here are there, with their test.
 
-## Scrivi così
+## Write it this way
 
-| Scrivi | Non scrivere | Perché |
+| Write | Do not write | Why |
 |---|---|---|
-| `struct Epoch(u32)`, `struct SlotDay(u32)`, `struct SlotId([u8; N])` | `u32`, `[u8; 32]` nudi nelle firme | due valori diversi non si scambiano per errore |
-| `Frame::parse(&[u8]) -> Result<Frame, _>`, poi solo `Frame` | validazioni ripetute più avanti | ciò che è stato letto è già valido |
-| `fn accept(&mut self, now: Epoch, ..)` | `SystemTime::now()` nel dominio | tempo deterministico nei test |
-| `rng: &mut impl CryptoRng` come argomento | `rand::rng()` dentro una funzione | RNG isolato e sostituibile |
-| costanti nel modulo `layout` | dimensioni sparse nel codice | la specifica cambia in un solo punto |
-| `WriteCap` e `DeleteCap` | un'unica `SlotKey` | un diritto non si usa al posto dell'altro |
-| `enum Action { Forward { .. }, Deliver { .. } }` | `Option` e flag booleani | stati impossibili non rappresentabili |
-| porta nel dominio (`trait FrameOpener`) | libreria crittografica usata dal dominio | il dominio si prova senza crittografia vera |
-| `subtle::ConstantTimeEq` su tag e segreti | `==` | il tempo di confronto non rivela byte |
-| `Zeroizing<[u8; N]>` o `ZeroizeOnDrop`, `Debug` manuale oscurato | `#[derive(Clone, Debug, PartialEq)]` su una chiave | nessuna copia, nessun log |
-| `?` con errori `thiserror` | `.unwrap()`, `.expect()`, `xs[i]` su dati ricevuti | un frame ostile non ferma il nodo |
-| errore dettagliato all'interno, un solo esito in rete | codice d'errore per causa | gli errori non sono un oracolo |
-| `let Some(x) = y else { return .. }` | `match` a due rami annidati | il caso normale resta a sinistra |
+| `struct Epoch(u32)`, `struct SlotDay(u32)`, `struct SlotId([u8; N])` | bare `u32`, `[u8; 32]` in signatures | two different values are not swapped by mistake |
+| `Frame::parse(&[u8]) -> Result<Frame, _>`, then only `Frame` | validations repeated further on | what has been read is already valid |
+| `fn accept(&mut self, now: Epoch, ..)` | `SystemTime::now()` in the domain | deterministic time in tests |
+| `rng: &mut impl CryptoRng` as an argument | `rand::rng()` inside a function | isolated and replaceable RNG |
+| constants in the `layout` module | sizes scattered in the code | the specification changes in a single place |
+| `WriteCap` and `DeleteCap` | a single `SlotKey` | one right is not used in place of the other |
+| `enum Action { Forward { .. }, Deliver { .. } }` | `Option` and boolean flags | impossible states cannot be represented |
+| port in the domain (`trait FrameOpener`) | cryptographic library used by the domain | the domain is tested without real cryptography |
+| `subtle::ConstantTimeEq` on tags and secrets | `==` | the comparison time reveals no bytes |
+| `Zeroizing<[u8; N]>` or `ZeroizeOnDrop`, manual redacted `Debug` | `#[derive(Clone, Debug, PartialEq)]` on a key | no copies, no logs |
+| `?` with `thiserror` errors | `.unwrap()`, `.expect()`, `xs[i]` on received data | a hostile frame does not stop the node |
+| detailed error inside, a single outcome on the network | an error code per cause | the errors are not an oracle |
+| `let Some(x) = y else { return .. }` | nested two-branch `match` | the normal case stays on the left |
 
-## Ordine d'ingresso in un nodo
+## Ingress order in a node
 
 ```text
-parse → finestra d'epoca → autenticazione → replay → (solo Deliver) body → unpadding → comando
+parse → epoch window → authentication → replay → (Deliver only) body → unpadding → command
 ```
 
-L'ordine è una proprietà di sicurezza: registrare un tag prima di autenticare lascia avvelenare il filtro, controllare il padding prima crea un oracolo. [`examples/ingress.rs`](examples/ingress.rs) lo mostra in codice compilato e testato.
+The order is a security property: recording a tag before authenticating lets the filter be poisoned, checking the padding first creates an oracle. [`examples/ingress.rs`](examples/ingress.rs) shows it in compiled and tested code.
 
-## Confini
+## Boundaries
 
-- I domini seguono la [Rosette](references/rosette.md). Anche `sigylowire-crypto` è sincrono e senza I/O: async, orologio e rete stanno solo in `sigylowire-runtime`.
-- L'RNG deterministico sta in `sigylowire-testkit`, solo come dev-dependency e mai dietro una feature.
-- I profili usano `panic = "unwind"`: con `abort` i `Drop` non azzerano le chiavi.
+- The domains follow the [Rosette](references/rosette.md). `sigylowire-crypto` too is synchronous and without I/O: async, clock and network live only in `sigylowire-runtime`.
+- The deterministic RNG lives in `sigylowire-testkit`, only as a dev-dependency and never behind a feature.
+- The profiles use `panic = "unwind"`: with `abort` the `Drop`s do not wipe the keys.
 
-## Post-quantistico
+## Post-quantum
 
-- Un segreto condiviso nasce da uno scambio ibrido, classico e PQ insieme, con il combinatore indicato dalla specifica. Mai due segreti concatenati a mano.
-- Se la parte PQ manca o fallisce, l'operazione fallisce. Non esiste un ripiego solo classico.
-- Handshake, ratchet, strati di routing, firme e credenziali si valutano uno per uno: coprirne uno non copre gli altri.
-- Chiavi e ciphertext PQ occupano centinaia o migliaia di byte: ogni cambio di suite passa da `layout`.
+- A shared secret comes from a hybrid exchange, classical and PQ together, with the combiner given by the specification. Never two secrets concatenated by hand.
+- If the PQ part is missing or fails, the operation fails. There is no classical-only fallback.
+- Handshake, ratchet, routing layers, signatures and credentials are assessed one by one: covering one does not cover the others.
+- PQ keys and ciphertexts take hundreds or thousands of bytes: every suite change goes through `layout`.
 
-## Usa ciò che esiste
+## Use what exists
 
-| Serve | Usa | Non scrivere |
+| You need | Use | Do not write |
 |---|---|---|
-| Handshake e ratchet post-quantistici | `libsignal-protocol` (PQXDH, Triple Ratchet) | un ratchet |
-| KEM ibrido per strato | X-Wing da un crate esistente | una combinazione di segreti |
-| Pacchetti a strati | il codec della specifica, scritto una volta sola perché non esiste un crate PQ maturo | varianti locali del formato |
-| Confronti e azzeramento | `subtle`, `zeroize` | cicli XOR, `fill(0)` |
-| Sorgente casuale | trait `rand_core::CryptoRng` | un trait nostro |
+| Post-quantum handshake and ratchet | `libsignal-protocol` (PQXDH, Triple Ratchet) | a ratchet |
+| Hybrid KEM per layer | X-Wing from an existing crate | a combination of secrets |
+| Layered packets | the codec of the specification, written only once because no mature PQ crate exists | local variants of the format |
+| Comparisons and wiping | `subtle`, `zeroize` | XOR loops, `fill(0)` |
+| Random source | `rand_core::CryptoRng` trait | a trait of our own |
 
-Versioni, audit e parti che scriviamo noi: §13 della specifica. Prima di aggiungere una libreria controlla versione, manutenzione e audit oggi, non a memoria.
+Versions, audits and parts we write ourselves: §13 of the specification. Before adding a library check version, maintenance and audits today, not from memory.
 
-## Dove leggere poi
+## Where to read next
 
-| Serve | Leggi |
+| You need | Read |
 |---|---|
-| Formato, comandi, requisiti `SW-nnn` e loro test | [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md) |
-| Termini, invarianti, crate proprietario | [`references/domain.md`](references/domain.md) |
-| Anelli, ruoli dei crate, porte | [`references/rosette.md`](references/rosette.md) |
-| Perché una forma ovvia è pericolosa, e il test che la blocca | [`references/traps.md`](references/traps.md) |
-| Forma di un modulo di dominio con i suoi test | [`examples/ingress.rs`](examples/ingress.rs) |
+| Format, commands, `SW-nnn` requirements and their tests | [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md) |
+| Terms, invariants, owning crate | [`references/domain.md`](references/domain.md) |
+| Rings, crate roles, ports | [`references/rosette.md`](references/rosette.md) |
+| Why an obvious form is dangerous, and the test that blocks it | [`references/traps.md`](references/traps.md) |
+| Shape of a domain module with its tests | [`examples/ingress.rs`](examples/ingress.rs) |

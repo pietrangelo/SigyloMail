@@ -1,5 +1,5 @@
 #!/bin/sh
-# Controlla che le skill dicano il vero: struttura e link, poi compila e testa gli esempi.
+# Checks that the skills tell the truth: structure and links, then compiles and tests the examples.
 set -eu
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)

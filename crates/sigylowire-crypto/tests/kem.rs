@@ -74,7 +74,7 @@ fn a_generated_key_is_the_one_of_its_32_random_bytes() {
     assert!(expected != other);
 }
 
-/// Trappola R03. The seed is recognisable, so a leak in any base would show.
+/// Trap R03. The seed is recognisable, so a leak in any base would show.
 #[test]
 fn debug_output_never_shows_a_key() {
     let key = private_key(HopPosition::First);
@@ -93,7 +93,7 @@ mod adversary {
         (key, ciphertext, *sent.as_bytes())
     }
 
-    /// Trappole D10 and D13. Either half alone changes the secret, and the KEM
+    /// Traps D10 and D13. Either half alone changes the secret, and the KEM
     /// does not complain.
     #[test]
     fn changing_only_one_half_of_the_ciphertext_changes_the_secret() {
@@ -106,7 +106,7 @@ mod adversary {
         }
     }
 
-    /// Trappola D13. Halves of two good ciphertexts for the same node do not
+    /// Trap D13. Halves of two good ciphertexts for the same node do not
     /// combine into either secret.
     #[test]
     fn halves_of_two_ciphertexts_do_not_combine() {

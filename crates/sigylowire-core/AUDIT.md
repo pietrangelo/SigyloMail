@@ -1,71 +1,71 @@
-# Checklist di audit: `sigylowire-core`
+# Audit checklist: `sigylowire-core`
 
-Riferimento: [RFC 0001](https://github.com/pietrangelo/SigyloMail/pull/3). È una revisione interna fatta da chi ha scritto il codice, più una revisione avversaria interna. Non è un audit indipendente.
+Reference: [RFC 0001](https://github.com/pietrangelo/SigyloMail/pull/3). This is an internal review by whoever wrote the code, plus an internal adversarial review. It is not an independent audit.
 
-Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggendo il codice · ⚠️ limite aperto
+Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the code · ⚠️ open limit
 
-## Allocazioni
+## Allocations
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| 👁 | Leggere un frame non copia e non alloca: `Frame` prende in prestito il buffer di ricezione | `core/frame.rs` |
-| 👁 | Nessuna allocazione dipende da una lunghezza ricevuta: tutte le dimensioni sono costanti | `core/layout.rs` |
-| 👁 | I testi in chiaro usano un blocco heap di dimensione fissa, che non cresce e quindi non lascia copie da riallocazione | `core/plaintext.rs` |
-| ✅ | La memoria anti-replay ha un tetto per epoca e si libera quando l'epoca chiude | `advancing_the_clock_frees_capacity` |
-| ⚠️ | L'insieme dei tag cresce per raddoppi: con milioni di tag la riallocazione ferma il nodo per un attimo. Da misurare prima di decidere se riservare tutto all'avvio | `application/in_memory_replay_guard.rs` |
+| 👁 | Reading a frame neither copies nor allocates: `Frame` borrows the receive buffer | `core/frame.rs` |
+| 👁 | No allocation depends on a received length: all sizes are constant | `core/layout.rs` |
+| 👁 | Plaintexts use a heap block of fixed size, which does not grow and so leaves no copies from reallocation | `core/plaintext.rs` |
+| ✅ | The anti-replay memory has a cap per epoch and is freed when the epoch closes | `advancing_the_clock_frees_capacity` |
+| ⚠️ | The set of tags grows by doubling: with millions of tags, reallocation stops the node for a moment. To be measured before deciding whether to reserve everything at start-up | `application/in_memory_replay_guard.rs` |
 
-## Errori e tempi
+## Errors and timing
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | Ogni scarto ha lo stesso testo e nessuna causa collegata. La causa si legge solo con `reason()`, per metriche aggregate | `every_discard_cause_looks_the_same_from_outside` |
-| ✅ | `Debug` non mostra testi in chiaro, richieste, destinazione o byte del frame. `NodeId` da solo resta stampabile | `debug_output_*` |
-| ✅ | Il frame inoltrato lo costruisce il core: destinazione uguale a `next`, riempimento riscritto per intero (SW-035) | `a_forwarded_frame_carries_the_next_layers_and_only_new_filler` |
-| ✅ | Nessuna chiave viene usata per frame già esclusi dai campi pubblici | `no_key_is_used_for_another_node_another_link_or_a_closed_epoch` |
-| ✅ | Il tag si registra solo dopo l'autenticazione dell'header, e il payload si apre solo dopo la registrazione. Il tipo `Opened` impedisce di saltare il passaggio | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
-| 👁 | L'unpadding legge sempre tutto il blocco e confronta con `subtle`. Il tempo reale non è stato misurato | `core/padding.rs` |
-| ⚠️ | Il tempo totale di `accept` rivela a che passo si è fermato, perché ogni passo costa di più. Chi osserva il nodo da vicino può distinguere un replay da un falso. Non rispondere mai lo nasconde in rete, non sulla stessa macchina | `application/ingress.rs` |
-| ⚠️ | La ricerca del tag non è a tempo costante. I tag derivano da un segreto e l'insieme usa un hash con chiave casuale, quindi non se ne ricava un tag utile | `application/in_memory_replay_guard.rs` |
+| ✅ | Every discard has the same text and no linked cause. The cause can be read only with `reason()`, for aggregate metrics | `every_discard_cause_looks_the_same_from_outside` |
+| ✅ | `Debug` does not show plaintexts, requests, destination or frame bytes. `NodeId` on its own can still be printed | `debug_output_*` |
+| ✅ | The core builds the forwarded frame: destination equal to `next`, filler rewritten in full (SW-035) | `a_forwarded_frame_carries_the_next_layers_and_only_new_filler` |
+| ✅ | No key is used for frames already ruled out by the public fields | `no_key_is_used_for_another_node_another_link_or_a_closed_epoch` |
+| ✅ | The tag is registered only after the header is authenticated, and the payload is opened only after the registration. The type `Opened` prevents skipping the step | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
+| 👁 | Unpadding always reads the whole block and compares with `subtle`. The actual timing has not been measured | `core/padding.rs` |
+| ⚠️ | The total time of `accept` reveals at which step it stopped, because every step costs more. Whoever observes the node closely can tell a replay from a forgery. Never answering hides this on the network, not on the same machine | `application/ingress.rs` |
+| ⚠️ | The tag lookup is not constant-time. Tags derive from a secret and the set uses a hash with a random key, so no useful tag can be obtained from it | `application/in_memory_replay_guard.rs` |
 
-## Limiti di dimensione
+## Size limits
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | Ogni lunghezza da 0 a 16.385 diversa da 16.384 viene scartata | `every_length_but_the_exact_one_is_rejected` |
-| ✅ | La somma dei campi è uguale al frame, e al massimo due epoche sono aperte: controllato in compilazione | `core/layout.rs` |
-| ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `core/padding.rs` |
-| ✅ | Ritardo massimo di 600.000 ms imposto dal tipo `HopDelay` | `a_hop_delay_never_exceeds_the_maximum` |
-| ✅ | Le epoche saturano ai due estremi, senza overflow | `the_window_saturates_at_both_ends_of_time` |
-| ✅ | Un nodo in funzione riceve la chiave di una nuova epoca e conserva chiavi e tag di quelle ancora aperte. Prima porta avanti l'orologio: la chiave di un'epoca chiusa, anche se arriva in ritardo o dopo un riavvio, non arriva all'opener (SW-022, SW-042) | `a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest`, `a_key_for_a_closed_epoch_never_reaches_the_opener`, `a_late_key_is_judged_by_the_clock_of_its_arrival`, `a_restarted_node_takes_keys_only_for_epochs_never_opened` |
-| ✅ | A insieme pieno i tag nuovi sono rifiutati e nessuno viene espulso | `a_full_epoch_refuses_new_tags_and_forgets_none` |
+| ✅ | Every length from 0 to 16,385 other than 16,384 is discarded | `every_length_but_the_exact_one_is_rejected` |
+| ✅ | The sum of the fields equals the frame, and at most two epochs are open: checked at compile time | `core/layout.rs` |
+| ✅ | Padding: every length from 0 to 6,102 makes the round trip, 6,103 is refused, every non-zero padding byte is refused | `core/padding.rs` |
+| ✅ | Maximum delay of 600,000 ms enforced by the type `HopDelay` | `a_hop_delay_never_exceeds_the_maximum` |
+| ✅ | Epochs saturate at both ends, without overflow | `the_window_saturates_at_both_ends_of_time` |
+| ✅ | A running node receives the key of a new epoch and keeps the keys and tags of those still open. It moves the clock forward first: the key of a closed epoch, even if it arrives late or after a restart, does not reach the opener (SW-022, SW-042) | `a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest`, `a_key_for_a_closed_epoch_never_reaches_the_opener`, `a_late_key_is_judged_by_the_clock_of_its_arrival`, `a_restarted_node_takes_keys_only_for_epochs_never_opened` |
+| ✅ | When the set is full, new tags are refused and none is evicted | `a_full_epoch_refuses_new_tags_and_forgets_none` |
 
-## Panic e memoria
+## Panics and memory
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | Zero `unsafe` (`forbid`). `unwrap`, `expect`, `panic!`, indici e aritmetica non controllata sono errori di lint nel codice di produzione | `Cargo.toml` |
-| 👁 | Resta uno `split_at`, che non può fallire: le due lunghezze sono costanti | `core/request.rs` |
-| 👁 | I testi in chiaro si azzerano alla distruzione con `zeroize::Zeroizing`. Nessun test lo osserva: servirebbe leggere memoria liberata, cioè `unsafe` | `core/plaintext.rs` |
-| ⚠️ | Chi chiama `Request::new` tiene la propria copia di SURB e corpo e deve azzerarla da sé | `core/request.rs` |
+| ✅ | Zero `unsafe` (`forbid`). `unwrap`, `expect`, `panic!`, indexing and unchecked arithmetic are lint errors in production code | `Cargo.toml` |
+| 👁 | One `split_at` remains, which cannot fail: the two lengths are constant | `core/request.rs` |
+| 👁 | Plaintexts are wiped on drop with `zeroize::Zeroizing`. No test observes it: that would require reading freed memory, that is, `unsafe` | `core/plaintext.rs` |
+| ⚠️ | Whoever calls `Request::new` keeps their own copy of SURB and body and must wipe it themselves | `core/request.rs` |
 
-## Limiti da sapere
+## Limits to know
 
-- **Qui non c'è crittografia.** `FrameOpener` è un'interfaccia: la implementa `sigylowire-mix` con le librerie di `sigylowire-crypto`. I test di questo crate la riempiono con HKDF-SHA256 e ChaCha20-Poly1305, che non sono la suite della RFC e non sono post-quantistici: servono a rendere veri i test sui bit alterati, non a validare X-Wing o LIONESS.
-- **Un payload alterato si scopre solo all'ultimo nodo**, e il riempimento dell'header non è autenticato. Lo prevede il formato (SW-035, SW-036).
-- **Chi altera il payload lungo la strada brucia il tag del frame vero.** Segue dall'ordine normativo del §6.7. Chi può farlo potrebbe anche scartare il frame.
-- **L'orologio è fidato.** Se salta in avanti, il nodo distrugge le chiavi delle epoche in corso e la finestra non torna indietro: evita i replay, ma ferma il nodo. Il controllo dell'ora spetta a chi chiama.
-- **Il filtro è in memoria.** Dopo un riavvio si usa `EpochWindow::resuming_after` con l'epoca salvata da `EpochLog` (SW-042): il nodo rifiuta tutto fino alla chiave successiva, per circa un'ora. Se quel numero manca, chi chiama deve generare chiavi nuove: il core non può accorgersene.
-- **Le chiavi nuove le porta chi chiama**, con `NodeIngress::install_key`, prima che si apra la loro epoca. Senza chiave ogni frame di quell'epoca è scartato.
-- **Senza traffico** va chiamato `NodeIngress::advance_to` almeno una volta per epoca, altrimenti le chiavi scadute restano in memoria.
-- **Manca la consegna al client.** L'ultimo hop di una risposta (`cmd` 0x03 della RFC, dal gateway al client) non è ancora un'azione di `FrameOpener`.
-- **Il limite di frequenza per collegamento** (§6.7, passo 3) spetta a chi chiama `accept`.
+- **There is no cryptography here.** `FrameOpener` is an interface: `sigylowire-mix` implements it with the libraries of `sigylowire-crypto`. The tests of this crate fill it with HKDF-SHA256 and ChaCha20-Poly1305, which are not the suite of the RFC and are not post-quantum: they serve to make the tests on altered bits real, not to validate X-Wing or LIONESS.
+- **An altered payload is discovered only at the last node**, and the header's filler is not authenticated. The format provides for this (SW-035, SW-036).
+- **Whoever alters the payload on the way burns the tag of the genuine frame.** This follows from the normative order of §6.7. Whoever can do it could also discard the frame.
+- **The clock is trusted.** If it jumps forward, the node destroys the keys of the current epochs and the window does not go back: this avoids replays, but stops the node. Checking the time is up to the caller.
+- **The filter is in memory.** After a restart, `EpochWindow::resuming_after` is used with the epoch saved by `EpochLog` (SW-042): the node refuses everything until the next key, for about an hour. If that number is missing, the caller must generate new keys: the core cannot notice.
+- **The caller brings the new keys**, with `NodeIngress::install_key`, before their epoch opens. Without a key, every frame of that epoch is discarded.
+- **Without traffic**, `NodeIngress::advance_to` must be called at least once per epoch, otherwise expired keys stay in memory.
+- **Delivery to the client is missing.** The last hop of a response (`cmd` 0x03 of the RFC, from the gateway to the client) is not yet an action of `FrameOpener`.
+- **The rate limit per link** (§6.7, step 3) is up to whoever calls `accept`.
 
-## Dipendenze
+## Dependencies
 
-| Crate | Perché |
+| Crate | Why |
 |---|---|
-| `thiserror` 2 | errori tipizzati senza codice ripetitivo |
-| `rand_core` 0.10 | solo il trait `CryptoRng`: il generatore lo fornisce chi chiama |
-| `subtle` 2.6 | confronti senza salti condizionati, invece di maschere scritte a mano |
-| `zeroize` 1.9 | azzeramento che il compilatore non può eliminare |
-| `chacha20`, `chacha20poly1305`, `hkdf`, `sha2` | solo nei test |
+| `thiserror` 2 | typed errors without boilerplate |
+| `rand_core` 0.10 | only the trait `CryptoRng`: the caller provides the generator |
+| `subtle` 2.6 | comparisons without conditional jumps, instead of hand-written masks |
+| `zeroize` 1.9 | wiping that the compiler cannot remove |
+| `chacha20`, `chacha20poly1305`, `hkdf`, `sha2` | only in the tests |

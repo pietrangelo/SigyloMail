@@ -1,9 +1,9 @@
-//! La forma di un dominio secondo la Rosette: `core` con i valori, `application` con porte e
-//! casi d'uso, test di comportamento e test `adversary`. Nel crate vero ogni modulo è un file.
-//! Esempio didattico: solo `std`, dimensioni finte e nessuna crittografia vera.
+//! The shape of a domain according to the Rosette: `core` with the values, `application` with ports
+//! and use cases, behaviour tests and `adversary` tests. In the real crate every module is a file.
+//! Teaching example: only `std`, made-up sizes and no real cryptography.
 #![forbid(unsafe_code)]
 
-/// Valori immutabili e formato: deterministico, senza porte.
+/// Immutable values and format: deterministic, without ports.
 pub mod core {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct Epoch(pub u32);
@@ -11,7 +11,7 @@ pub mod core {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub struct ReplayTag(pub [u8; 4]);
 
-    /// Perché un frame è stato scartato. Resta nel nodo.
+    /// Why a frame was discarded. It stays in the node.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Rejection {
         Malformed,
@@ -21,7 +21,7 @@ pub mod core {
         GuardFull,
     }
 
-    /// Ciò che la rete vede: accettato oppure no, mai il motivo.
+    /// What the network sees: accepted or not, never the reason.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Reply {
         Accepted,
@@ -55,18 +55,18 @@ pub mod core {
     }
 }
 
-/// Porte e casi d'uso. Dipende da `core`, mai il contrario.
+/// Ports and use cases. Depends on `core`, never the other way round.
 pub mod application {
     use std::collections::BTreeSet;
 
     use crate::core::{Epoch, Frame, Rejection, ReplayTag};
 
-    /// Porta: autentica uno strato e ne ricava il tag. Il dominio non sa come.
+    /// Port: authenticates a layer and derives its tag. The domain does not know how.
     pub trait FrameOpener {
         fn open(&self, frame: &Frame) -> Option<ReplayTag>;
     }
 
-    /// Tag esatti con capienza: a filtro pieno si rifiuta, non si dimentica.
+    /// Exact tags with a capacity: when the filter is full it refuses, it does not forget.
     pub struct ReplayGuard {
         seen: BTreeSet<(Epoch, ReplayTag)>,
         capacity: usize,
@@ -77,7 +77,7 @@ pub mod application {
             Self { seen: BTreeSet::new(), capacity }
         }
 
-        /// Controllo e inserimento insieme: `&mut self` esclude una seconda copia in mezzo.
+        /// Check and insertion together: `&mut self` rules out a second copy in between.
         pub fn register(&mut self, epoch: Epoch, tag: ReplayTag) -> Result<(), Rejection> {
             if self.seen.contains(&(epoch, tag)) {
                 return Err(Rejection::Replayed);
@@ -116,7 +116,7 @@ mod tests {
     use crate::application::{FrameOpener, NodeIngress, ReplayGuard};
     use crate::core::{Epoch, Frame, Rejection, ReplayTag, Reply};
 
-    /// Doppio di test: l'ultimo byte vale 1 se il frame è autentico.
+    /// Test double: the last byte is 1 if the frame is authentic.
     struct FakeOpener;
 
     impl FrameOpener for FakeOpener {
@@ -146,7 +146,7 @@ mod tests {
     mod adversary {
         use super::*;
 
-        /// Trappola D01.
+        /// Trap D01.
         #[test]
         fn a_forged_frame_does_not_burn_the_tag_of_the_real_one() {
             let mut node = node(8);
@@ -154,7 +154,7 @@ mod tests {
             assert_eq!(node.accept(NOW, &frame(7, 1, 1)), Ok(()));
         }
 
-        /// Trappola A02.
+        /// Trap A02.
         #[test]
         fn a_full_guard_still_remembers_what_it_accepted() {
             let mut node = node(1);
@@ -163,7 +163,7 @@ mod tests {
             assert_eq!(node.accept(NOW, &frame(7, 1, 1)), Err(Rejection::Replayed));
         }
 
-        /// Trappola M05.
+        /// Trap M05.
         #[test]
         fn every_rejection_looks_the_same_from_outside() {
             let mut node = node(1);

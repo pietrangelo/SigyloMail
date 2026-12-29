@@ -432,7 +432,7 @@ mod adversary {
         opener.open_header(&Frame::parse(&wire[..]).unwrap()).is_err()
     }
 
-    /// Trappole D01 and D10. A forged MAC is the last thing the node looks at.
+    /// Traps D01 and D10. A forged MAC is the last thing the node looks at.
     #[test]
     fn a_forged_mac_stops_the_node_before_anything_else() {
         for position in HopPosition::ALL {
@@ -592,7 +592,7 @@ mod adversary {
         assert!(matches!(suite.take_calls()[..], [Call::Decapsulate { .. }]));
     }
 
-    /// SW-034, trappola D10. The KEM says yes, and it proves nothing.
+    /// SW-034, trap D10. The KEM says yes, and it proves nothing.
     #[test]
     fn a_wrong_secret_is_caught_by_the_mac() {
         for position in HopPosition::ALL {
@@ -618,7 +618,7 @@ mod adversary {
     }
 
     /// SW-036. Every one of the 16 zeros counts, and only they do. A mix cannot
-    /// check anything (trappola D07).
+    /// check anything (trap D07).
     #[test]
     fn the_edge_refuses_a_payload_that_does_not_open_with_zeros() {
         let [mixes @ .., edge] = HopPosition::ALL;

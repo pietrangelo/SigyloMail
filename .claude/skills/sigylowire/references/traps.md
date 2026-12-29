@@ -1,68 +1,68 @@
-# Trappole
+# Traps
 
-Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test che la rende impossibile da reintrodurre. Gli ID sono stabili: non si riusano e non si rinumerano.
+Forms that look correct and weaken the protocol. Every entry has the test that makes it impossible to reintroduce. The IDs are stable: they are not reused and not renumbered.
 
-## Metadati
+## Metadata
 
-| ID | Sembra giusto | Cosa rivela | Fai così | Test |
+| ID | Looks right | What it reveals | Do this | Test |
 |---|---|---|---|---|
-| M01 | leggere slot casuali come letture finte | uno slot mai scritto è riconoscibile | riempire da sé, via mixnet, parte degli slot finti | la casella vede la stessa distribuzione di esiti |
-| M02 | leggere di più quando si aspetta posta | il ritmo segue la vita dell'utente | numero di FETCH fisso per epoca | stesso numero con zero e con molti messaggi |
-| M03 | più slot in una sola FETCH | gli slot sono dello stesso client | uno slot per richiesta | il tipo della richiesta contiene un solo slot |
-| M04 | ACK_DELETE solo sui flussi veri, oppure anche dopo una lettura vuota | quali flussi sono finti; dopo una lettura vuota cancella un `Blob` arrivato e mai letto | dopo ogni `Blob` aperto, su flussi veri e finti, verso entrambe le repliche (SW-061) | stesse cancellazioni per flussi veri e finti; FETCH vuota, poi DEPOSIT: il `Blob` resta |
-| M05 | errori di rete distinti | la causa del rifiuto | un solo esito osservabile | ogni causa produce la stessa risposta |
-| M06 | ritrasmettere gli stessi byte | i due invii sono collegabili | nuovi strati a ogni invio | due invii dello stesso messaggio differiscono |
-| M07 | intestazione del ratchet in chiaro nel `Blob` | gli slot di una conversazione | secondo strato AEAD con chiave derivata dallo slot | nessun byte del ratchet visibile nel `Blob` |
-| M08 | tanti frammenti quanti ne servono | la dimensione del messaggio | classi di dimensione fisse | messaggi della stessa classe, stesso numero di frame |
-| M09 | mettere lo slot nell'header di routing | un pacchetto marcato perde il body ma arriva con lo slot leggibile | slot nel payload protetto dal cifrario a blocco largo | bit-flip nel body al primo hop, l'ultimo non recupera lo slot |
-| M10 | accettare qualsiasi chiave di emissione delle credenziali | una chiave per utente lo rende tracciabile | una sola chiave al giorno per tutta la rete, pubblicata nel documento d'epoca (SW-090) | chiave assente dal documento, credenziale rifiutata |
-| M11 | cancellare subito alla ricezione di ACK_DELETE | chi ha scritto lo slot lo rilegge e vede a che ora il contatto ha ritirato | effetto alla mezzanotte UTC (SW-062) | FETCH dopo ACK_DELETE: OK fino a mezzanotte, poi MISS |
-| M12 | passare dal gateway dell'operatore che ospita la casella | un solo operatore vede IP, slot e orari | operatori diversi, altrimenti la richiesta aspetta (SW-013) | su molti percorsi casuali, mai lo stesso operatore |
-| M13 | rigenerare solo il riempimento appena liberato dell'header | due mix complici si passano un segno attraverso un nodo onesto | riscrivere tutto il riempimento a ogni hop (SW-035) | segno in ogni byte del riempimento, assente in uscita |
-| M14 | escludere l'operatore del gateway dalla scelta dei mix | la casella vede quale operatore non compare mai e ne ricava il gateway | scelta uniforme tra terne di operatori diversi, senza guardare gateway e casella (SW-010) | l'operatore del gateway compare tra i mix con la frequenza attesa |
+| M01 | reading random slots as dummy reads | a slot never written is recognisable | fill part of the dummy slots yourself, via the mixnet | the mailbox sees the same distribution of outcomes |
+| M02 | reading more when mail is expected | the rate follows the user's life | fixed number of FETCHes per epoch | same number with zero and with many messages |
+| M03 | several slots in a single FETCH | the slots belong to the same client | one slot per request | the request type contains a single slot |
+| M04 | ACK_DELETE only on real flows, or also after an empty read | which flows are dummy; after an empty read it deletes a `Blob` that arrived and was never read | after every opened `Blob`, on real and dummy flows, to both replicas (SW-061) | same deletions for real and dummy flows; empty FETCH, then DEPOSIT: the `Blob` stays |
+| M05 | distinct network errors | the cause of the refusal | a single observable outcome | every cause produces the same response |
+| M06 | retransmitting the same bytes | the two sends are linkable | new layers at every send | two sends of the same message differ |
+| M07 | ratchet header in the clear in the `Blob` | the slots of a conversation | second AEAD layer with a key derived from the slot | no ratchet byte visible in the `Blob` |
+| M08 | as many fragments as needed | the size of the message | fixed size classes | messages of the same class, same number of frames |
+| M09 | putting the slot in the routing header | a tagged packet loses its body but arrives with the slot readable | slot in the payload protected by the wide-block cipher | bit-flip in the body at the first hop, the last one does not recover the slot |
+| M10 | accepting any credential issuance key | one key per user makes the user traceable | a single key per day for the whole network, published in the epoch document (SW-090) | key absent from the document, credential refused |
+| M11 | deleting immediately on receipt of ACK_DELETE | whoever wrote the slot reads it again and sees at what time the contact collected it | effect at midnight UTC (SW-062) | FETCH after ACK_DELETE: OK until midnight, then MISS |
+| M12 | going through the gateway of the operator that hosts the mailbox | a single operator sees IP, slots and times | different operators, otherwise the request waits (SW-013) | over many random routes, never the same operator |
+| M13 | regenerating only the freshly freed filler of the header | two colluding mixes pass each other a mark through an honest node | rewrite all the filler at every hop (SW-035) | mark in every byte of the filler, absent on output |
+| M14 | excluding the gateway's operator from the choice of mixes | the mailbox sees which operator never appears and derives the gateway from it | uniform choice among triples of different operators, without looking at gateway and mailbox (SW-010) | the gateway's operator appears among the mixes with the expected frequency |
 
-## Degradazione e replay
+## Degradation and replay
 
-| ID | Sembra giusto | Cosa succede | Fai così | Test |
+| ID | Looks right | What happens | Do this | Test |
 |---|---|---|---|---|
-| D01 | registrare il tag prima di verificare il MAC | chiunque avvelena il filtro | autenticare, poi registrare | un frame falso non blocca quello vero |
-| D02 | `contains` e poi `insert` | due copie passano insieme | un'unica operazione atomica | N thread, stesso tag, un solo accettato |
-| D03 | filtro solo in memoria | il riavvio riapre il replay | persistere, o rifiutare l'epoca corrente al riavvio | replay dopo riavvio rifiutato |
-| D04 | negoziare la versione | downgrade e gruppi di utenti riconoscibili | una versione per epoca, legata alla derivazione delle chiavi | versione alterata rifiutata |
-| D05 | accettare l'epoca ricevuta dal server | tracciamento o replay | documento d'epoca uguale per tutti, firmato da più autorità, monotono (SW-024, SW-025) | rifiutati un'epoca precedente e un documento con firme insufficienti |
-| D06 | inviare e poi salvare il ratchet | un crash riusa chiave e nonce | salvare stato e outbox insieme, poi inviare | crash tra i due passi, nessun riuso |
-| D07 | MAC dell'header come protezione del body | un mix marca il pacchetto | cifrario a blocco largo, verifica all'ultimo hop | bit-flip nel body rifiutato alla consegna |
-| D08 | ripiegare sul solo X25519 se manca la chiave PQ | l'attaccante la toglie e ottiene il classico | fallire | prekey PQ assente o alterata, nessuna sessione |
-| D09 | PQ solo nell'handshake | traffico registrato oggi, ratchet letto domani | ratchet con contributo PQ periodico | dopo N scambi la chiave dipende da un nuovo KEM |
-| D10 | trattare `decapsulate` riuscita come prova di autenticità | ML-KEM non segnala un ciphertext alterato: restituisce un altro segreto | attendere la verifica del MAC o dell'AEAD | ciphertext alterato, errore dall'AEAD e nessun effetto sullo stato |
-| D11 | ripristinare il ratchet da un backup e continuare | due copie dello stato producono la stessa chiave e lo stesso nonce | casualità fresca nella chiave di ogni messaggio, sessione nuova dopo un ripristino | due copie dello stesso stato, nessuna coppia chiave/nonce uguale |
-| D12 | lasciare slot ed epoca fuori dai dati autenticati | un `Blob` vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
-| D13 | strati del mixnet solo X25519 | chi registra oggi legge domani il grafo sociale | KEM ibrido in ogni strato | la chiave di ogni strato cambia se cambia il segreto ML-KEM |
-| D14 | dopo un riavvio senza storico, fidarsi dell'orologio per sapere quali epoche sono già aperte | con l'orologio indietro di pochi secondi un'epoca usata sembra nuova e il replay passa | salvare l'epoca più alta mai aperta prima del suo primo frame e ripartire dalla successiva (SW-042) | riavvio con orologio arretrato, replay rifiutato |
+| D01 | recording the tag before verifying the MAC | anyone poisons the filter | authenticate, then record | a forged frame does not block the real one |
+| D02 | `contains` and then `insert` | two copies pass together | a single atomic operation | N threads, same tag, only one accepted |
+| D03 | filter in memory only | the restart reopens replay | persist, or refuse the current epoch on restart | replay after restart refused |
+| D04 | negotiating the version | downgrade and recognisable groups of users | one version per epoch, bound to the key derivation | altered version refused |
+| D05 | accepting the epoch received from the server | tracking or replay | epoch document equal for everyone, signed by several authorities, monotonic (SW-024, SW-025) | an earlier epoch and a document with insufficient signatures are refused |
+| D06 | sending and then saving the ratchet | a crash reuses key and nonce | save state and outbox together, then send | crash between the two steps, no reuse |
+| D07 | header MAC as protection of the body | a mix tags the packet | wide-block cipher, verification at the last hop | bit-flip in the body refused at delivery |
+| D08 | falling back to X25519 alone if the PQ key is missing | the attacker removes it and gets the classical one | fail | PQ prekey absent or altered, no session |
+| D09 | PQ only in the handshake | traffic recorded today, ratchet read tomorrow | ratchet with a periodic PQ contribution | after N exchanges the key depends on a new KEM |
+| D10 | treating a successful `decapsulate` as proof of authenticity | ML-KEM does not signal an altered ciphertext: it returns another secret | wait for the verification of the MAC or the AEAD | altered ciphertext, error from the AEAD and no effect on the state |
+| D11 | restoring the ratchet from a backup and continuing | two copies of the state produce the same key and the same nonce | fresh randomness in the key of every message, new session after a restore | two copies of the same state, no equal key/nonce pair |
+| D12 | leaving slot and epoch out of the authenticated data | a `Blob` is valid in another mailbox or epoch too | bind them to the associated data of the AEAD | context changed, AEAD error even with an empty filter |
+| D13 | mixnet layers with X25519 only | whoever records today reads the social graph tomorrow | hybrid KEM in every layer | the key of every layer changes if the ML-KEM secret changes |
+| D14 | after a restart without history, trusting the clock to know which epochs are already open | with the clock a few seconds behind, a used epoch looks new and the replay passes | save the highest epoch ever opened before its first frame and restart from the next one (SW-042) | restart with the clock set back, replay refused |
 
-## Disponibilità
+## Availability
 
-| ID | Sembra giusto | Cosa succede | Fai così | Test |
+| ID | Looks right | What happens | Do this | Test |
 |---|---|---|---|---|
-| A01 | `Vec::with_capacity(len_ricevuta)` | memoria decisa dall'attaccante | array a dimensione fissa | una lunghezza massima non alloca |
-| A02 | espellere i tag vecchi a filtro pieno | replay riaperto | capienza per epoca, poi rifiuto esplicito | filtro pieno, il tag noto resta rifiutato |
-| A03 | Bloom filter da solo | messaggi legittimi persi in silenzio | insieme esatto con capienza | nessun tag nuovo rifiutato sotto capienza |
-| A04 | deposito aperto a chi conosce lo slot | slot saturato | prova di scrittura verificata dal nodo | deposito senza prova rifiutato |
-| A05 | seguire qualsiasi salto del ratchet | un indice enorme impone milioni di derivazioni | limite al salto, controllato prima di derivare | oltre il limite, rifiuto con zero derivazioni |
-| A06 | fermare il client quando un hash del documento d'epoca non coincide | una sola casella bugiarda spegne chi vuole | fermarsi solo con due documenti diversi e validi per la stessa epoca (SW-063) | hash falso da una casella: avviso, ritmo di invio invariato |
-| A07 | dare credito iniziale a ogni nuova connessione | chi si riconnette supera il limite di frequenza | credito zero, maturato nel tempo (SW-092) | molte riconnessioni non inviano più di una connessione stabile |
+| A01 | `Vec::with_capacity(received_len)` | memory decided by the attacker | fixed-size arrays | a maximum length does not allocate |
+| A02 | evicting old tags when the filter is full | replay reopened | capacity per epoch, then explicit refusal | full filter, the known tag stays refused |
+| A03 | Bloom filter alone | legitimate messages lost silently | exact set with a capacity | no new tag refused below capacity |
+| A04 | deposit open to anyone who knows the slot | slot saturated | write proof verified by the node | deposit without proof refused |
+| A05 | following any ratchet skip | a huge index imposes millions of derivations | limit on the skip, checked before deriving | beyond the limit, refusal with zero derivations |
+| A06 | stopping the client when a hash of the epoch document does not match | a single lying mailbox shuts down whoever it wants | stop only with two different and valid documents for the same epoch (SW-063) | false hash from one mailbox: warning, sending rate unchanged |
+| A07 | giving initial credit to every new connection | whoever reconnects exceeds the rate limit | zero credit, accrued over time (SW-092) | many reconnections do not send more than one stable connection |
 
 ## Rust
 
-| ID | Sembra giusto | Cosa succede | Fai così | Test |
+| ID | Looks right | What happens | Do this | Test |
 |---|---|---|---|---|
-| R01 | RNG di test dietro una feature | l'unificazione delle feature la attiva in produzione | crate di test separato | `cargo tree -e normal` non lo contiene |
-| R02 | `panic = "abort"` | le chiavi non vengono azzerate | `unwind` | controllo del profilo nel manifest |
-| R03 | `#[derive(Debug)]` su una struct con chiavi | segreti nei log | `Debug` manuale oscurato | l'output non contiene i byte |
-| R04 | lock tenuto attraverso `.await` | stallo del nodo | dominio sincrono, lock chiuso prima | lint `await_holding_lock`; per i guard tokio, che non vede, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
-| R05 | annullare una future dopo la registrazione del tag | il frame è perso in silenzio | completare l'inoltro in un task che non viene annullato | interruzione a ogni `.await`, nessun frame inoltrato due volte |
-| R06 | `Zeroizing<Vec<u8>>` che cresce | la riallocazione lascia il segreto nel blocco liberato | array a dimensione fissa | un allocatore di test non trova il segreto nei blocchi liberati |
+| R01 | test RNG behind a feature | feature unification enables it in production | separate test crate | `cargo tree -e normal` does not contain it |
+| R02 | `panic = "abort"` | the keys are not wiped | `unwind` | check of the profile in the manifest |
+| R03 | `#[derive(Debug)]` on a struct with keys | secrets in the logs | manual redacted `Debug` | the output does not contain the bytes |
+| R04 | lock held across `.await` | the node stalls | synchronous domain, lock released first | `await_holding_lock` lint; for tokio guards, which it does not see, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
+| R05 | cancelling a future after the tag has been recorded | the frame is lost silently | complete the forwarding in a task that is not cancelled | interruption at every `.await`, no frame forwarded twice |
+| R06 | `Zeroizing<Vec<u8>>` that grows | reallocation leaves the secret in the freed block | fixed-size array | a test allocator does not find the secret in the freed blocks |
 
-## Aggiungere una voce
+## Adding an entry
 
-Solo se il problema è stato riprodotto o discende da una scelta della specifica. Usa l'ID libero successivo nella sezione, scrivi il test nella stessa modifica e cita l'ID nel commento del test.
+Only if the problem has been reproduced or follows from a choice of the specification. Use the next free ID in the section, write the test in the same change and cite the ID in the comment of the test.

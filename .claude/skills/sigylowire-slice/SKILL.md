@@ -1,54 +1,54 @@
 ---
 name: sigylowire-slice
-description: Portare un comportamento di SigyloWire o SigyloMail dal test alla pull request con TDD. Usala per una nuova funzionalità, la correzione di un bug, un test di regressione o un refactoring nei crate del workspace.
+description: Take a SigyloWire or SigyloMail behaviour from the test to the pull request with TDD. Use it for a new feature, a bug fix, a regression test or a refactoring in the workspace crates.
 ---
 
-# Uno slice alla volta
+# One slice at a time
 
-Uno slice è un comportamento osservabile, dal tipo di dominio al test che lo dimostra. Se per descriverlo serve una «e», sono due slice.
+A slice is one observable behaviour, from the domain type to the test that proves it. If describing it takes an "and", it is two slices.
 
-## Ciclo
+## Cycle
 
-Chi coordina fa il passo 1, il cancello finale e la pull request. Rosso va a un agente, Verde e Bello insieme a un altro, Attacca a un terzo, la verifica dei finding a un quarto, secondo la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
+The coordinator does step 1, the final gate and the pull request. Red goes to one agent, Green and Beautiful together to another, Attack to a third, the verification of the findings to a fourth, according to the rule [Isolated agents](../../../AGENTS.md#isolated-agents).
 
-1. **Nomina.** Trova la regola nella specifica e i termini nel [glossario](../sigylowire/references/domain.md). Se la regola manca, chiedi: non inventarla nel codice.
-2. **Rosso.** Scrivi un test che descrive il comportamento e, nel modulo `adversary` accanto, uno per chi prova ad abusarne. Aggiungi solo le firme che servono a compilare: un test che non compila non è ancora rosso. Guardali fallire per il motivo previsto.
-3. **Verde.** Scrivi il minimo codice che lo fa passare, con le forme della skill [`sigylowire`](../sigylowire/SKILL.md) e nell'anello giusto della [Rosette](../sigylowire/references/rosette.md).
-4. **Bello.** Togli duplicazioni, rinomina, accorcia. I test non cambiano in questo passo.
-5. **Attacca.** Applica [`sigylowire-adversary`](../sigylowire-adversary/SKILL.md) al diff. Ogni problema confermato torna al passo 2 come test.
+1. **Name.** Find the rule in the specification and the terms in the [glossary](../sigylowire/references/domain.md). If the rule is missing, ask: do not invent it in the code.
+2. **Red.** Write a test that describes the behaviour and, in the `adversary` module next to it, one for whoever tries to abuse it. Add only the signatures needed to compile: a test that does not compile is not red yet. Watch them fail for the expected reason.
+3. **Green.** Write the minimum code that makes it pass, with the forms of the [`sigylowire`](../sigylowire/SKILL.md) skill and in the right ring of the [Rosette](../sigylowire/references/rosette.md).
+4. **Beautiful.** Remove duplication, rename, shorten. The tests do not change in this step.
+5. **Attack.** Apply [`sigylowire-adversary`](../sigylowire-adversary/SKILL.md) to the diff. Every confirmed problem goes back to step 2 as a test.
 
-Un test già rosso o già in main non si modifica per farlo passare. Se è il test a essere sbagliato, correggilo in un commit separato che cita la regola della specifica.
+A test that is already red or already in main is not changed to make it pass. If it is the test that is wrong, correct it in a separate commit that cites the rule of the specification.
 
-## Dove stanno i test
+## Where the tests live
 
-| Test | Dove |
+| Test | Where |
 |---|---|
-| Valori e formato | in fondo al file di `core/`, `mod tests` |
-| Casi d'uso | `application/tests.rs`, con i doppi di `application/fakes.rs` |
-| Abuso | `mod adversary` dentro il modulo di test che riguarda |
-| Vettori fissi del formato | `tests/` del dominio |
-| Librerie vere e vettori crittografici | `tests/` dell'adattatore |
+| Values and format | at the bottom of the `core/` file, `mod tests` |
+| Use cases | `application/tests.rs`, with the doubles of `application/fakes.rs` |
+| Abuse | `mod adversary` inside the test module it concerns |
+| Fixed format vectors | `tests/` of the domain |
+| Real libraries and cryptographic vectors | `tests/` of the adapter |
 
-Un doppio può anche mentire: un `FrameOpener` disonesto o un archivio guasto dicono più di uno che collabora.
+A double can also lie: a dishonest `FrameOpener` or a broken store says more than one that cooperates.
 
-## Quali test
+## Which tests
 
-| Tocchi | Servono almeno |
+| You touch | You need at least |
 |---|---|
-| Lettura o scrittura di byte | round-trip, ogni troncamento, ogni bit-flip, vettore fisso |
-| Filtro o finestra | replay, fuori ordine, bordo dell'epoca, filtro pieno |
-| Chiavi o ratchet | fuori ordine, crash prima dell'invio, `Debug` oscurato |
-| Risposte di rete | stesso esito e stessa dimensione per ogni causa |
-| Letture e cancellazioni del client | stesso traffico con posta e senza |
-| Bug segnalato | prima il test che lo riproduce |
+| Reading or writing bytes | round-trip, every truncation, every bit-flip, fixed vector |
+| Filter or window | replay, out of order, epoch boundary, full filter |
+| Keys or ratchet | out of order, crash before sending, redacted `Debug` |
+| Network responses | same outcome and same size for every cause |
+| Client reads and deletions | same traffic with mail and without |
+| Reported bug | first the test that reproduces it |
 
-Il nome del test è la regola in forma di frase: `a_forged_frame_does_not_burn_the_tag_of_the_real_one`, non `test_replay_2`. Tempo e casualità entrano dal test, mai dall'ambiente.
+The name of the test is the rule in sentence form: `a_forged_frame_does_not_burn_the_tag_of_the_real_one`, not `test_replay_2`. Time and randomness come in from the test, never from the environment.
 
-I vettori fissi cambiano solo quando cambia la specifica, mai rigenerandoli dal codice che verificano. Se uno si rompe, correggi il codice. Se il cambio di formato è voluto, passa prima dalla specifica, che decide versione o `suite`; poi aggiorna il vettore.
+Fixed vectors change only when the specification changes, never by regenerating them from the code they verify. If one breaks, fix the code. If the format change is intended, go through the specification first, which decides the version or `suite`; then update the vector.
 
-## Cancello finale
+## Final gate
 
-Nel ciclo lancia solo i test del crate toccato (`cargo test -p <crate> <nome>`). Alla fine, una volta, gli stessi controlli della CI:
+During the cycle run only the tests of the crate you touched (`cargo test -p <crate> <name>`). At the end, once, the same checks as the CI:
 
 ```sh
 cargo fmt --all --check
@@ -58,4 +58,4 @@ cargo test --workspace --locked
 sh tools/check-skills.sh
 ```
 
-Nella pull request scrivi: regola della specifica, test aggiunti, attacchi provati e il loro esito, limiti rimasti.
+In the pull request write: rule of the specification, tests added, attacks tried and their outcome, remaining limits.
