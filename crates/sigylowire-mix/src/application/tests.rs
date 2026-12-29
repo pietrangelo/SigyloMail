@@ -11,15 +11,16 @@ use std::rc::{Rc, Weak};
 
 use sigylowire_core::{
     Action, Admitted, AuthenticationFailed, Command, DiscardReason, EPOCH_SECONDS, Epoch,
-    EpochWindow, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay, InMemoryReplayGuard,
-    Kind, NodeId, NodeIngress, PAYLOAD_LEN, PREFIX_LEN, REQUEST_BODY_LEN, Request, SURB_LEN,
-    UnixTime,
+    EpochKeys, EpochWindow, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay,
+    InMemoryReplayGuard, KeyRefused, Kind, NodeId, NodeIngress, PAYLOAD_LEN, PREFIX_LEN,
+    REQUEST_BODY_LEN, Request, SURB_LEN, UnixTime,
 };
 
 use super::{
     builder::{FrameBuilder, OutgoingFrame},
     fakes::{ByTheBook, Call, FakePrivateKey, FakeRng, FakeSuite, Lie, NoLog, Tags},
-    opener::{KeyRefused, LayerInstructions, LayerOpener},
+    opener::{LayerInstructions, LayerOpener},
+    ports::SuiteFailure,
 };
 use crate::core::{
     layer::{KEM_CIPHERTEXT_LEN, ROUTING_LEN},
@@ -68,7 +69,9 @@ fn request() -> Request {
 }
 
 fn wrap(suite: &FakeSuite) -> OutgoingFrame {
-    FrameBuilder::new(suite.clone()).wrap(NOW, &route(), &request(), &mut FakeRng::default())
+    FrameBuilder::new(suite.clone())
+        .wrap(NOW, &route(), &request(), &mut FakeRng::default())
+        .unwrap()
 }
 
 /// The node at `position`, with its key for `NOW`.
@@ -331,6 +334,26 @@ fn a_mix_yields_the_next_layers_and_the_edge_a_request() {
     }
 }
 
+/// SW-035. The opener passes on nothing of the filler it received: the ingress
+/// writes a new one over zeros, never over the marks of the previous hop.
+#[test]
+fn a_relay_holds_only_zeros_after_the_next_layers() {
+    for (position, left) in HopPosition::ALL.into_iter().zip([3, 2, 1]) {
+        let mut wire = wire_at(position);
+        let filler_at = HEADER_AT + (left + 1) * HEADER_LAYER_LEN;
+        wire[filler_at..PAYLOAD_AT].fill(0xa5);
+        let opener = opener(&FakeSuite::default(), position);
+        let (_, instructions) = open(&opener, &wire).unwrap();
+        let action = opener.open_payload(instructions, &Frame::parse(&wire[..]).unwrap());
+        let Ok(Action::Forward(relay)) = action else {
+            panic!("{position:?} did not forward");
+        };
+        let (layers, rest) = relay.header.split_at(left * HEADER_LAYER_LEN);
+        assert!(layers.iter().any(|byte| *byte != 0));
+        assert!(rest.iter().all(|byte| *byte == 0));
+    }
+}
+
 #[test]
 fn an_epoch_takes_a_single_key() {
     let first = private_key(HopPosition::First);
@@ -590,5 +613,73 @@ mod adversary {
         }
         let suite = FakeSuite::lying(Lie::DirtyPayload(16));
         assert!(node(&suite, edge).accept(now(), &at_edge[..], &mut FakeRng::default()).is_ok());
+    }
+
+    fn sent_with(lie: Lie) -> (Result<OutgoingFrame, SuiteFailure>, Vec<Call>) {
+        let suite = FakeSuite::lying(lie);
+        let sent = FrameBuilder::new(suite.clone()).wrap(
+            NOW,
+            &route(),
+            &request(),
+            &mut FakeRng::default(),
+        );
+        (sent, suite.take_calls())
+    }
+
+    /// Five keys for each of four layers. A key that was not derived would be one
+    /// that everybody knows, so nothing is done after the failure.
+    #[test]
+    fn no_frame_leaves_if_a_key_was_not_derived() {
+        for failing in 0..20 {
+            let (sent, calls) = sent_with(Lie::FailsToExpand(failing));
+            assert_eq!(sent.err(), Some(SuiteFailure), "expansion {failing}");
+            assert!(matches!(calls.last(), Some(Call::Expand { .. })));
+        }
+        assert!(sent_with(Lie::FailsToExpand(20)).0.is_ok());
+    }
+
+    /// The missing layer may be the innermost: the request would reach the third
+    /// mix in clear.
+    #[test]
+    fn no_frame_leaves_if_a_payload_layer_was_not_added() {
+        for failing in 0..4 {
+            let (sent, calls) = sent_with(Lie::FailsToEncrypt(failing));
+            assert_eq!(sent.err(), Some(SuiteFailure), "layer {failing}");
+            assert!(matches!(calls.last(), Some(Call::Encrypt { .. })));
+        }
+        assert!(sent_with(Lie::FailsToEncrypt(4)).0.is_ok());
+    }
+
+    /// Every key of the layer counts, also those that the MAC does not need. The
+    /// outcome is the same as for a forgery, and the tag stays unused.
+    #[test]
+    fn a_node_that_cannot_derive_a_key_refuses_the_header() {
+        for position in HopPosition::ALL {
+            let wire = wire_at(position);
+            for failing in 0..5 {
+                let suite = FakeSuite::lying(Lie::FailsToExpand(failing));
+                let mut node = node(&suite, position);
+                let outcome = node.accept(now(), &wire[..], &mut FakeRng::default());
+                let reason = outcome.err().map(|discarded| discarded.reason());
+                assert_eq!(reason, Some(FORGED), "{position:?}, expansion {failing}");
+                assert!(matches!(suite.take_calls().last(), Some(Call::Expand { .. })));
+                assert_eq!(node.replay_guard().remembered(), 0);
+            }
+            let suite = FakeSuite::lying(Lie::FailsToExpand(5));
+            assert!(open(&opener(&suite, position), &wire).is_ok());
+        }
+    }
+
+    /// The double fails after doing its work, so that at the edge the zeros are
+    /// there: only the reported failure can stop the frame.
+    #[test]
+    fn a_node_that_cannot_decrypt_the_payload_does_nothing_with_it() {
+        for position in HopPosition::ALL {
+            let wire = wire_at(position);
+            let opener = opener(&FakeSuite::lying(Lie::FailsToDecrypt), position);
+            let (_, instructions) = open(&opener, &wire).unwrap();
+            let action = opener.open_payload(instructions, &Frame::parse(&wire[..]).unwrap());
+            assert_eq!(action.err(), Some(AuthenticationFailed), "{position:?}");
+        }
     }
 }

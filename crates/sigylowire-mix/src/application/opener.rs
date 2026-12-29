@@ -4,11 +4,10 @@ use std::{
 };
 
 use sigylowire_core::{
-    Action, AuthenticationFailed, Epoch, Frame, FrameOpener, HEADER_LEN, NodeId, Opened,
-    PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext, REQUEST_LEN, Relay,
+    Action, AuthenticationFailed, Epoch, EpochKeys, Frame, FrameOpener, HEADER_LEN, KeyRefused,
+    NodeId, Opened, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext, REQUEST_LEN, Relay,
 };
 use subtle::ConstantTimeEq;
-use thiserror::Error;
 use zeroize::Zeroizing;
 
 use super::{
@@ -24,7 +23,7 @@ use crate::core::{
 
 /// Removes one node's layer from the frames addressed to it.
 ///
-/// It holds one private key per epoch, from [`install_key`](Self::install_key)
+/// It holds one private key per epoch, from [`EpochKeys::install_key`]
 /// until [`FrameOpener::forget_before`]. Its `Debug` shows nothing.
 pub struct LayerOpener<S: HybridKem> {
     suite: S,
@@ -35,38 +34,11 @@ pub struct LayerOpener<S: HybridKem> {
     oldest: Epoch,
 }
 
-/// Why a private key was not installed. The key is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum KeyRefused {
-    /// The epoch is over: a key back in memory would open its replays.
-    #[error("the epoch is already forgotten")]
-    EpochForgotten,
-    /// One key per epoch: replacing it would lose the frames on their way.
-    #[error("the epoch already has a key")]
-    AlreadyInstalled,
-}
-
 impl<S: HybridKem> LayerOpener<S> {
     /// An opener without keys: it opens nothing yet.
     #[must_use]
     pub const fn new(suite: S, id: NodeId, position: HopPosition) -> Self {
         Self { suite, id, position, keys: BTreeMap::new(), oldest: Epoch::new(0) }
-    }
-
-    /// Adds the private key for the frames of `epoch`.
-    ///
-    /// # Errors
-    ///
-    /// [`KeyRefused`]: whatever was installed before stays as it was.
-    pub fn install_key(&mut self, epoch: Epoch, key: S::PrivateKey) -> Result<(), KeyRefused> {
-        if epoch < self.oldest {
-            return Err(KeyRefused::EpochForgotten);
-        }
-        let Entry::Vacant(vacant) = self.keys.entry(epoch) else {
-            return Err(KeyRefused::AlreadyInstalled);
-        };
-        vacant.insert(key);
-        Ok(())
     }
 }
 
@@ -129,7 +101,8 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
     ) -> Result<Action, AuthenticationFailed> {
         let mut payload = Plaintext::zeroed();
         payload.as_mut_bytes().copy_from_slice(frame.payload);
-        self.suite.decrypt(&instructions.payload_key, payload.as_mut_bytes());
+        // STUB: the failure is ignored.
+        let _ = self.suite.decrypt(&instructions.payload_key, payload.as_mut_bytes());
 
         match instructions.routing {
             Routing::Forward { next, delay } => Ok(Action::Forward(Relay {
@@ -146,6 +119,21 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
     fn forget_before(&mut self, oldest: Epoch) {
         self.oldest = self.oldest.max(oldest);
         self.keys = self.keys.split_off(&self.oldest);
+    }
+}
+
+impl<S: LayerSuite> EpochKeys for LayerOpener<S> {
+    type PrivateKey = S::PrivateKey;
+
+    fn install_key(&mut self, epoch: Epoch, key: S::PrivateKey) -> Result<(), KeyRefused> {
+        if epoch < self.oldest {
+            return Err(KeyRefused::EpochForgotten);
+        }
+        let Entry::Vacant(vacant) = self.keys.entry(epoch) else {
+            return Err(KeyRefused::AlreadyInstalled);
+        };
+        vacant.insert(key);
+        Ok(())
     }
 }
 

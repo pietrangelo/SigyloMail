@@ -51,6 +51,18 @@ fn a_public_key_survives_a_round_trip() {
     assert!(*NodePublicKey::from_bytes(&bytes).unwrap().to_bytes() == bytes);
 }
 
+/// X25519 ignores the highest bit of its share, but the combiner of X-Wing hashes
+/// the key as published: a node and its senders must keep it as it is.
+#[test]
+fn a_public_key_keeps_the_bit_that_x25519_ignores() {
+    let mut bytes = official().array::<1_216>("1.pk");
+    let low = bytes[1_215] & 0x7f;
+    for last in [low, low | 0x80] {
+        bytes[1_215] = last;
+        assert!(*NodePublicKey::from_bytes(&bytes).unwrap().to_bytes() == bytes);
+    }
+}
+
 #[test]
 fn a_generated_key_is_the_one_of_its_32_random_bytes() {
     let mut script = Script(seed(HopPosition::First).to_vec());

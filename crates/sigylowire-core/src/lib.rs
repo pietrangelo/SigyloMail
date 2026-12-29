@@ -23,6 +23,7 @@ pub use crate::core::{
     REQUEST_LEN, Relay, ReplayError, ReplayTag, Request, SURB_LEN, UnixTime,
 };
 pub use application::{
-    Admitted, AuthenticationFailed, DiscardReason, Discarded, EpochLog, EpochLogUnavailable,
-    FrameOpener, InMemoryReplayGuard, NodeIngress, Opened, ReplayGuard,
+    Admitted, AuthenticationFailed, DiscardReason, Discarded, EpochKeys, EpochLog,
+    EpochLogUnavailable, FrameOpener, InMemoryReplayGuard, KeyRefused, NodeIngress, Opened,
+    ReplayGuard,
 };

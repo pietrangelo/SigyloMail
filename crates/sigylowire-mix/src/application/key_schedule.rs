@@ -1,4 +1,5 @@
 use sigylowire_core::{NodeId, PREFIX_LEN, ReplayTag};
+use zeroize::Zeroizing;
 
 use super::ports::KeyDerivation;
 use crate::core::{
@@ -50,10 +51,19 @@ pub(crate) fn derive_keys(
     };
 
     let prk = kdf.extract(b"SigyloWire/1/layer", secret);
-    let header = Prk::new(kdf.expand(&prk, &in_context(b"header")));
+    let header = Prk::new(expand(kdf, &prk, &in_context(b"header")));
     LayerKeys {
-        header: HeaderKeys::new(kdf.expand(&header, &[b"enc"]), kdf.expand(&header, &[b"mac"])),
-        payload: PayloadKey::new(kdf.expand(&prk, &in_context(b"payload"))),
-        replay_tag: ReplayTag::new(*kdf.expand(&prk, &in_context(b"replay"))),
+        header: HeaderKeys::new(expand(kdf, &header, &[b"enc"]), expand(kdf, &header, &[b"mac"])),
+        payload: PayloadKey::new(expand(kdf, &prk, &in_context(b"payload"))),
+        replay_tag: ReplayTag::new(*expand(kdf, &prk, &in_context(b"replay"))),
     }
+}
+
+/// STUB: a failure becomes a key of zeros.
+fn expand<const N: usize>(
+    kdf: &impl KeyDerivation,
+    prk: &Prk,
+    info: &[&[u8]],
+) -> Zeroizing<[u8; N]> {
+    kdf.expand(prk, info).unwrap_or_else(|_| Zeroizing::new([0; N]))
 }

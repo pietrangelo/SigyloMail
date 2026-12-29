@@ -9,18 +9,24 @@
 
 mod support;
 
-use sigylowire_core::{Admitted, Epoch, HEADER_LAYER_LEN, HopDelay};
-use sigylowire_crypto::PostQuantumSuite;
+use sigylowire_core::{
+    Admitted, EPOCH_SECONDS, Epoch, EpochKeys, FRAME_LEN, HEADER_LAYER_LEN, HopDelay, KeyRefused,
+    UnixTime,
+};
+use sigylowire_crypto::{NodePrivateKey, PostQuantumSuite};
 use sigylowire_mix::{FrameBuilder, HopPosition};
 use support::{
     ByHand, DELAYS, FORGED, HEADER_AT, NOW, PAYLOAD_AT, REPLAYED, filler_at, forwarded, id,
-    journey, node, now, private_key, reason_of, request, rng, route, share_a_block, wrap,
+    journey, node, now, private_key, reason_of, request, rng, route, route_with, share_a_block,
+    wrap,
 };
+use zeroize::Zeroizing;
 
 #[test]
 fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
     let mut rng = rng();
-    let outgoing = FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), &mut rng);
+    let outgoing =
+        FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), &mut rng).unwrap();
     assert_eq!(outgoing.first_hop, id(HopPosition::First));
     let mut wire = outgoing.wire;
     let [mixes @ .., edge] = HopPosition::ALL;
@@ -70,14 +76,53 @@ fn what_enters_a_mix_and_what_leaves_it_share_only_the_prefix() {
     }
 }
 
+const NEXT: Epoch = Epoch::new(NOW.get() + 1);
+
+/// Every epoch has its own key.
+fn next_key(position: HopPosition) -> NodePrivateKey {
+    NodePrivateKey::from_seed(&Zeroizing::new([0x60 + position.index(); 32]))
+}
+
+/// The start of the epoch after `NOW`, when both are open.
+fn start_of_next() -> UnixTime {
+    UnixTime::from_seconds(u64::from(NEXT.get()) * EPOCH_SECONDS)
+}
+
+/// A frame for the first mix, built for the epoch after `NOW`.
+fn next_wire() -> Box<[u8; FRAME_LEN]> {
+    let route = route_with(|position| next_key(position).public_key());
+    FrameBuilder::new(PostQuantumSuite).wrap(NEXT, &route, &request(), &mut rng()).unwrap().wire
+}
+
+/// SW-022. The node is never rebuilt, so its replay tags survive the arrival of
+/// the key.
+#[test]
+fn a_key_installed_while_running_opens_the_next_epoch() {
+    let (current, next) = (wrap(&mut rng()), next_wire());
+    let mut node = node(HopPosition::First);
+    assert!(node.accept(now(), &current[..], &mut rng()).is_ok());
+    let early = node.accept(start_of_next(), &next[..], &mut rng());
+    assert_eq!(early.unwrap_err().reason(), FORGED);
+
+    assert_eq!(node.install_key(NEXT, next_key(HopPosition::First)), Ok(()));
+    let admitted = node.accept(start_of_next(), &next[..], &mut rng());
+    assert!(matches!(admitted, Ok(Admitted::Forward(_))));
+    for seen in [&current, &next] {
+        let replayed = node.accept(start_of_next(), &seen[..], &mut rng());
+        assert_eq!(replayed.unwrap_err().reason(), REPLAYED);
+    }
+    let second = node.install_key(NEXT, next_key(HopPosition::Second));
+    assert_eq!(second, Err(KeyRefused::AlreadyInstalled));
+}
+
 mod adversary {
     use chacha20::ChaCha20Rng;
     use rand_core::SeedableRng;
-    use sigylowire_core::{NodeId, UnixTime};
+    use sigylowire_core::{EpochWindow, InMemoryReplayGuard, NodeId, NodeIngress};
     use sigylowire_mix::{LayerOpener, ROUTING_LEN};
 
     use super::*;
-    use crate::support::{Node, Wire, honest_routing, ingress, routing};
+    use crate::support::{NoLog, Node, Wire, honest_routing, ingress, routing};
 
     fn remembers_nothing(node: &Node) -> bool {
         node.replay_guard().remembered() == 0
@@ -325,6 +370,29 @@ mod adversary {
                 assert_eq!(reason_of(&mut node, &hostile), FORGED);
             }
             assert!(remembers_nothing(&node));
+        }
+    }
+
+    /// SW-022, SW-042. Neither by the passing of time nor after a restart that
+    /// lost the tags does the key of a closed epoch come back.
+    #[test]
+    fn a_key_for_a_closed_epoch_is_refused_through_the_node() {
+        let first = HopPosition::First;
+        let resumed = || {
+            let opener = LayerOpener::new(PostQuantumSuite, id(first), first);
+            let guard = InMemoryReplayGuard::new(64.try_into().unwrap());
+            let window = EpochWindow::resuming_after(NOW, now());
+            NodeIngress::new(id(first), opener, guard, NoLog, window)
+        };
+        let mut aged = node(first);
+        aged.advance_to(UnixTime::from_seconds(u64::from(NEXT.get()) * EPOCH_SECONDS + 900));
+        for mut node in [aged, resumed()] {
+            for closed in [Epoch::new(0), Epoch::new(999), NOW] {
+                let refused = node.install_key(closed, private_key(first));
+                assert_eq!(refused, Err(KeyRefused::EpochForgotten));
+            }
+            assert_eq!(node.install_key(NEXT, next_key(first)), Ok(()));
+            assert!(node.accept(start_of_next(), &next_wire()[..], &mut rng()).is_ok());
         }
     }
 }

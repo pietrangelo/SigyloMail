@@ -40,7 +40,10 @@ fn expansion_reproduces_the_vectors_of_rfc_5869() {
         let prk = Prk::new(Zeroizing::new(array(prk)));
         for cut in 0..=info.len() {
             let (start, end) = info.split_at(cut);
-            assert_eq!(*PostQuantumSuite.expand::<N>(&prk, &[start, end]), array::<N>(okm));
+            assert_eq!(
+                *PostQuantumSuite.expand::<N>(&prk, &[start, end]).unwrap(),
+                array::<N>(okm)
+            );
         }
     }
     let case_2_info: Vec<u8> = (0xb0..=0xff).collect();
@@ -203,9 +206,9 @@ fn the_payload_cipher_agrees_with_a_composition_that_passes_the_published_vector
     );
     let mut payload = pattern();
     let key = PayloadKey::new(Zeroizing::new(payload_key()));
-    PostQuantumSuite.encrypt(&key, &mut payload);
+    PostQuantumSuite.encrypt(&key, &mut payload).unwrap();
     assert!(payload == expected);
-    PostQuantumSuite.decrypt(&key, &mut payload);
+    PostQuantumSuite.decrypt(&key, &mut payload).unwrap();
     assert!(payload == pattern());
 }
 
@@ -254,15 +257,15 @@ mod adversary {
         let key = PayloadKey::new(Zeroizing::new(payload_key()));
         let inner = [&[0; 16][..], request().as_bytes()].concat();
         let mut genuine: Box<[u8; PAYLOAD_LEN]> = inner.clone().try_into().unwrap();
-        PostQuantumSuite.encrypt(&key, &mut genuine);
+        PostQuantumSuite.encrypt(&key, &mut genuine).unwrap();
         let mut opened = genuine.clone();
-        PostQuantumSuite.decrypt(&key, &mut opened);
+        PostQuantumSuite.decrypt(&key, &mut opened).unwrap();
         assert!(opened[..] == inner);
 
         for at in [0, 15, 16, 31, 32, 33, 5_000, PAYLOAD_LEN - 1] {
             let mut marked = genuine.clone();
             marked[at] ^= 1;
-            PostQuantumSuite.decrypt(&key, &mut marked);
+            PostQuantumSuite.decrypt(&key, &mut marked).unwrap();
             assert_ne!(marked[..16], [0; 16]);
             assert!(!share_a_block(&marked[..], &inner));
             // Two random bytes agree once in 256: about 45 in the whole block.

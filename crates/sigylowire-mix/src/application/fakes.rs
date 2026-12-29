@@ -16,7 +16,7 @@ use sigylowire_core::{
 };
 use zeroize::Zeroizing;
 
-use super::ports::{HeaderCipher, HybridKem, KeyDerivation, PayloadCipher};
+use super::ports::{HeaderCipher, HybridKem, KeyDerivation, PayloadCipher, SuiteFailure};
 use crate::core::{
     layer::{HEADER_MAC_LEN, KEM_CIPHERTEXT_LEN, ROUTING_LEN},
     position::HopPosition,
@@ -76,6 +76,12 @@ pub enum Lie {
     AcceptsAnyMac,
     /// `decrypt` changes this byte of its output.
     DirtyPayload(usize),
+    /// `expand` fails at the call with this index.
+    FailsToExpand(usize),
+    /// `encrypt` fails at the call with this index and leaves the plaintext.
+    FailsToEncrypt(usize),
+    /// `decrypt` does its work and then says that it failed.
+    FailsToDecrypt,
 }
 
 /// A suite that writes down every call. Its clones share the record.
@@ -95,6 +101,11 @@ impl FakeSuite {
     /// The calls since the last time, which are then forgotten.
     pub fn take_calls(&self) -> Vec<Call> {
         self.calls.take()
+    }
+
+    /// How many of the calls on record are of this kind.
+    fn count(&self, wanted: fn(&Call) -> bool) -> usize {
+        self.calls.borrow().iter().filter(|call| wanted(call)).count()
     }
 
     fn record(&self, call: Call) {
@@ -147,9 +158,17 @@ impl KeyDerivation for FakeSuite {
         Prk::new(Zeroizing::new(toy("extract", &[salt, ikm.as_bytes()])))
     }
 
-    fn expand<const N: usize>(&self, prk: &Prk, info: &[&[u8]]) -> Zeroizing<[u8; N]> {
+    fn expand<const N: usize>(
+        &self,
+        prk: &Prk,
+        info: &[&[u8]],
+    ) -> Result<Zeroizing<[u8; N]>, SuiteFailure> {
+        let index = self.count(|call| matches!(call, Call::Expand { .. }));
         self.record(Call::Expand { prk: *prk.as_bytes(), info: info.concat(), len: N });
-        Zeroizing::new(expand(prk.as_bytes(), &info.concat()))
+        if matches!(self.lie.get(), Some(Lie::FailsToExpand(failing)) if failing == index) {
+            return Err(SuiteFailure);
+        }
+        Ok(Zeroizing::new(expand(prk.as_bytes(), &info.concat())))
     }
 
     fn digest(&self, bytes: &[u8]) -> [u8; 32] {
@@ -184,19 +203,35 @@ impl HeaderCipher for FakeSuite {
 }
 
 impl PayloadCipher for FakeSuite {
-    fn encrypt(&self, key: &PayloadKey, payload: &mut [u8; PAYLOAD_LEN]) {
+    fn encrypt(
+        &self,
+        key: &PayloadKey,
+        payload: &mut [u8; PAYLOAD_LEN],
+    ) -> Result<(), SuiteFailure> {
         let key = key.as_bytes();
+        let index = self.count(|call| matches!(call, Call::Encrypt { .. }));
         self.record(Call::Encrypt { key: key.to_vec(), payload: payload.to_vec() });
+        if matches!(self.lie.get(), Some(Lie::FailsToEncrypt(failing)) if failing == index) {
+            return Err(SuiteFailure);
+        }
         xor(payload, &toy::<PAYLOAD_LEN>("payload", &[key]));
+        Ok(())
     }
 
-    fn decrypt(&self, key: &PayloadKey, payload: &mut [u8; PAYLOAD_LEN]) {
+    fn decrypt(
+        &self,
+        key: &PayloadKey,
+        payload: &mut [u8; PAYLOAD_LEN],
+    ) -> Result<(), SuiteFailure> {
         let key = key.as_bytes();
         self.record(Call::Decrypt { key: key.to_vec() });
         xor(payload, &toy::<PAYLOAD_LEN>("payload", &[key]));
-        if let Some(Lie::DirtyPayload(at)) = self.lie.get() {
-            payload[at] ^= 0x80;
+        match self.lie.get() {
+            Some(Lie::DirtyPayload(at)) => payload[at] ^= 0x80,
+            Some(Lie::FailsToDecrypt) => return Err(SuiteFailure),
+            _ => {}
         }
+        Ok(())
     }
 }
 

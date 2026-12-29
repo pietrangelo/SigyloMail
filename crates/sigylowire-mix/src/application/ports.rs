@@ -1,5 +1,6 @@
 use rand_core::CryptoRng;
 use sigylowire_core::{AuthenticationFailed, PAYLOAD_LEN};
+use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::core::{
@@ -47,8 +48,16 @@ pub trait KeyDerivation {
     fn extract(&self, salt: &[u8], ikm: &LayerSecret) -> Prk;
 
     /// HKDF-Expand over the concatenation of the parts of `info`. `N` is at most
-    /// 192 here, far below the limit of HKDF, so there is no error to return.
-    fn expand<const N: usize>(&self, prk: &Prk, info: &[&[u8]]) -> Zeroizing<[u8; N]>;
+    /// 192 here, far below the limit of HKDF.
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: never a key that was not derived.
+    fn expand<const N: usize>(
+        &self,
+        prk: &Prk,
+        info: &[&[u8]],
+    ) -> Result<Zeroizing<[u8; N]>, SuiteFailure>;
 
     /// SHA-256.
     fn digest(&self, bytes: &[u8]) -> [u8; 32];
@@ -81,11 +90,32 @@ pub trait HeaderCipher {
 /// authenticate: the edge looks for the zeros that open the payload.
 pub trait PayloadCipher {
     /// Adds one layer, in place.
-    fn encrypt(&self, key: &PayloadKey, payload: &mut [u8; PAYLOAD_LEN]);
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: `payload` must not be used.
+    fn encrypt(
+        &self,
+        key: &PayloadKey,
+        payload: &mut [u8; PAYLOAD_LEN],
+    ) -> Result<(), SuiteFailure>;
 
     /// Removes one layer, in place.
-    fn decrypt(&self, key: &PayloadKey, payload: &mut [u8; PAYLOAD_LEN]);
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: `payload` must not be used.
+    fn decrypt(
+        &self,
+        key: &PayloadKey,
+        payload: &mut [u8; PAYLOAD_LEN],
+    ) -> Result<(), SuiteFailure>;
 }
+
+/// A library refused to work. It does not say which one, nor why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("cryptographic suite failure")]
+pub struct SuiteFailure;
 
 /// Everything a layer needs. Whatever implements the four ports has it.
 pub trait LayerSuite: HybridKem + KeyDerivation + HeaderCipher + PayloadCipher {}

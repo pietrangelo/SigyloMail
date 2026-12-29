@@ -3,7 +3,10 @@ use std::fmt;
 use rand_core::CryptoRng;
 use thiserror::Error;
 
-use super::ports::{AuthenticationFailed, EpochLog, EpochLogUnavailable, FrameOpener, ReplayGuard};
+use super::ports::{
+    AuthenticationFailed, EpochKeys, EpochLog, EpochLogUnavailable, FrameOpener, KeyRefused,
+    ReplayGuard,
+};
 use crate::core::{
     Action, Epoch, EpochWindow, Forward, Frame, FrameError, Kind, NodeId, ReplayError, Request,
     UnixTime,
@@ -173,5 +176,18 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     /// The replay guard, for metrics.
     pub const fn replay_guard(&self) -> &G {
         &self.guard
+    }
+}
+
+impl<O: EpochKeys, G, L> NodeIngress<O, G, L> {
+    /// Adds the private key of an epoch while the node runs. The window, the
+    /// replay guard and the epoch log stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRefused`], also for every epoch before the oldest of the window.
+    pub fn install_key(&mut self, _epoch: Epoch, _key: O::PrivateKey) -> Result<(), KeyRefused> {
+        // STUB
+        Err(KeyRefused::EpochForgotten)
     }
 }

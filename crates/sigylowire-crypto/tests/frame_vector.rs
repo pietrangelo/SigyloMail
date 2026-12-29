@@ -10,8 +10,8 @@
 mod support;
 
 use sigylowire_core::{
-    Action, Epoch, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay, Kind, NodeId,
-    Plaintext, REQUEST_LEN, ReplayError, ReplayGuard, ReplayTag, Request,
+    Action, Epoch, EpochKeys, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay, Kind,
+    NodeId, Plaintext, REQUEST_LEN, ReplayError, ReplayGuard, ReplayTag, Request,
 };
 use sigylowire_crypto::{NodePrivateKey, NodePublicKey, PostQuantumSuite};
 use sigylowire_mix::{
@@ -97,12 +97,12 @@ fn the_secrets_of_every_hop_match_the_reference() {
         assert_eq!(*prk.as_bytes(), hop.array("prk"));
         let (prefix, position) = (vector.bytes("prefix"), [hop.position.index()]);
         let context = [prefix, hop.bytes("id"), &position, hop.bytes("ct_sha256")].concat();
-        let header = Prk::new(suite.expand(&prk, &[b"header", &context]));
+        let header = Prk::new(suite.expand(&prk, &[b"header", &context]).unwrap());
         assert_eq!(*header.as_bytes(), hop.array("kh"));
-        assert_eq!(*suite.expand::<32>(&header, &[b"enc"]), hop.array("ke"));
-        assert_eq!(*suite.expand::<32>(&header, &[b"mac"]), hop.array("km"));
-        assert_eq!(*suite.expand::<32>(&prk, &[b"replay", &context]), hop.array("rt"));
-        let payload = suite.expand::<192>(&prk, &[b"payload", &context]);
+        assert_eq!(*suite.expand::<32>(&header, &[b"enc"]).unwrap(), hop.array("ke"));
+        assert_eq!(*suite.expand::<32>(&header, &[b"mac"]).unwrap(), hop.array("km"));
+        assert_eq!(*suite.expand::<32>(&prk, &[b"replay", &context]).unwrap(), hop.array("rt"));
+        let payload = suite.expand::<192>(&prk, &[b"payload", &context]).unwrap();
         assert_eq!(sha256(&payload[..]), hop.array("kp_sha256"));
     }
 }
@@ -121,12 +121,9 @@ fn the_builder_reproduces_the_reference_frame() {
     plaintext.as_mut_bytes().copy_from_slice(vector.bytes("cell"));
     let mut draws = Script(vector.bytes("draws").to_vec());
 
-    let frame = FrameBuilder::new(PostQuantumSuite).wrap(
-        epoch(&vector),
-        &route,
-        &Request::from_plaintext(plaintext),
-        &mut draws,
-    );
+    let frame = FrameBuilder::new(PostQuantumSuite)
+        .wrap(epoch(&vector), &route, &Request::from_plaintext(plaintext), &mut draws)
+        .unwrap();
     assert_eq!(frame.first_hop, first.id());
     assert!(frame.wire[..] == *vector.bytes("frame"));
     assert_eq!(draws.0, []);

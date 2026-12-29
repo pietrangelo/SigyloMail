@@ -1,6 +1,6 @@
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
-use sigylowire_mix::{KeyDerivation, LayerSecret, Prk};
+use sigylowire_mix::{KeyDerivation, LayerSecret, Prk, SuiteFailure};
 use zeroize::Zeroizing;
 
 use crate::{PostQuantumSuite, secret_from};
@@ -14,15 +14,20 @@ impl KeyDerivation for PostQuantumSuite {
         Prk::new(secret_from(prk))
     }
 
-    fn expand<const N: usize>(&self, prk: &Prk, info: &[&[u8]]) -> Zeroizing<[u8; N]> {
+    fn expand<const N: usize>(
+        &self,
+        prk: &Prk,
+        info: &[&[u8]],
+    ) -> Result<Zeroizing<[u8; N]>, SuiteFailure> {
         // HKDF refuses only a longer output, or a `Prk` shorter than 32 bytes: the
         // compiler excludes both, so there is no error to handle below.
         const { assert!(N <= MAX_EXPANSION) };
         let mut okm = Zeroizing::new([0; N]);
+        // STUB: the failures are ignored.
         if let Ok(hkdf) = Hkdf::<Sha256>::from_prk(prk.as_bytes()) {
             let _ = hkdf.expand_multi_info(info, okm.as_mut_slice());
         }
-        okm
+        Ok(okm)
     }
 
     fn digest(&self, bytes: &[u8]) -> [u8; 32] {

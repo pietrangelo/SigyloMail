@@ -8,7 +8,7 @@ use sigylowire_core::{
 
 use super::{
     key_schedule::{LayerContext, derive_keys},
-    ports::LayerSuite,
+    ports::{LayerSuite, SuiteFailure},
 };
 use crate::core::{
     layer::{Layer, header_field},
@@ -47,13 +47,17 @@ impl<S: LayerSuite> FrameBuilder<S> {
     /// Every call encapsulates again for every node: to send the same request
     /// again, call it again. The four draws of 64 bytes from `rng` serve the
     /// edge first, then the third, second and first mix.
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: there is no frame to send.
     pub fn wrap(
         &self,
         epoch: Epoch,
         route: &Route<S::PublicKey>,
         request: &Request,
         rng: &mut impl CryptoRng,
-    ) -> OutgoingFrame {
+    ) -> Result<OutgoingFrame, SuiteFailure> {
         let prefix = prefix_of(epoch);
         let mut layers = Vec::new();
         let mut payload = checked_payload(request);
@@ -70,7 +74,8 @@ impl<S: LayerSuite> FrameBuilder<S> {
             let mut body = [hop.routing.to_bytes().as_slice(), &layers].concat();
             let mac = self.suite.seal(&keys.header, &context.associated_data(), &mut body);
             layers = Layer { ciphertext: &ciphertext, sealed: &body, mac: &mac }.to_vec();
-            self.suite.encrypt(&keys.payload, payload.as_mut_bytes());
+            // STUB: the failure is ignored.
+            let _ = self.suite.encrypt(&keys.payload, payload.as_mut_bytes());
         }
 
         let first_hop = route.mixes()[0].id;
@@ -82,7 +87,7 @@ impl<S: LayerSuite> FrameBuilder<S> {
             payload: payload.as_bytes(),
         }
         .to_bytes();
-        OutgoingFrame { first_hop, wire }
+        Ok(OutgoingFrame { first_hop, wire })
     }
 }
 

@@ -6,7 +6,7 @@ mod support;
 
 use std::{hint::black_box, time::Instant};
 
-use sigylowire_core::{Epoch, Frame, FrameOpener, ReplayError, ReplayGuard, ReplayTag};
+use sigylowire_core::{Epoch, EpochKeys, Frame, FrameOpener, ReplayError, ReplayGuard, ReplayTag};
 use sigylowire_crypto::PostQuantumSuite;
 use sigylowire_mix::{HopPosition, LayerOpener};
 use support::{NOW, id, journey, private_key, rng};

@@ -20,8 +20,8 @@ mod core;
 
 pub use application::{
     builder::{FrameBuilder, OutgoingFrame},
-    opener::{KeyRefused, LayerInstructions, LayerOpener},
-    ports::{HeaderCipher, HybridKem, KeyDerivation, LayerSuite, PayloadCipher},
+    opener::{LayerInstructions, LayerOpener},
+    ports::{HeaderCipher, HybridKem, KeyDerivation, LayerSuite, PayloadCipher, SuiteFailure},
 };
 pub use core::{
     layer::{HEADER_MAC_LEN, KEM_CIPHERTEXT_LEN, ROUTING_LEN},

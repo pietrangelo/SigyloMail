@@ -27,8 +27,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{CryptoRng, SeedableRng, TryCryptoRng, TryRng};
 use sha2::{Digest, Sha256};
 use sigylowire_core::{
-    Admitted, AuthenticationFailed, Command, DiscardReason, EPOCH_SECONDS, Epoch, EpochLog,
-    EpochLogUnavailable, EpochWindow, FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, HopDelay,
+    Admitted, AuthenticationFailed, Command, DiscardReason, EPOCH_SECONDS, Epoch, EpochKeys,
+    EpochLog, EpochLogUnavailable, EpochWindow, FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, HopDelay,
     InMemoryReplayGuard, NODE_ID_LEN, NodeId, NodeIngress, PAYLOAD_LEN, PREFIX_LEN,
     REQUEST_BODY_LEN, REQUEST_LEN, ReplayError, Request, SURB_LEN, UnixTime,
 };
@@ -66,15 +66,20 @@ pub fn private_key(position: HopPosition) -> NodePrivateKey {
 }
 
 pub fn route() -> Route<NodePublicKey> {
+    route_with(|position| private_key(position).public_key())
+}
+
+/// The same nodes with other keys, as in another epoch.
+pub fn route_with(key: impl Fn(HopPosition) -> NodePublicKey) -> Route<NodePublicKey> {
     let [first, second, third, edge] = HopPosition::ALL;
     let mix = |position, millis| MixHop {
         id: id(position),
-        key: private_key(position).public_key(),
+        key: key(position),
         delay: HopDelay::from_millis(millis).unwrap(),
     };
     Route::new(
         [mix(first, DELAYS[0]), mix(second, DELAYS[1]), mix(third, DELAYS[2])],
-        MailboxHop { id: id(edge), key: private_key(edge).public_key() },
+        MailboxHop { id: id(edge), key: key(edge) },
     )
     .unwrap()
 }
@@ -89,7 +94,7 @@ pub fn rng() -> ChaCha20Rng {
 }
 
 pub fn wrap(rng: &mut impl CryptoRng) -> Wire {
-    FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), rng).wire
+    FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), rng).unwrap().wire
 }
 
 pub fn now() -> UnixTime {
