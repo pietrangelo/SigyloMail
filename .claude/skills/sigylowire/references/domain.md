@@ -2,6 +2,8 @@
 
 Un termine, un tipo, un proprietario. Nel codice si usa il nome nella prima colonna, senza sinonimi. La specifica prevale su questa pagina.
 
+Una riga può nominare due crate: il dominio che definisce il tipo o la porta, e l'adattatore che la implementa.
+
 | Termine | Significato | Invariante | Crate |
 |---|---|---|---|
 | `Frame` | Unità trasmessa: prefisso, routing opaco, body | dimensione identica per ogni comando | `sigylowire-core` |
