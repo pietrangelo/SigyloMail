@@ -1,8 +1,12 @@
+use std::fmt;
+
 use thiserror::Error;
 
 use super::{
+    epoch::Epoch,
     layout::{REQUEST_BODY_LEN, REQUEST_LEN, SURB_LEN},
     plaintext::Plaintext,
+    surb::Surb,
 };
 
 /// What a client asks of a mailbox.
@@ -38,19 +42,19 @@ impl Command {
 #[error("malformed request")]
 pub struct MalformedRequest;
 
-/// An authentic request, always of the same size:
+/// A request, always of the same size:
 /// `command (1) | reserved (3) | reply block | body`.
 ///
-/// Only the command can be wrong. The reply block stays readable in that case
-/// too, because the mailbox answers a malformed request with a refusal.
+/// A mailbox receives it inside a [`Delivery`].
 #[derive(Debug)]
 pub struct Request(Plaintext<REQUEST_LEN>);
 
 impl Request {
-    /// Builds a request.
+    /// Builds a request, which takes its reply block with it.
     #[must_use]
-    pub fn new(command: Command, surb: &[u8; SURB_LEN], body: &[u8; REQUEST_BODY_LEN]) -> Self {
-        Self(Plaintext::from_parts(&[[command as u8, 0, 0, 0].as_slice(), surb, body]))
+    pub fn new(command: Command, surb: Surb, body: &[u8; REQUEST_BODY_LEN]) -> Self {
+        let surb = surb.to_bytes();
+        Self(Plaintext::from_parts(&[[command as u8, 0, 0, 0].as_slice(), surb.as_bytes(), body]))
     }
 
     /// Reads a request from an authenticated payload.
@@ -77,21 +81,96 @@ impl Request {
         }
     }
 
-    /// How to answer.
-    #[must_use]
-    pub fn surb(&self) -> &[u8] {
-        self.surb_and_body().0
-    }
-
     /// The command's argument.
     #[must_use]
     pub fn body(&self) -> &[u8] {
-        self.surb_and_body().1
-    }
-
-    fn surb_and_body(&self) -> (&[u8], &[u8]) {
         let [_, _, _, _, rest @ ..] = self.as_bytes();
         // Cannot panic: `rest` is `SURB_LEN + REQUEST_BODY_LEN` long.
-        rest.split_at(SURB_LEN)
+        rest.split_at(SURB_LEN).1
     }
 }
+
+/// A request as a node hands it to its mailbox: still closed.
+///
+/// Its content is out of reach until the reply block has been checked against the
+/// frame (SW-047), so no mailbox can run the command and forget the check:
+///
+/// ```
+/// use sigylowire_core::Delivery;
+/// fn run(delivery: Delivery) {
+///     if let Ok(parts) = delivery.into_parts() {
+///         let _ = parts.command;
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use sigylowire_core::Delivery;
+/// fn run(delivery: Delivery) {
+///     let _ = delivery.command();
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use sigylowire_core::Delivery;
+/// fn run(delivery: Delivery) {
+///     let _ = delivery.request;
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Delivery {
+    epoch: Epoch,
+    // STUB: without a reader until `into_parts` exists.
+    #[expect(dead_code)]
+    request: Request,
+}
+
+impl Delivery {
+    /// `epoch` is the authenticated one of the frame that carried `request`.
+    pub(crate) const fn new(epoch: Epoch, request: Request) -> Self {
+        Self { epoch, request }
+    }
+
+    /// Epoch of the frame that carried the request.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    /// Opens the request.
+    ///
+    /// Before running the command, the mailbox must also check in the document of
+    /// this epoch that the first hop of the reply block is a mix of the first
+    /// layer. Otherwise it does nothing and stays silent, as after an error here.
+    ///
+    /// # Errors
+    ///
+    /// [`SurbOfAnotherEpoch`]: the request is dropped, command included, and must
+    /// not be answered. This comes before any judgement on the command.
+    pub fn into_parts(self) -> Result<RequestParts, SurbOfAnotherEpoch> {
+        // STUB
+        Err(SurbOfAnotherEpoch)
+    }
+}
+
+/// What a request contains, once its reply block has been checked.
+pub struct RequestParts {
+    /// What is asked. If malformed, the mailbox answers with a refusal.
+    pub command: Result<Command, MalformedRequest>,
+    /// How to answer, once.
+    pub surb: Surb,
+    /// The command's argument.
+    pub body: Plaintext<REQUEST_BODY_LEN>,
+}
+
+impl fmt::Debug for RequestParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestParts(<redacted>)")
+    }
+}
+
+/// The reply block is not of the epoch of the frame that carried it. It could make
+/// the mailbox send in an epoch that singles out the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("reply block of another epoch")]
+pub struct SurbOfAnotherEpoch;

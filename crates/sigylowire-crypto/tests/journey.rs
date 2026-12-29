@@ -11,7 +11,7 @@ mod support;
 
 use sigylowire_core::{
     Admitted, EPOCH_SECONDS, Epoch, EpochKeys, FRAME_LEN, HEADER_LAYER_LEN, HopDelay, KeyRefused,
-    UnixTime,
+    Request, RequestParts, UnixTime,
 };
 use sigylowire_crypto::{NodePrivateKey, PostQuantumSuite};
 use sigylowire_mix::{FrameBuilder, HopPosition};
@@ -41,10 +41,12 @@ fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
         wire = forward.wire;
     }
     let admitted = node(edge).accept(now(), &wire[..], &mut rng);
-    let Ok(Admitted::Deliver { epoch, request: received }) = admitted else {
+    let Ok(Admitted::Deliver(delivery)) = admitted else {
         panic!("{admitted:?}");
     };
-    assert_eq!(epoch, NOW);
+    assert_eq!(delivery.epoch(), NOW);
+    let RequestParts { command, surb, body } = delivery.into_parts().unwrap();
+    let received = Request::new(command.unwrap(), surb, body.as_bytes());
     assert!(received.as_bytes() == request().as_bytes());
 }
 
@@ -299,7 +301,7 @@ mod adversary {
 
             let next = honest_routing(position)[8..].try_into().unwrap();
             let mut forbidden: Vec<[u8; ROUTING_LEN]> =
-                [0, 3, 4, 0xff].map(|command| routing(command, 0, &next)).to_vec();
+                [0, 4, 0xff].map(|command| routing(command, 0, &next)).to_vec();
             for at in 1..4 {
                 let mut reserved = honest_routing(position);
                 reserved[at] = 1;
@@ -308,8 +310,13 @@ mod adversary {
             if position == HopPosition::Edge {
                 forbidden.push(routing(1, 0, id(HopPosition::First).as_bytes()));
                 forbidden.push(routing(2, 1, &[0; 32]));
-                // The fields of a reply for a client, which is not implemented.
-                forbidden.push(routing(3, 0, &[0x77; 32]));
+                // A reply for a client, but with a delay or a reserved byte.
+                forbidden.push(routing(3, 1, &[0x77; 32]));
+                for at in 1..4 {
+                    let mut reserved = routing(3, 0, &[0x77; 32]);
+                    reserved[at] = 1;
+                    forbidden.push(reserved);
+                }
                 for at in 8..ROUTING_LEN {
                     let mut with_next = honest_routing(position);
                     with_next[at] = 1;
@@ -320,6 +327,7 @@ mod adversary {
                 forbidden.push(routing(1, u32::MAX, &next));
                 forbidden.push(routing(2, 0, &[0; 32]));
                 forbidden.push(routing(2, 0, &next));
+                forbidden.push(routing(3, 0, &next));
             }
 
             let mut node = node(position);

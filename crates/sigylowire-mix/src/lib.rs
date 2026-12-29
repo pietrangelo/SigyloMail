@@ -1,5 +1,5 @@
 //! The mixnet of SigyloWire: how a client wraps a request in one layer per node,
-//! and how each node removes its own.
+//! how each node removes its own, and how the reply finds its way back.
 //!
 //! This crate reads no clock, owns no random generator and contains no
 //! cryptographic primitive. Randomness comes in as an argument; cryptography
@@ -7,12 +7,13 @@
 //! [`PayloadCipher`].
 //!
 //! ```text
-//! FrameBuilder::wrap -> mix 1 -> mix 2 -> mix 3 -> edge -> mailbox
-//!                       LayerOpener at each one
+//! FrameBuilder::wrap    -> mix 1 -> mix 2 -> mix 3 -> edge -> mailbox
+//! PendingReplies::open <- gateway <- mix 3 <- mix 2 <- mix 1 <- FrameBuilder::respond
+//!                          LayerOpener at each one
 //! ```
 //!
-//! Only the way of a request is here. The command that delivers a reply to a
-//! client (`0x03`) is refused until reply blocks exist.
+//! [`FrameBuilder::surb`] prepares the second line at the client, inside the
+//! request. To a mix the two are the same.
 #![forbid(unsafe_code)]
 
 mod application;
@@ -21,11 +22,13 @@ mod core;
 pub use application::{
     builder::{FrameBuilder, OutgoingFrame},
     opener::{LayerInstructions, LayerOpener},
+    pending::{PendingReplies, SurbIdInUse},
     ports::{HeaderCipher, HybridKem, KeyDerivation, LayerSuite, PayloadCipher, SuiteFailure},
 };
 pub use core::{
     layer::{HEADER_MAC_LEN, KEM_CIPHERTEXT_LEN, ROUTING_LEN},
     position::HopPosition,
-    route::{MailboxHop, MixHop, Route, RouteError},
+    reply::PendingReply,
+    route::{EdgeHop, MixHop, Route, RouteError},
     secrets::{HeaderKeys, LAYER_SECRET_LEN, LayerSecret, PAYLOAD_KEY_LEN, PayloadKey, Prk},
 };

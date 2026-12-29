@@ -114,6 +114,8 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
                 payload: Box::new(*payload.as_bytes()),
             })),
             Routing::DeliverToMailbox => checked_request(&payload).map(Action::Deliver),
+            // STUB
+            Routing::DeliverToClient { .. } => Err(AuthenticationFailed),
         }
     }
 

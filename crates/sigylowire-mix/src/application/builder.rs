@@ -3,7 +3,7 @@ use std::fmt;
 use rand_core::CryptoRng;
 use sigylowire_core::{
     Epoch, FRAME_LEN, Frame, HEADER_LEN, Kind, NODE_ID_LEN, NodeId, PAYLOAD_CHECK_LEN, PAYLOAD_LEN,
-    PREFIX_LEN, Plaintext, Request,
+    PREFIX_LEN, Plaintext, Request, Response, SessionId, Surb,
 };
 
 use super::{
@@ -12,16 +12,37 @@ use super::{
 };
 use crate::core::{
     layer::{Layer, header_field},
+    reply::PendingReply,
     route::Route,
 };
 
-/// Wraps requests in the four layers of their route.
+/// Wraps requests in the four layers of their route, prepares the way back, and
+/// sends replies along it.
+///
+/// A reply block serves for one reply:
+///
+/// ```
+/// use sigylowire_core::{Response, Surb};
+/// use sigylowire_mix::{FrameBuilder, LayerSuite};
+/// fn answer<S: LayerSuite>(builder: &FrameBuilder<S>, surb: Surb, response: &Response) {
+///     let _ = builder.respond(surb, response);
+/// }
+/// ```
+///
+/// ```compile_fail,E0382
+/// use sigylowire_core::{Response, Surb};
+/// use sigylowire_mix::{FrameBuilder, LayerSuite};
+/// fn answer<S: LayerSuite>(builder: &FrameBuilder<S>, surb: Surb, response: &Response) {
+///     let _ = builder.respond(surb, response);
+///     let _ = builder.respond(surb, response);
+/// }
+/// ```
 #[derive(Debug)]
 pub struct FrameBuilder<S> {
     suite: S,
 }
 
-/// A frame ready to leave the client. Its `Debug` hides the first hop.
+/// A frame ready to leave the client, or the mailbox that answers it. Its `Debug` hides the first hop.
 pub struct OutgoingFrame {
     /// The mix that must open it first.
     pub first_hop: NodeId,
@@ -87,6 +108,46 @@ impl<S: LayerSuite> FrameBuilder<S> {
         }
         .to_bytes();
         Ok(OutgoingFrame { first_hop, wire })
+    }
+
+    /// Prepares the way back along `route`, whose edge is the gateway that holds
+    /// `session`. The first part goes into the request, the second into
+    /// [`PendingReplies`](crate::PendingReplies) before the request is sent.
+    ///
+    /// `epoch` must be that of the request's frame, or the mailbox does nothing
+    /// (SW-047). The draws from `rng` are, in this order: 16 bytes for the
+    /// identifier, 32 for the key, then four times 64 as in [`wrap`](Self::wrap).
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: there is no reply block, and no request to send.
+    pub fn surb(
+        &self,
+        _epoch: Epoch,
+        _route: &Route<S::PublicKey>,
+        _session: SessionId,
+        _rng: &mut impl CryptoRng,
+    ) -> Result<(Surb, PendingReply), SuiteFailure> {
+        // STUB
+        Err(SuiteFailure)
+    }
+
+    /// Builds the frame that carries `response` back, and consumes the reply block.
+    ///
+    /// The epoch of the frame is that of the reply block, whatever the time is
+    /// now. The caller must have checked that the first hop is a mix of the first
+    /// layer in that epoch (SW-047): from here it cannot be seen.
+    ///
+    /// # Errors
+    ///
+    /// [`SuiteFailure`]: there is no frame to send, and the reply block is gone.
+    pub fn respond(
+        &self,
+        _surb: Surb,
+        _response: &Response,
+    ) -> Result<OutgoingFrame, SuiteFailure> {
+        // STUB
+        Err(SuiteFailure)
     }
 }
 

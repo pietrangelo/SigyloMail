@@ -1,6 +1,6 @@
 use std::fmt;
 
-use sigylowire_core::{HopDelay, NODE_ID_LEN, NodeId};
+use sigylowire_core::{HopDelay, NODE_ID_LEN, NodeId, SessionId, SurbId};
 
 use super::{layer::ROUTING_LEN, position::HopPosition};
 
@@ -8,7 +8,8 @@ const FORWARD: u8 = 1;
 const DELIVER_TO_MAILBOX: u8 = 2;
 
 /// What a layer tells the node that opens it:
-/// `command (1) | zero (3) | delay in ms (4) | next node (32)`.
+/// `command (1) | zero (3) | delay in ms (4) | next node (32)`. For a reply that
+/// reaches its gateway, the last field is `session (16) | reply block (16)`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Routing {
     /// Hold the frame, then pass it on. Only for a mix.
@@ -20,12 +21,23 @@ pub(crate) enum Routing {
     },
     /// Hand the request to the mailbox. Only for the edge.
     DeliverToMailbox,
+    /// Pass the reply to a client. Only for the edge.
+    // STUB: only the tests build it, until `parse` does.
+    #[cfg_attr(not(test), expect(dead_code))]
+    DeliverToClient {
+        /// The connection of the client.
+        session: SessionId,
+        /// What tells the client which reply this is.
+        surb_id: SurbId,
+    },
 }
 
 impl Routing {
     /// The only valid encoding.
     pub(crate) fn to_bytes(self) -> [u8; ROUTING_LEN] {
         let (command, delay, next) = match self {
+            // STUB
+            Self::DeliverToClient { .. } => return [0; ROUTING_LEN],
             Self::Forward { next, delay } => {
                 // The low 4 bytes hold every `HopDelay`.
                 let [.., a, b, c, d] = delay.get().as_millis().to_be_bytes();
@@ -69,6 +81,15 @@ mod tests {
     use super::*;
 
     const NEXT: NodeId = NodeId::new([0xab; 32]);
+    const TO_CLIENT: Routing = Routing::DeliverToClient {
+        session: SessionId::new([0x5e; 16]),
+        surb_id: SurbId::new([0x1d; 16]),
+    };
+
+    /// The last field of `TO_CLIENT`.
+    fn session_and_surb() -> [u8; 32] {
+        std::array::from_fn(|i| if i < 16 { 0x5e } else { 0x1d })
+    }
     const MIXES: [HopPosition; 3] = [HopPosition::First, HopPosition::Second, HopPosition::Third];
 
     fn encoded(command: u8, millis: u32, next: [u8; 32]) -> [u8; ROUTING_LEN] {
@@ -88,6 +109,7 @@ mod tests {
     fn instructions_have_the_layout_of_the_specification() {
         assert_eq!(forward(0x0001_0203).to_bytes(), encoded(1, 0x0001_0203, [0xab; 32]));
         assert_eq!(Routing::DeliverToMailbox.to_bytes(), encoded(2, 0, [0; 32]));
+        assert_eq!(TO_CLIENT.to_bytes(), encoded(3, 0, session_and_surb()));
     }
 
     /// SW-044: the longest delay is still good.
@@ -99,14 +121,16 @@ mod tests {
                 assert_eq!(Routing::parse(&routing.to_bytes(), position), Some(routing));
             }
         }
-        let deliver = Routing::DeliverToMailbox;
-        assert_eq!(Routing::parse(&deliver.to_bytes(), HopPosition::Edge), Some(deliver));
+        for deliver in [Routing::DeliverToMailbox, TO_CLIENT] {
+            assert_eq!(Routing::parse(&deliver.to_bytes(), HopPosition::Edge), Some(deliver));
+        }
     }
 
     #[test]
-    fn debug_output_never_shows_the_next_node() {
+    fn debug_output_never_shows_the_next_node_nor_the_client() {
         assert_eq!(format!("{:?}", forward(250)), "Routing(<redacted>)");
         assert_eq!(format!("{:?}", Routing::DeliverToMailbox), "Routing(<redacted>)");
+        assert_eq!(format!("{TO_CLIENT:?}"), "Routing(<redacted>)");
     }
 
     mod adversary {
@@ -130,6 +154,7 @@ mod tests {
                 (1, [0xab; 32], HopPosition::Second),
                 (1, [0xab; 32], HopPosition::Third),
                 (2, [0; 32], HopPosition::Edge),
+                (3, session_and_surb(), HopPosition::Edge),
             ] {
                 let genuine = encoded(command, 0, next);
                 assert!(Routing::parse(&genuine, position).is_some());
@@ -158,24 +183,46 @@ mod tests {
             }
         }
 
-        /// Command 3 delivers a reply to a client. It exists in the
-        /// specification, not here: refused at every position.
+        /// A reply for a client does not wait at the gateway either. Every value
+        /// of session and reply block is good: only the gateway and the client
+        /// know which ones exist.
+        #[test]
+        fn a_reply_with_a_delay_is_refused_and_any_identifier_is_not() {
+            let genuine = encoded(3, 0, session_and_surb());
+            assert!(Routing::parse(&genuine, HopPosition::Edge).is_some());
+            for offset in 4..ROUTING_LEN {
+                for bit in 0..8 {
+                    let mut bytes = genuine;
+                    bytes[offset] ^= 1 << bit;
+                    let parsed = Routing::parse(&bytes, HopPosition::Edge);
+                    assert_eq!(parsed.map(Routing::to_bytes), (offset >= 8).then_some(bytes));
+                }
+            }
+        }
+
+        /// A mix only forwards. The edge delivers, to its mailbox with an empty
+        /// last field and to a client whatever that field says.
         #[test]
         fn only_the_command_of_the_position_is_accepted() {
-            for position in HopPosition::ALL {
-                let next = if position == HopPosition::Edge { [0; 32] } else { [0xab; 32] };
-                let accepted: Vec<_> = (0..=u8::MAX)
+            let accepted = |position, next| -> Vec<u8> {
+                (0..=u8::MAX)
                     .filter(|command| {
                         Routing::parse(&encoded(*command, 0, next), position).is_some()
                     })
-                    .collect();
-                let expected = if position == HopPosition::Edge { 2 } else { 1 };
-                assert_eq!(accepted, [expected]);
+                    .collect()
+            };
+            for next in [[0; 32], [0xab; 32], session_and_surb()] {
+                for position in MIXES {
+                    assert_eq!(accepted(position, next), [1]);
+                }
             }
+            assert_eq!(accepted(HopPosition::Edge, [0; 32]), [2, 3]);
+            assert_eq!(accepted(HopPosition::Edge, session_and_surb()), [3]);
             // The other way round, each command with its own well-formed fields.
             assert_eq!(Routing::parse(&encoded(1, 0, [0xab; 32]), HopPosition::Edge), None);
             for position in MIXES {
                 assert_eq!(Routing::parse(&encoded(2, 0, [0; 32]), position), None);
+                assert_eq!(Routing::parse(&encoded(3, 0, session_and_surb()), position), None);
             }
         }
     }

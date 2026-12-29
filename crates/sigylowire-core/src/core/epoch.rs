@@ -43,6 +43,15 @@ impl Epoch {
         Self::containing(UnixTime(now.0.saturating_add(SENDER_LEAD_SECONDS)))
     }
 
+    /// The first instant at which a client must no longer hold the keys of a reply
+    /// of this epoch: [`REPLY_KEYS_SECONDS`](crate::REPLY_KEYS_SECONDS) after the
+    /// nodes stopped accepting its frames (SW-038).
+    #[must_use]
+    pub const fn reply_keys_expire_at(self) -> UnixTime {
+        // STUB
+        UnixTime(0)
+    }
+
     const fn after(self, epochs: u32) -> Self {
         Self(self.0.saturating_add(epochs))
     }
@@ -168,6 +177,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// SW-038: `end(E) + 900 + 10,800`, whatever the clock says.
+    #[test]
+    fn reply_keys_expire_three_hours_after_the_window() {
+        assert_eq!(E.reply_keys_expire_at(), time(3_600 + 900 + 10_800));
+        assert_eq!(Epoch::new(0).reply_keys_expire_at(), UnixTime::from_seconds(15_300));
+        let last = u64::from(u32::MAX) * 3_600 + 15_300;
+        assert_eq!(Epoch::new(u32::MAX).reply_keys_expire_at(), UnixTime::from_seconds(last));
     }
 
     #[test]

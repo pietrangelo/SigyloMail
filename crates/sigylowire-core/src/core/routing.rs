@@ -11,6 +11,7 @@ use super::{
         PAYLOAD_LEN, REQUEST_LEN,
     },
     plaintext::Plaintext,
+    surb::{SessionId, SurbId},
 };
 
 /// What the routing header asks a node to do.
@@ -19,6 +20,16 @@ pub enum Action {
     Forward(Relay),
     /// This node is the destination: the payload without its check zeros.
     Deliver(Plaintext<REQUEST_LEN>),
+    /// This node is the gateway of the client that waits for this reply.
+    DeliverToClient {
+        /// The connection of the client.
+        session: SessionId,
+        /// What tells the client which reply this is.
+        surb_id: SurbId,
+        /// The payload without this hop's layer, NOT checked: the zeros are still
+        /// encrypted, and only the client can look for them.
+        payload: Box<[u8; PAYLOAD_LEN]>,
+    },
 }
 
 /// Identifies a node of the network.

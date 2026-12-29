@@ -30,12 +30,13 @@ use sigylowire_core::{
     Admitted, AuthenticationFailed, Command, DiscardReason, EPOCH_SECONDS, Epoch, EpochKeys,
     EpochLog, EpochLogUnavailable, EpochWindow, FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, HopDelay,
     InMemoryReplayGuard, NODE_ID_LEN, NodeId, NodeIngress, PAYLOAD_LEN, PREFIX_LEN,
-    REQUEST_BODY_LEN, REQUEST_LEN, ReplayError, Request, SURB_LEN, UnixTime,
+    REQUEST_BODY_LEN, REQUEST_LEN, ReplayError, ReplayGuard, ReplayTag, Request, SURB_LEN, Surb,
+    UnixTime,
 };
 use sigylowire_crypto::{NodePrivateKey, NodePublicKey, PostQuantumSuite};
 use sigylowire_mix::{
-    FrameBuilder, HopPosition, KEM_CIPHERTEXT_LEN, LayerOpener, MailboxHop, MixHop,
-    PAYLOAD_KEY_LEN, ROUTING_LEN, Route,
+    EdgeHop, FrameBuilder, HopPosition, KEM_CIPHERTEXT_LEN, LayerOpener, MixHop, PAYLOAD_KEY_LEN,
+    ROUTING_LEN, Route,
 };
 use x_wing::{Decapsulate, DecapsulationKey, Decapsulator, Encapsulate};
 use zeroize::Zeroizing;
@@ -79,13 +80,15 @@ pub fn route_with(key: impl Fn(HopPosition) -> NodePublicKey) -> Route<NodePubli
     };
     Route::new(
         [mix(first, DELAYS[0]), mix(second, DELAYS[1]), mix(third, DELAYS[2])],
-        MailboxHop { id: id(edge), key: key(edge) },
+        EdgeHop { id: id(edge), key: key(edge) },
     )
     .unwrap()
 }
 
 pub fn request() -> Request {
-    Request::new(Command::Deposit, &[0x33; SURB_LEN], &[0x44; REQUEST_BODY_LEN])
+    let mut surb = [0x33; SURB_LEN];
+    surb[..4].copy_from_slice(&NOW.get().to_be_bytes());
+    Request::new(Command::Deposit, Surb::from_bytes(&surb), &[0x44; REQUEST_BODY_LEN])
 }
 
 /// The same bytes at every call: tests that need two draws keep the generator.
@@ -337,6 +340,66 @@ pub fn unhex(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
         .collect()
+}
+
+/// One node of a vector.
+pub struct Hop<'a> {
+    pub vector: &'a Vectors,
+    pub position: HopPosition,
+}
+
+impl Hop<'_> {
+    pub fn bytes(&self, name: &str) -> &[u8] {
+        self.vector.bytes(&format!("hop{}.{name}", self.position.index()))
+    }
+
+    pub fn array<const N: usize>(&self, name: &str) -> [u8; N] {
+        self.bytes(name).try_into().unwrap()
+    }
+
+    pub fn id(&self) -> NodeId {
+        NodeId::new(self.array("id"))
+    }
+
+    pub fn private_key(&self) -> NodePrivateKey {
+        NodePrivateKey::from_seed(&Zeroizing::new(self.array("seed")))
+    }
+
+    pub fn public_key(&self) -> NodePublicKey {
+        NodePublicKey::from_bytes(&self.array("pk")).unwrap()
+    }
+
+    pub fn delay(&self) -> HopDelay {
+        let millis = self.bytes("routing")[4..8].try_into().unwrap();
+        HopDelay::from_millis(u32::from_be_bytes(millis)).unwrap()
+    }
+}
+
+pub fn hops(vector: &Vectors) -> [Hop<'_>; 4] {
+    HopPosition::ALL.map(|position| Hop { vector, position })
+}
+
+/// Accepts one tag and keeps it for the test.
+pub struct Tag(pub Option<(Epoch, [u8; 32])>);
+
+impl ReplayGuard for Tag {
+    fn register(&mut self, epoch: Epoch, tag: ReplayTag) -> Result<(), ReplayError> {
+        self.0 = Some((epoch, *tag.as_bytes()));
+        Ok(())
+    }
+
+    fn forget_before(&mut self, _: Epoch) {}
+}
+
+/// The route of a vector: identifiers, keys and delays of its hops.
+pub fn vector_route(vector: &Vectors) -> Route<NodePublicKey> {
+    let [first, second, third, edge] = hops(vector);
+    let mix = |hop: &Hop<'_>| MixHop { id: hop.id(), key: hop.public_key(), delay: hop.delay() };
+    Route::new(
+        [mix(&first), mix(&second), mix(&third)],
+        EdgeHop { id: edge.id(), key: edge.public_key() },
+    )
+    .unwrap()
 }
 
 const _: () = assert!(PAYLOAD_LEN == 16 + REQUEST_LEN);

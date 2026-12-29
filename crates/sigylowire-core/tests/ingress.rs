@@ -17,15 +17,15 @@ use std::{
 };
 
 use sigylowire_core::{
-    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochKeys,
-    EpochLog, EpochLogUnavailable, EpochWindow, FRAME_LEN, Frame, FrameError, FrameOpener,
-    HEADER_LAYER_LEN, HEADER_LEN, HopDelay, InMemoryReplayGuard, KeyRefused, MalformedRequest,
-    NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN, ReplayError, ReplayGuard, ReplayTag, Request,
-    SURB_LEN, UnixTime,
+    Action, Admitted, AuthenticationFailed, Command, Delivery, DiscardReason, Discarded, Epoch,
+    EpochKeys, EpochLog, EpochLogUnavailable, EpochWindow, FRAME_LEN, Frame, FrameError,
+    FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay, InMemoryReplayGuard, KeyRefused,
+    MalformedRequest, NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN, REQUEST_LEN, ReplayError,
+    ReplayGuard, ReplayTag, Request, RequestParts, SurbOfAnotherEpoch, UnixTime,
 };
 use support::{
-    HOP_DELAY_MS, Log, NEXT_HOP, NODE, NOW, TestHop, Wire, guard, middle_of, node, node_logging_to,
-    node_with, request, rng,
+    HOP_DELAY_MS, Log, NEXT_HOP, NODE, NOW, SESSION, SURB_ID, TestHop, Wire, guard, middle_of,
+    node, node_logging_to, node_with, request, rng, surb_bytes,
 };
 
 const HEADER_AT: usize = PREFIX_LEN + NODE_ID_LEN;
@@ -53,10 +53,21 @@ fn start_of_now() -> UnixTime {
     UnixTime::from_seconds(3_600 * 1_000)
 }
 
-fn delivered(outcome: Result<Admitted, Discarded>) -> (Epoch, Request) {
+fn delivered(outcome: Result<Admitted, Discarded>) -> Delivery {
     match outcome.unwrap() {
-        Admitted::Deliver { epoch, request } => (epoch, request),
-        Admitted::Forward(_) => panic!("expected a delivery"),
+        Admitted::Deliver(delivery) => delivery,
+        other => panic!("expected a delivery: {other:?}"),
+    }
+}
+
+/// The frame for the client, with the checks that every reply must pass.
+fn to_client(outcome: Result<Admitted, Discarded>) -> Wire {
+    match outcome.unwrap() {
+        Admitted::DeliverToClient { session, wire } => {
+            assert!(session == SESSION);
+            wire
+        }
+        other => panic!("expected a reply: {other:?}"),
     }
 }
 
@@ -75,15 +86,17 @@ fn every_command_round_trips_from_client_to_node() {
         (Command::EpochSync, 4),
     ];
     for (command, code) in commands {
-        let sent = request(command, b"hey!");
-        assert_eq!(sent.as_bytes()[..5], [code, 0, 0, 0, 0x33]);
+        let sent = request(NOW, command, b"hey!");
+        assert_eq!(sent.as_bytes()[..4], [code, 0, 0, 0]);
         let wire = hop.seal(NOW, u32::from(code), sent.as_bytes());
-        let (epoch, received) = delivered(node.accept(now(), &wire[..], &mut rng()));
-        assert_eq!(epoch, NOW);
-        assert_eq!(received.command(), Ok(command));
-        assert!(received.surb() == [0x33; SURB_LEN]);
-        assert_eq!(received.body()[..5], *b"hey!\0");
-        assert!(received.as_bytes() == sent.as_bytes());
+        let delivery = delivered(node.accept(now(), &wire[..], &mut rng()));
+        assert_eq!(delivery.epoch(), NOW);
+        let RequestParts { command: received, surb, body } = delivery.into_parts().unwrap();
+        assert_eq!(received, Ok(command));
+        assert_eq!(surb.epoch, NOW);
+        assert!(*surb.to_bytes().as_bytes() == surb_bytes(NOW));
+        assert_eq!(body.as_bytes()[..5], *b"hey!\0");
+        assert!(Request::new(command, surb, body.as_bytes()).as_bytes() == sent.as_bytes());
     }
 }
 
@@ -97,9 +110,33 @@ fn a_transit_frame_is_forwarded_once() {
             assert_eq!(Some(forward.delay), HopDelay::from_millis(HOP_DELAY_MS));
             assert_eq!(Frame::parse(&forward.wire[..]).unwrap().dest, NEXT_HOP.as_bytes());
         }
-        Admitted::Deliver { .. } => panic!("expected a forward"),
+        other => panic!("expected a forward: {other:?}"),
     }
     assert_eq!(reason(node.accept(now(), &wire[..], &mut rng())), REPLAYED);
+}
+
+/// The table of section 6.5, byte by byte.
+#[test]
+fn a_reply_leaves_as_a_deliver_frame_for_its_session() {
+    let wire = TestHop::new(7).seal_reply(NOW, 1);
+    let reply = to_client(node().accept(now(), &wire[..], &mut rng()));
+    assert_eq!(reply[..4], [0x01, 0x04, 0x01, 0x00]);
+    assert_eq!(reply[4..8], [0, 0, 0x03, 0xe8]);
+    assert_eq!(reply[8..24], *SURB_ID.as_bytes());
+    assert_eq!(reply[24..40], [0; 16]);
+    assert!(reply[4_808..] == wire[4_808..]);
+}
+
+/// Section 6.5. A reply that arrives late still says the epoch it was built for,
+/// not the one of the gateway's clock.
+#[test]
+fn a_reply_keeps_the_epoch_of_its_frame() {
+    for epoch in [at(-1), NOW] {
+        let wire = TestHop::new(7).seal_reply(epoch, 1);
+        let mut node = node_with(guard(8), start_of_now());
+        let reply = to_client(node.accept(start_of_now(), &wire[..], &mut rng()));
+        assert_eq!(reply[4..8], epoch.get().to_be_bytes());
+    }
 }
 
 #[test]
@@ -109,8 +146,9 @@ fn frames_are_accepted_in_any_order_within_the_window() {
     let frames = [(0, 5), (-1, 0), (0, 3), (-1, 1), (0, 4), (0, 2)]
         .map(|(epoch, unique)| (unique, hop.deposit(at(epoch), unique, &unique.to_be_bytes())));
     for (unique, wire) in &frames {
-        let (_, request) = delivered(node.accept(start_of_now(), &wire[..], &mut rng()));
-        assert_eq!(request.body()[..4], unique.to_be_bytes());
+        let delivery = delivered(node.accept(start_of_now(), &wire[..], &mut rng()));
+        let parts = delivery.into_parts().unwrap();
+        assert_eq!(parts.body.as_bytes()[..4], unique.to_be_bytes());
     }
     for (_, wire) in &frames {
         assert_eq!(reason(node.accept(start_of_now(), &wire[..], &mut rng())), REPLAYED);
@@ -243,8 +281,8 @@ fn a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest() {
     assert_eq!(node.replay_guard().remembered(), 1);
     assert_eq!(log.entries(), [NOW]);
 
-    let (epoch, received) = delivered(node.accept(after_now(0), &new[..], &mut rng()));
-    assert_eq!((epoch, received.body()[0]), (at(1), b'y'));
+    let delivery = delivered(node.accept(after_now(0), &new[..], &mut rng()));
+    assert_eq!(delivery.epoch(), at(1));
     for wire in [&old, &new] {
         assert_eq!(reason(node.accept(after_now(0), &wire[..], &mut rng())), REPLAYED);
     }
@@ -372,12 +410,13 @@ mod adversary {
         let hop = TestHop::new(7);
         let mut node = node();
         for (unique, (offset, value)) in (0..).zip([(0, 0), (0, 5), (1, 1), (2, 1), (3, 1)]) {
-            let mut plaintext = *request(Command::Fetch, b"").as_bytes();
+            let mut plaintext = *request(NOW, Command::Fetch, b"").as_bytes();
             plaintext[offset] = value;
             let wire = hop.seal(NOW, unique, &plaintext);
-            let (_, received) = delivered(node.accept(now(), &wire[..], &mut rng()));
-            assert_eq!(received.command(), Err(MalformedRequest));
-            assert!(received.surb() == [0x33; SURB_LEN]);
+            let delivery = delivered(node.accept(now(), &wire[..], &mut rng()));
+            let parts = delivery.into_parts().unwrap();
+            assert_eq!(parts.command, Err(MalformedRequest));
+            assert!(*parts.surb.to_bytes().as_bytes() == surb_bytes(NOW));
         }
     }
 
@@ -464,7 +503,7 @@ mod adversary {
             let [first, second] =
                 [(); 2].map(|()| match node().accept(now(), &wire[..], &mut rng).unwrap() {
                     Admitted::Forward(forward) => forward.wire,
-                    Admitted::Deliver { .. } => panic!("expected a forward"),
+                    other => panic!("expected a forward: {other:?}"),
                 });
             let filler_at = HEADER_AT + usize::from(hops_left) * HEADER_LAYER_LEN;
             assert!(first[..PREFIX_LEN] == wire[..PREFIX_LEN]);
@@ -681,7 +720,114 @@ mod adversary {
         assert_eq!(format!("{forward:?}"), "Forward(Forward(<redacted>))");
         assert_eq!(
             format!("{delivery:?}"),
-            "Deliver { epoch: Epoch(1000), request: Request(Plaintext(<redacted>)) }"
+            "Deliver(Delivery { epoch: Epoch(1000), request: Request(Plaintext(<redacted>)) })"
         );
+        let reply = node.accept(now(), &hop.seal_reply(NOW, 3)[..], &mut rng()).unwrap();
+        assert_eq!(format!("{reply:?}"), "DeliverToClient(<redacted>)");
+    }
+
+    #[test]
+    fn debug_output_never_shows_what_a_mailbox_received() {
+        let wire = TestHop::new(7).deposit(NOW, 1, b"x");
+        let parts = delivered(node().accept(now(), &wire[..], &mut rng())).into_parts().unwrap();
+        assert_eq!(format!("{parts:?}"), "RequestParts(<redacted>)");
+    }
+
+    /// The outcome for a request in a frame of `NOW` with these bytes.
+    fn opened(plaintext: &[u8; REQUEST_LEN]) -> Result<RequestParts, SurbOfAnotherEpoch> {
+        let wire = TestHop::new(7).seal(NOW, 1, plaintext);
+        delivered(node().accept(now(), &wire[..], &mut rng())).into_parts()
+    }
+
+    /// SW-047. The epoch before, the one after, and every single bit. Neither the
+    /// command nor the reply block comes out.
+    #[test]
+    fn a_surb_of_another_epoch_makes_command_and_surb_unreachable() {
+        assert!(opened(request(NOW, Command::Deposit, b"x").as_bytes()).is_ok());
+        let neighbours = [0, 999, 1_001, u32::MAX];
+        for epoch in neighbours.into_iter().chain((0..32).map(|bit| NOW.get() ^ (1 << bit))) {
+            let mut plaintext = *request(NOW, Command::Deposit, b"x").as_bytes();
+            plaintext[4..8].copy_from_slice(&epoch.to_be_bytes());
+            assert_eq!(opened(&plaintext).err(), Some(SurbOfAnotherEpoch), "epoch {epoch}");
+        }
+    }
+
+    /// SW-047 comes before SW-037: a malformed request gets a refusal only if its
+    /// reply block may be used.
+    #[test]
+    fn a_malformed_request_with_a_foreign_surb_gets_no_answer() {
+        let mut plaintext = *request(NOW, Command::Deposit, b"x").as_bytes();
+        plaintext[0] = 0xff;
+        assert_eq!(opened(&plaintext).unwrap().command, Err(MalformedRequest));
+        plaintext[4..8].copy_from_slice(&at(1).get().to_be_bytes());
+        assert_eq!(opened(&plaintext).err(), Some(SurbOfAnotherEpoch));
+    }
+
+    /// What counts is the epoch of the frame. By the clock of the mailbox it is
+    /// already the next one.
+    #[test]
+    fn the_surb_is_compared_with_the_frame_and_not_with_the_clock() {
+        let hop = TestHop::new(7);
+        for (epoch, accepted) in [(NOW, true), (at(1), false)] {
+            let plaintext = *request(epoch, Command::Fetch, b"").as_bytes();
+            let wire = hop.seal(NOW, 1, &plaintext);
+            let delivery = delivered(node().accept(after_now(899), &wire[..], &mut rng()));
+            assert_eq!(delivery.into_parts().is_ok(), accepted);
+        }
+    }
+
+    /// SW-035. Nothing of the header that arrived reaches the client's link: the
+    /// gateway's neighbour could otherwise mark a reply for whoever watches there.
+    /// The two copies come from one generator, so equal filler is reused filler.
+    #[test]
+    fn a_reply_carries_only_new_filler_in_its_header() {
+        let mut wire = TestHop::new(7).seal_reply(NOW, 1);
+        wire[FILLER_AT..PAYLOAD_AT].fill(0xa5);
+        let mut rng = rng();
+        let [first, second] =
+            [(); 2].map(|()| to_client(node().accept(now(), &wire[..], &mut rng)));
+        for start in (HEADER_AT..PAYLOAD_AT).step_by(16) {
+            let block = start..(start + 16).min(PAYLOAD_AT);
+            assert!(first[block.clone()] != wire[block.clone()], "copied at {start}");
+            assert!(first[block.clone()] != second[block.clone()], "repeated at {start}");
+            assert!(first[block].iter().any(|byte| *byte != 0), "empty at {start}");
+        }
+    }
+
+    /// Section 6.3: the gateway cannot see that a payload was changed. It must not
+    /// pretend to: it delivers the changed one as it is, every bit of it.
+    #[test]
+    fn a_changed_payload_reaches_the_client_as_it_is() {
+        let genuine = TestHop::new(7).seal_reply(NOW, 1);
+        let untouched = to_client(node().accept(now(), &genuine[..], &mut rng()));
+        assert!(untouched[PAYLOAD_AT..] == genuine[PAYLOAD_AT..]);
+        for at in [0, 15, 16, 31, 32, 6_000, 11_575] {
+            let changed = flipped(&genuine, (PAYLOAD_AT + at) * 8);
+            let delivered = to_client(node().accept(now(), &changed[..], &mut rng()));
+            assert!(delivered[PAYLOAD_AT..] == changed[PAYLOAD_AT..], "byte {at}");
+        }
+    }
+
+    /// SW-034, SW-040. A reply passes the same barriers as every other frame.
+    #[test]
+    fn a_forged_or_replayed_reply_reaches_no_session() {
+        let genuine = TestHop::new(7).seal_reply(NOW, 1);
+        let mut node = node();
+        let forged = flipped(&genuine, FILLER_AT * 8 - 1);
+        assert_eq!(reason(node.accept(now(), &forged[..], &mut rng())), FORGED);
+        assert!(node.accept(now(), &genuine[..], &mut rng()).is_ok());
+        let disguised = flipped(&genuine, PAYLOAD_AT * 8);
+        for copy in [&genuine, &disguised] {
+            assert_eq!(reason(node.accept(now(), &copy[..], &mut rng())), REPLAYED);
+        }
+    }
+
+    /// SW-030. What the gateway sends to a client is not valid between nodes.
+    #[test]
+    fn a_reply_for_a_client_does_not_enter_a_node() {
+        let wire = TestHop::new(7).seal_reply(NOW, 1);
+        let reply = to_client(node().accept(now(), &wire[..], &mut rng()));
+        let returned = node().accept(now(), &reply[..], &mut rng());
+        assert_eq!(reason(returned), DiscardReason::WrongKind);
     }
 }

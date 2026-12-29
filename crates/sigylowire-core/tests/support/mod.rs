@@ -26,7 +26,7 @@ use sigylowire_core::{
     EpochWindow, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay, HopsLeft,
     InMemoryReplayGuard, Kind, NODE_ID_LEN, NodeId, NodeIngress, Opened, PAYLOAD_CHECK_LEN,
     PAYLOAD_LEN, Plaintext, REPLAY_TAG_LEN, REQUEST_BODY_LEN, REQUEST_LEN, Relay, ReplayGuard,
-    ReplayTag, Request, SURB_LEN, UnixTime,
+    ReplayTag, Request, SURB_LEN, SessionId, Surb, SurbId, UnixTime,
 };
 
 /// Epoch in the middle of which most tests take place.
@@ -34,6 +34,10 @@ pub const NOW: Epoch = Epoch::new(1_000);
 pub const NODE: NodeId = NodeId::new([7; NODE_ID_LEN]);
 pub const NEXT_HOP: NodeId = NodeId::new([9; NODE_ID_LEN]);
 pub const HOP_DELAY_MS: u32 = 250;
+pub const SESSION: SessionId = SessionId::new([0x5e; 16]);
+pub const SURB_ID: SurbId = SurbId::new([0x1d; 16]);
+/// In the place of the hops left: this hop is the gateway of a client.
+const TO_CLIENT: u8 = 0xc1;
 const MAC_AT: usize = HEADER_LAYER_LEN - 16;
 
 pub type Wire = Box<[u8; FRAME_LEN]>;
@@ -42,10 +46,18 @@ pub fn middle_of(epoch: Epoch) -> UnixTime {
     UnixTime::from_seconds(u64::from(epoch.get()) * EPOCH_SECONDS + EPOCH_SECONDS / 2)
 }
 
-pub fn request(command: Command, body: &[u8]) -> Request {
+/// A reply block of `epoch`, and nothing else recognisable.
+pub fn surb_bytes(epoch: Epoch) -> [u8; SURB_LEN] {
+    let mut bytes = [0x33; SURB_LEN];
+    bytes[..4].copy_from_slice(&epoch.get().to_be_bytes());
+    bytes
+}
+
+/// A request for a frame of `epoch`.
+pub fn request(epoch: Epoch, command: Command, body: &[u8]) -> Request {
     let mut full = [0; REQUEST_BODY_LEN];
     full[..body.len()].copy_from_slice(body);
-    Request::new(command, &[0x33; SURB_LEN], &full)
+    Request::new(command, Surb::from_bytes(&surb_bytes(epoch)), &full)
 }
 
 pub struct TestHop {
@@ -109,7 +121,12 @@ impl TestHop {
     }
 
     pub fn deposit(&self, epoch: Epoch, unique: u32, body: &[u8]) -> Wire {
-        self.seal(epoch, unique, request(Command::Deposit, body).as_bytes())
+        self.seal(epoch, unique, request(epoch, Command::Deposit, body).as_bytes())
+    }
+
+    /// A reply that this hop hands to the client `SURB_ID` on `SESSION`.
+    pub fn seal_reply(&self, epoch: Epoch, unique: u32) -> Wire {
+        self.seal_as(TO_CLIENT, epoch, unique, &[0x77; REQUEST_LEN])
     }
 }
 
@@ -145,6 +162,12 @@ impl FrameOpener for TestHop {
                 header: Box::new(*frame.header),
                 payload: Box::new(*frame.payload),
             })
+        } else if hops_left == TO_CLIENT {
+            Action::DeliverToClient {
+                session: SESSION,
+                surb_id: SURB_ID,
+                payload: Box::new(*frame.payload),
+            }
         } else {
             let (check, sealed) = frame.payload.split_at(PAYLOAD_CHECK_LEN);
             let mut plaintext = Plaintext::zeroed();
