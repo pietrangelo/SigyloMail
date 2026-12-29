@@ -27,7 +27,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 |---|---|---|---|---|
 | D01 | recording the tag before verifying the MAC | anyone poisons the filter | authenticate, then record | a forged frame does not block the real one |
 | D02 | `contains` and then `insert` | two copies pass together | a single atomic operation | N threads, same tag, only one accepted |
-| D03 | filter in memory only | the restart reopens replay | persist the set, or save the highest epoch ever opened before its first frame and on restart accept only epochs later than it and than all those open by the clock (SW-042) | replay after restart refused |
+| D03 | filter in memory only | the restart reopens replay | persist the set, or save the highest epoch ever opened before its first frame and on restart accept only epochs later than it and than all those open by the clock; if that number is missing or unreadable, new keys (SW-042) | replay after restart refused |
 | D04 | negotiating the version | downgrade and recognisable groups of users | one version per epoch, bound to the key derivation | altered version refused |
 | D05 | accepting the epoch received from the server | tracking or replay | epoch document equal for everyone, signed by several authorities, monotonic (SW-024, SW-025) | an earlier epoch and a document with insufficient signatures are refused |
 | D06 | sending and then saving the ratchet | a crash reuses key and nonce | save state and outbox together, then send | crash between the two steps, no reuse |

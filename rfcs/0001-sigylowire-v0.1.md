@@ -858,7 +858,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L7 | The issuer can refuse tokens, and therefore censor. It cannot identify who uses them |
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
-| L10 | Identity authentication in PQXDH is not PQ. Against A9 it relies on `inv` not having been intercepted (§12) |
+| L10 | Identity authentication in PQXDH is not PQ. Against A9, a session opened by an invitation relies on `inv` not having been intercepted and on the comparison of the safety code (§12). For sessions reopened after a restore, no protection against A9 is defined yet (Q6) |
 
 ### Open questions
 
