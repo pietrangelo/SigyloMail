@@ -40,7 +40,7 @@ SigyloWire is an asynchronous messaging protocol similar to email: mailboxes, fo
 | Mixnet layers | X-Wing hybrid KEM for every hop, format in the style of Outfox | 1192 bytes of header per layer |
 | Frame size | 16384 bytes, the only one | about 43 MB per day upstream and 54 downstream with the standard profile |
 | Authorisation on slots | Hash preimages, no signatures | no mailbox shared between more than two people |
-| E2E | libsignal: PQXDH + Triple Ratchet | git dependency, external use not supported by Signal |
+| E2E | libsignal: PQXDH + Triple Ratchet | git dependency, external use not supported by Signal; identity authentication is not PQ (L10) |
 | Reads | One per slot, at a constant rate, on dummy flows too | delivery in tens of minutes, not in seconds |
 | Anti-spam | RSA blind tokens plus optional proof of work | the unforgeability of the tokens is not PQ |
 | Node admission | List signed by known authorities | network not open to everyone |
@@ -82,7 +82,7 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | A6 | Sybil and DoS | Many fake clients or nodes | Fake nodes excluded by admission. Fake clients slowed down, not stopped |
 | A7 | Global passive | All links | **No numerical guarantee in the long term.** Partial protection, to be measured in simulation |
 | A8 | Future quantum adversary that records today | Archives the traffic and opens it later | Content, routes and slots stay protected |
-| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain. It can forge tokens (§11). If it has also intercepted `inv`, it can impersonate a contact when a session starts, and so read what is sent to it (§9.4) |
+| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain, except in the last case. It can forge tokens (§11). If it has also intercepted `inv`, it can impersonate the inviter too, and read what the replier sends (§12) |
 | A10 | Temporary compromise of the device | Copies the keys at one instant | Past and future protected within the limits of §9.4 |
 
 Out of scope: permanently compromised device, malicious contact who reveals what they receive, physical security, hiding the very fact of using SigyloWire.
@@ -699,7 +699,7 @@ There is no amplification: each frame corresponds to at most one of the same siz
 Two parts are not PQ:
 
 - **Unforgeability of the tokens.** Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
-- **Identity authentication in PQXDH.** Whoever broke it and also knew `inv` could **impersonate a contact** when a session starts, and so read what is sent to the false contact. Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2). The defence is therefore the secrecy of `inv`: it does not hold if someone has intercepted the invitation (§9.4).
+- **Identity authentication in PQXDH.** Whoever broke it and also knew `inv` could **impersonate the inviter**: the fingerprint in the invitation would still match. They would read what the replier sends for as long as that session lasts. Impersonating the replier needs only `inv`, even without a quantum computer (SW-050). Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2). The defences are the secrecy of `inv` and the comparison of the safety code; what that code must cover to hold against A9 is open (Q6).
 
 PQ alternatives to the tokens exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
 
@@ -858,7 +858,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L7 | The issuer can refuse tokens, and therefore censor. It cannot identify who uses them |
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
-| L10 | Identity authentication in PQXDH is not PQ. Against A9 it relies on `inv` not having been intercepted (§9.4) |
+| L10 | Identity authentication in PQXDH is not PQ. Against A9 it relies on `inv` not having been intercepted (§12) |
 
 ### Open questions
 
@@ -869,6 +869,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Q3 | 32 flows and 60 s of delay are reasoned choices, not measured ones | Simulator of SW-002 |
 | Q4 | Who runs the 5 authorities and the issuer | Project decision, necessary before a public network |
 | Q5 | Binary encoding of the epoch document | Separate RFC |
+| Q6 | Whether to make identity authentication PQ, and what the safety code must cover so that A9 with `inv` and colluding mailboxes cannot relay between the two contacts unnoticed. The same applies to sessions reopened after a restore (SW-075), for which the use of `inv` is not defined | Project decision. In v0.1 the limit is L10 |
 
 ## 17. References
 

@@ -62,16 +62,22 @@ fn is_trap_id(word: &str) -> bool {
     bytes.len() == 3 && b"MDAR".contains(&bytes[0]) && bytes[1..].iter().all(u8::is_ascii_digit)
 }
 
-fn trap_ids(text: &str) -> Vec<&str> {
+fn is_trap_word(word: &str) -> bool {
+    word.eq_ignore_ascii_case("trap") || word.eq_ignore_ascii_case("traps")
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| is_trap_id(w))
-        .collect()
+}
+
+fn trap_ids(text: &str) -> Vec<&str> {
+    words(text).filter(|w| is_trap_id(w)).collect()
 }
 
 /// Trap ids on the lines of a source that cite a trap.
 fn cited_traps(text: &str) -> Vec<&str> {
     text.lines()
-        .filter(|l| l.to_ascii_lowercase().contains("trap"))
+        .filter(|l| words(l).any(is_trap_word))
         .flat_map(trap_ids)
         .collect()
 }
@@ -81,6 +87,11 @@ fn a_trap_citation_is_seen_in_any_case_and_in_the_plural() {
     let source =
         "/// Trap A02.\n/// SW-040 (trap D01).\n/// SW-036, traps D07 and M09.\nlet a = R01;";
     assert_eq!(cited_traps(source), ["A02", "D01", "D07", "M09"]);
+}
+
+#[test]
+fn a_word_that_only_contains_trap_is_not_a_citation() {
+    assert!(cited_traps("bootstrap M02 keys").is_empty());
 }
 
 #[test]
