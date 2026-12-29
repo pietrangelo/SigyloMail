@@ -112,14 +112,14 @@ fn lib_root_must_forbid_unsafe_and_declare_only_the_rings() {
 #[test]
 fn the_real_workspace_is_clean() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let violations = architecture_guard::check_workspace(&root).unwrap();
+    let violations = architecture_guard::check_workspace(&root).unwrap().violations;
     assert!(violations.is_empty(), "{violations:#?}");
 }
 
 /// Rules broken by a throwaway workspace made of `files`, given as path and content.
 fn workspace_rules(files: &[(&str, &str)]) -> Vec<Rule> {
     let root = workspace_on_disk(files);
-    let violations = architecture_guard::check_workspace(&root).unwrap();
+    let violations = architecture_guard::check_workspace(&root).unwrap().violations;
     std::fs::remove_dir_all(&root).unwrap();
     violations.into_iter().map(|v| v.rule).collect()
 }
@@ -153,7 +153,12 @@ fn crate_manifest(name: &str, role: &str, rest: &str) -> String {
 }
 
 fn app_with_role(role: &str) -> String {
-    crate_manifest("sigylomail-cli", role, "")
+    let name = match role {
+        "domain" => "sigylowire-mix",
+        "adapters" => "sigylowire-crypto",
+        _ => "sigylomail-cli",
+    };
+    crate_manifest(name, role, "")
 }
 
 #[test]
@@ -217,6 +222,75 @@ fn a_crate_outside_the_workspace_may_be_a_shell() {
         vec![],
         "an excluded folder without a crate holds no code"
     );
+}
+
+#[test]
+fn legitimate_forms_are_accepted() {
+    let lib = "#![forbid(unsafe_code, missing_docs)]\nmod application;\nmod core;";
+    assert_eq!(check_lib_root(Path::new("lib.rs"), lib), vec![]);
+
+    let without_script =
+        DOMAIN_HEADER.replace("edition = \"2024\"\n", "edition = \"2024\"\nbuild = false\n");
+    for has_build_rs in [false, true] {
+        assert_eq!(manifest_rules(&without_script, has_build_rs), vec![]);
+    }
+    let tested_on_unix =
+        format!("{DOMAIN_HEADER}[target.'cfg(unix)'.dev-dependencies]\nlibc = \"0.2\"\n");
+    assert_eq!(manifest_rules(&tested_on_unix, false), vec![]);
+
+    // `std` is also what a standard deviation is called.
+    for call in ["assert!(std < 2.0)", "assert_eq!((std), 2.0)", "format!(\"{}\", std)"] {
+        let text = format!("pub fn f(std: f64) {{ {call}; }}");
+        assert_eq!(rules_in(&text, Ring::Core), vec![], "{call}");
+    }
+    assert_eq!(rules_in("use std::sync::{Arc, Mutex};", Ring::Core), vec![]);
+}
+
+#[test]
+fn a_refused_duration_is_told_where_to_go() {
+    let found = check_source(Path::new("x.rs"), "use std::time::Duration;", Ring::Core);
+    assert!(found.iter().any(|v| v.detail.contains("::core::time::Duration")), "{found:?}");
+}
+
+/// What the binary prints and its exit code for a workspace made of `files`.
+fn run_on(files: &[(&str, &str)]) -> (String, Option<i32>) {
+    let root = workspace_on_disk(files);
+    let guard = env!("CARGO_BIN_EXE_architecture-guard");
+    let output = std::process::Command::new(guard).arg(&root).output().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let printed = [output.stdout, output.stderr].concat();
+    (String::from_utf8(printed).unwrap(), output.status.code())
+}
+
+/// A workspace holding a `sigylowire-core` whose lib.rs is `lib` and a
+/// `sigylowire-mix` that depends on it with `dependency` and has `file` in core.
+fn mix_beside_core(lib: &str, dependency: &str, file: &str) -> Vec<Rule> {
+    let mix =
+        crate_manifest("sigylowire-mix", "domain", &format!("[dependencies]\n{dependency}\n"));
+    workspace_rules(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/core\", \"crates/mix\"]\n"),
+        ("crates/core/Cargo.toml", &crate_manifest("sigylowire-core", "domain", "")),
+        ("crates/core/src/lib.rs", lib),
+        ("crates/mix/Cargo.toml", &mix),
+        ("crates/mix/src/lib.rs", "#![forbid(unsafe_code)]\nmod application;\nmod core;\n"),
+        ("crates/mix/src/core/hop.rs", file),
+        ("crates/mix/src/application/hop.rs", "use sigylowire_core::{Frame, NodeIngress};"),
+    ])
+}
+
+const SIBLING_LIB: &str = "#![forbid(unsafe_code)]\nmod application;\npub mod core;\n\
+    pub use crate::core::{Epoch, Frame as WireFrame, Frame, Twice};\n\
+    pub use application::{NodeIngress, FrameOpener as Opener, Twice};\n";
+const SIBLING: &str = "sigylowire-core = { path = \"../core\" }";
+
+#[test]
+fn core_may_use_the_core_ring_of_a_sibling_domain() {
+    for file in [
+        "use sigylowire_core::{Epoch, WireFrame};\npub fn f(_: ::sigylowire_core::Frame) {}",
+        "use sigylowire_core::core::Epoch;",
+    ] {
+        assert_eq!(mix_beside_core(SIBLING_LIB, SIBLING, file), vec![], "{file}");
+    }
 }
 
 mod adversary {
@@ -479,7 +553,7 @@ mod adversary {
                 workspace_rules(&[
                     ("Cargo.toml", &files(members)),
                     ("node/Cargo.toml", &node),
-                    ("hidden/Cargo.toml", &crate_manifest("hidden", "tool", "")),
+                    ("hidden/Cargo.toml", &crate_manifest("sigylowire-testkit", "tool", "")),
                 ])
             };
             assert!(rules("\"node\"").contains(&Rule::UnlistedCrate), "{table}");
@@ -652,5 +726,188 @@ mod adversary {
     fn syntax_the_parser_only_carries_along_is_scanned_as_tokens() {
         let text = "pub fn f() { builtin # wrap(std::fs::read(\"x\")); }";
         assert_eq!(rules_in(text, Ring::Core), vec![Rule::ImpureStd]);
+    }
+
+    #[test]
+    fn an_allowed_library_cannot_bring_the_system_random_generator() {
+        let rules = |rest: &str, shared: &str| {
+            manifest_rules_with_workspace(&format!("{DOMAIN_HEADER}{rest}"), false, shared)
+        };
+        let refused = vec![Rule::DomainDependency];
+        for feature in ["os_rng", "getrandom", "std"] {
+            let spec = format!("{{ version = \"0.9\", features = [\"{feature}\"] }}");
+            let direct = format!("[dependencies]\nrand_core = {spec}\n");
+            assert_eq!(rules(&direct, ""), refused, "{direct}");
+
+            let inherited = "[dependencies]\nrand_core.workspace = true\n";
+            assert_eq!(rules(inherited, &format!("rand_core = {spec}")), refused, "{spec}");
+
+            let added = format!(
+                "[dependencies]\nrand_core = {{ workspace = true, features = [\"{feature}\"] }}\n"
+            );
+            assert_eq!(rules(&added, "rand_core = \"0.9\""), refused, "{added}");
+
+            for separator in ["/", "?/"] {
+                let enabled = format!(
+                    "[dependencies]\nrng = {{ package = \"rand_core\", version = \"0.9\" }}\n\
+                     [features]\nsystem = [\"rng{separator}{feature}\"]\n"
+                );
+                assert_eq!(rules(&enabled, ""), refused, "{enabled}");
+            }
+        }
+        let fine = "[dependencies]\nrand_core = { version = \"0.9\", features = [\"serde\"] }\n\
+                    thiserror = { version = \"2\", features = [\"std\"] }\n\
+                    [features]\nstd = [\"thiserror/std\"]\n\
+                    [dev-dependencies]\nrand_core = { version = \"0.9\", features = [\"os_rng\"] }\n";
+        assert_eq!(rules(fine, ""), vec![]);
+    }
+
+    #[test]
+    fn a_known_crate_cannot_change_its_role() {
+        let rules = |name: &str, role: &str| {
+            workspace_rules(&[
+                ("Cargo.toml", "[workspace]\nmembers = [\"it\"]\n"),
+                ("it/Cargo.toml", &crate_manifest(name, role, "")),
+                ("it/src/lib.rs", "#![forbid(unsafe_code)]\n"),
+            ])
+        };
+        for (name, role) in [
+            ("sigylowire-core", "domain"),
+            ("sigylowire-mix", "domain"),
+            ("sigylowire-mailbox", "domain"),
+            ("sigylomail-client", "domain"),
+            ("sigylowire-crypto", "adapters"),
+            ("sigylowire-runtime", "adapters"),
+            ("sigylowire-node", "shell"),
+            ("sigylomail-cli", "shell"),
+            ("sigylowire-testkit", "tool"),
+            ("architecture-guard", "tool"),
+        ] {
+            for declared in ["domain", "adapters", "shell", "tool"] {
+                let expected = if declared == role { vec![] } else { vec![Rule::RoleMismatch] };
+                assert_eq!(rules(name, declared), expected, "{name} as {declared}");
+            }
+        }
+        for stranger in ["sigylowire-extra", "sigylowire_core"] {
+            assert_eq!(rules(stranger, "tool"), vec![Rule::UnknownCrate], "{stranger}");
+        }
+    }
+
+    #[test]
+    fn core_may_not_use_the_application_ring_of_a_sibling_domain() {
+        let refused = vec![Rule::RingDirection];
+        for file in [
+            "use sigylowire_core::NodeIngress;",
+            "use sigylowire_core::{Epoch, Opener};",
+            "pub fn f() { ::sigylowire_core::NodeIngress::touch(); }",
+            "macro_rules! m { () => { sigylowire_core::NodeIngress } }",
+            // One name, two namespaces: it may be the one from application.
+            "use sigylowire_core::Twice;",
+            // From here on the names could not be followed.
+            "use sigylowire_core::*;",
+            "use sigylowire_core as wire;",
+            "use sigylowire_core::{self as wire};",
+            "pub use sigylowire_core;",
+            "macro_rules! m { ($x:ident) => { sigylowire_core::$x } }",
+        ] {
+            assert_eq!(mix_beside_core(SIBLING_LIB, SIBLING, file), refused, "{file}");
+        }
+
+        let renamed = "wire-rules = { package = \"sigylowire-core\", path = \"../core\" }";
+        let through = "use wire_rules::NodeIngress;";
+        assert_eq!(mix_beside_core(SIBLING_LIB, renamed, through), refused);
+
+        let taken = "use sigylowire_core::NodeIngress;";
+        for exports in [
+            "mod core;\npub use application::*;",
+            "mod core;\nuse application::NodeIngress as Inner;\npub use Inner as NodeIngress;",
+            "use crate::application as core;\npub use crate::core::NodeIngress;",
+        ] {
+            let lib = format!("#![forbid(unsafe_code)]\nmod application;\n{exports}");
+            assert_eq!(mix_beside_core(&lib, SIBLING, taken), refused, "{exports}");
+        }
+    }
+
+    #[test]
+    fn std_cannot_be_re_exported_under_its_own_name() {
+        for text in ["pub use std;", "use ::std;", "use std::{self};", "extern crate std;"] {
+            for ring in [Ring::Core, Ring::Application] {
+                assert_eq!(rules_in(text, ring), vec![Rule::StdAlias], "{text}");
+            }
+        }
+        let lib = "#![forbid(unsafe_code)]\npub use std;";
+        let found = check_lib_root(Path::new("lib.rs"), lib);
+        assert_eq!(found.first().map(|v| v.rule), Some(Rule::StdAlias));
+    }
+
+    #[test]
+    fn waiting_and_backtraces_are_rejected() {
+        for text in [
+            "use std::sync::mpsc;",
+            "use std::sync::{Arc, Condvar};",
+            "pub fn f() { std::sync::mpsc::channel::<u8>(); }",
+            "use std::backtrace::Backtrace;",
+            "macro_rules! m { () => { std::sync::Condvar::new() } }",
+            // Past these, `sync::Condvar` would not be recognised.
+            "use std::sync;",
+            "use std::sync::*;",
+            "use std::sync as s;",
+        ] {
+            assert_eq!(rules_in(text, Ring::Application), vec![Rule::ImpureStd], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_lone_std_is_a_variable_only_where_a_macro_takes_expressions() {
+        for call in ["helper!(std, fs)", "assert!(helper!(std, fs))"] {
+            let text = format!("pub fn f() {{ {call}; }}");
+            assert_eq!(rules_in(&text, Ring::Core), vec![Rule::StdAlias], "{call}");
+        }
+        let used = "pub fn f() { assert!(std::fs::exists(\"x\")); }";
+        assert_eq!(rules_in(used, Ring::Core), vec![Rule::ImpureStd]);
+    }
+
+    #[test]
+    fn target_tables_cannot_hide_behind_dev_dependencies() {
+        let text = format!(
+            "{DOMAIN_HEADER}[target.'cfg(unix)'.dev-dependencies]\nlibc = \"0.2\"\n\
+             [target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n"
+        );
+        assert_eq!(manifest_rules(&text, false), vec![Rule::DomainBuildTime]);
+    }
+
+    #[test]
+    fn a_crate_on_disk_that_nobody_lists_is_reported() {
+        let testkit = crate_manifest("sigylowire-testkit", "tool", "");
+        let rules = |lists: &str, path: &str| {
+            workspace_rules(&[("Cargo.toml", &format!("[workspace]\n{lists}\n")), (path, &testkit)])
+        };
+        for path in ["crates/kit/Cargo.toml", "tools/kit/Cargo.toml", "crates/a/b/kit/Cargo.toml"] {
+            let dir = path.trim_end_matches("/Cargo.toml");
+            assert_eq!(rules("members = []", path), vec![Rule::UnlistedCrate], "{path}");
+            assert_eq!(rules(&format!("members = [\"{dir}\"]"), path), vec![], "{path}");
+            assert_eq!(rules(&format!("exclude = [\"{dir}\"]"), path), vec![], "{path}");
+        }
+        // Excluding the folder above would hide every crate in it.
+        assert_eq!(
+            rules("exclude = [\"crates\"]", "crates/kit/Cargo.toml"),
+            vec![Rule::UnlistedCrate]
+        );
+    }
+
+    #[test]
+    fn a_run_that_checks_no_domain_is_not_a_success() {
+        let empty = [("Cargo.toml", "[workspace]\nmembers = []\n")];
+        let (printed, code) = run_on(&empty);
+        assert_eq!(code, Some(2), "{printed}");
+        assert!(printed.contains("domains checked: 0"), "{printed}");
+
+        let (printed, code) = run_on(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"mix\"]\n"),
+            ("mix/Cargo.toml", &crate_manifest("sigylowire-mix", "domain", "")),
+            ("mix/src/lib.rs", "#![forbid(unsafe_code)]"),
+        ]);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(printed.contains("domains checked: 1"), "{printed}");
     }
 }

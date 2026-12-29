@@ -16,18 +16,33 @@
 //! A crate excluded from the workspace is checked too, and may only be a shell or
 //! a tool.
 //!
+//! The role must also be the one the page gives the crate: the table is repeated in
+//! `CRATES`, in `src/manifest.rs`.
+//!
 //! # What it does not see
 //!
+//! - A port declared inside `core`: a trait that asks for something from outside
+//!   looks like any other trait. The same goes for a method that the application
+//!   ring adds to a type of core: names are judged, not methods.
 //! - Dev-dependencies, `tests/`, `benches/` and `examples/` are unrestricted: a
 //!   domain may be tested with real libraries. A crate reached by path must be
 //!   listed in the workspace even then.
 //! - It reads source, it does not expand macros or resolve names. A macro that
 //!   assembles a forbidden path from fragments, or that comes from an allowed
-//!   library, goes unnoticed.
+//!   library, goes unnoticed. In `assert!`, `format!` and the like a lone `std` is
+//!   taken for a variable, even if a macro of ours has taken their name.
 //! - `std` is judged by a list of forbidden modules: what the list does not name,
-//!   such as the random state of a `HashMap`, is allowed.
+//!   such as the random state of a `HashMap`, is allowed. `core` is not judged,
+//!   `core::arch` included, and neither is what a library re-exports.
 //! - Libraries are judged by name. Where they come from is up to `deny.toml`, and
 //!   overrides in `.cargo/config.toml` are not read.
+//! - Features are judged where a domain asks for them. When crates are built
+//!   together Cargo merges their features: an adapter with `rand_core/os_rng`
+//!   opens `OsRng` to the domains too. From `rand_core` 0.10 it no longer exists.
+//! - Crates on disk that nobody lists are looked for only under `crates/` and
+//!   `tools/`, and not inside an excluded crate.
+//! - The roles in `CRATES` are those of the page only as long as whoever changes
+//!   one changes the other.
 //!
 //! # Origin
 //!
@@ -44,6 +59,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use source::{Siblings, check_ring_file};
 use toml::{Table, Value};
 
 pub use manifest::{Role, check_manifest};
@@ -57,6 +73,10 @@ pub const DOMAIN_ALLOWED_DEPENDENCIES: &[&str] = &["zeroize", "thiserror", "subt
 pub enum Rule {
     /// A member without a known `[package.metadata.rosette] role`.
     UndeclaredRole,
+    /// A crate that declares another role than the page gives it.
+    RoleMismatch,
+    /// A crate that the page of the rosette does not name.
+    UnknownCrate,
     /// A domain depends on something outside the allow-list.
     DomainDependency,
     /// A domain has target-specific or build dependencies, or a build script.
@@ -71,11 +91,12 @@ pub enum Rule {
     LibRootLogic,
     /// A domain file sits outside `lib.rs`, `core/` and `application/`.
     RingLayout,
-    /// An inner ring reaches outward: core to application, or either to the crate root.
+    /// An inner ring reaches outward: core to application, its own or that of
+    /// another domain, or either ring to the crate root.
     RingDirection,
-    /// I/O, environment, clock or threads from `std` inside a domain.
+    /// I/O, environment, clock, threads or timed waits from `std` inside a domain.
     ImpureStd,
-    /// `std` renamed, glob-imported or passed around, which would hide impure paths.
+    /// `std` renamed, re-exported, glob-imported or passed around, which would hide impure paths.
     StdAlias,
     /// `extern crate`, which can rename a crate or the domain itself.
     ExternCrate,
@@ -87,7 +108,8 @@ pub enum Rule {
     PathAttribute,
     /// A domain or adapters crate excluded from the workspace.
     ExcludedCrate,
-    /// A crate reached by path, or by a pattern, that the workspace does not list.
+    /// A crate reached by path, by a pattern or found on disk, that the workspace
+    /// does not list.
     UnlistedCrate,
     /// A file that does not parse.
     Unparsable,
@@ -108,6 +130,15 @@ impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {:?}: {}", self.file.display(), self.rule, self.detail)
     }
+}
+
+/// What [`check_workspace`] found.
+#[derive(Debug)]
+pub struct Report {
+    /// Every broken rule; empty when the rosette is intact.
+    pub violations: Vec<Violation>,
+    /// How many domains were read: with none, no violation proves nothing.
+    pub domains: usize,
 }
 
 /// A crate on disk: its folder and the text of its manifest.
@@ -133,7 +164,7 @@ impl Crate {
 ///
 /// When a file cannot be read or `root` is not a workspace: nothing was proved,
 /// which is not the same as a clean result.
-pub fn check_workspace(root: &Path) -> io::Result<Vec<Violation>> {
+pub fn check_workspace(root: &Path) -> io::Result<Report> {
     let root_file = root.join("Cargo.toml");
     let manifest: Table = read(&root_file)?.parse().map_err(invalid_data)?;
     let Some(Value::Table(workspace)) = manifest.get("workspace") else {
@@ -168,13 +199,25 @@ pub fn check_workspace(root: &Path) -> io::Result<Vec<Violation>> {
     let roles = manifest::roles(members.iter().chain(&excluded).map(|c| c.manifest.as_str()));
     let judge = |member: &Crate| {
         let has_build_rs = member.dir.join("build.rs").exists();
-        check_manifest(&member.file(), &member.manifest, &roles, has_build_rs, shared)
+        let file = member.file();
+        let (role, mut found) =
+            check_manifest(&file, &member.manifest, &roles, has_build_rs, shared);
+        found.extend(
+            role.and_then(|role| manifest::check_known_role(&file, &member.manifest, role)),
+        );
+        (role, found)
     };
+    let mut domains: usize = 0;
     for member in &members {
         let (role, found) = judge(member);
         violations.extend(found);
         if role == Some(Role::Domain) {
-            violations.extend(check_domain_sources(&member.dir.join("src"))?);
+            domains = domains.saturating_add(1);
+            let siblings = manifest::sibling_domains(&member.manifest, &roles, shared)
+                .into_iter()
+                .map(|(name, package)| Ok((name, core_names_of(&package, &members)?)))
+                .collect::<io::Result<Siblings>>()?;
+            violations.extend(check_domain_sources(&member.dir.join("src"), &siblings)?);
         }
     }
     for outsider in &excluded {
@@ -191,7 +234,8 @@ pub fn check_workspace(root: &Path) -> io::Result<Vec<Violation>> {
 
     let crates: Vec<&Crate> = members.iter().chain(&excluded).collect();
     violations.extend(check_paths(root, &manifest, &crates, shared)?);
-    Ok(violations)
+    violations.extend(check_disk(root, &members, &excluded)?);
+    Ok(Report { violations, domains })
 }
 
 /// Every crate reached by path must be one of `crates`. Cargo quietly makes it a
@@ -202,8 +246,7 @@ fn check_paths(
     crates: &[&Crate],
     shared: &Table,
 ) -> io::Result<Vec<Violation>> {
-    let known =
-        crates.iter().map(|c| c.dir.canonicalize()).collect::<io::Result<HashSet<PathBuf>>>()?;
+    let known = folders(crates.iter().copied())?;
     let patched =
         manifest::patched_paths(root_manifest).map(|path| (root.to_path_buf(), root.join(path)));
     let mut reached: Vec<(PathBuf, PathBuf)> = patched.collect();
@@ -225,7 +268,60 @@ fn check_paths(
         .collect())
 }
 
-fn check_domain_sources(src: &Path) -> io::Result<Vec<Violation>> {
+/// Every crate under `crates/` and `tools/` must be a member or excluded: one that
+/// only left the list would stop being checked without a word.
+fn check_disk(root: &Path, members: &[Crate], excluded: &[Crate]) -> io::Result<Vec<Violation>> {
+    let members = folders(members)?;
+    let excluded = folders(excluded)?;
+    let mut found = Vec::new();
+    for dir in ["crates", "tools"].map(|dir| root.join(dir)) {
+        if dir.is_dir() {
+            found.extend(crates_below(&dir, &excluded)?);
+        }
+    }
+    Ok(found
+        .into_iter()
+        .filter(|dir| !dir.canonicalize().is_ok_and(|dir| members.contains(&dir)))
+        .map(|dir| Violation {
+            file: dir.join("Cargo.toml"),
+            rule: Rule::UnlistedCrate,
+            detail: "this crate is neither a member of the workspace nor excluded".into(),
+        })
+        .collect())
+}
+
+/// The folders with a manifest from `dir` down, leaving out the `excluded` crates
+/// and, like Cargo, whatever they contain.
+fn crates_below(dir: &Path, excluded: &HashSet<PathBuf>) -> io::Result<Vec<PathBuf>> {
+    if excluded.contains(&dir.canonicalize()?) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    if dir.join("Cargo.toml").is_file() {
+        found.push(dir.to_path_buf());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| in_file(dir, &e))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(crates_below(&path, excluded)?);
+        }
+    }
+    Ok(found)
+}
+
+fn folders<'a>(crates: impl IntoIterator<Item = &'a Crate>) -> io::Result<HashSet<PathBuf>> {
+    crates.into_iter().map(|c| c.dir.canonicalize()).collect()
+}
+
+/// What `package` re-exports from its core ring; nothing if it is not a member.
+fn core_names_of(package: &str, members: &[Crate]) -> io::Result<HashSet<String>> {
+    match members.iter().find(|member| manifest::is_package(&member.manifest, package)) {
+        Some(sibling) => Ok(source::core_names(&read(&sibling.dir.join("src/lib.rs"))?)),
+        None => Ok(HashSet::new()),
+    }
+}
+
+fn check_domain_sources(src: &Path, siblings: &Siblings) -> io::Result<Vec<Violation>> {
     let mut violations = Vec::new();
     for file in rust_files(src)? {
         let relative = file.strip_prefix(src).unwrap_or(&file);
@@ -233,8 +329,8 @@ fn check_domain_sources(src: &Path) -> io::Result<Vec<Violation>> {
         let text = read(&file)?;
         violations.extend(match top {
             Some("lib.rs") => check_lib_root(&file, &text),
-            Some("core") => check_source(&file, &text, Ring::Core),
-            Some("application") => check_source(&file, &text, Ring::Application),
+            Some("core") => check_ring_file(&file, &text, Ring::Core, siblings),
+            Some("application") => check_ring_file(&file, &text, Ring::Application, siblings),
             _ => vec![Violation {
                 file,
                 rule: Rule::RingLayout,
