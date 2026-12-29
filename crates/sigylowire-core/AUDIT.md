@@ -50,7 +50,7 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 
 ## Limiti da sapere
 
-- **La crittografia non c'è ancora.** `FrameOpener` è un'interfaccia. I test la riempiono con HKDF-SHA256 e ChaCha20-Poly1305, che non sono la suite della RFC e non sono post-quantistici: servono a rendere veri i test sui bit alterati, non a validare X-Wing o LIONESS.
+- **Qui non c'è crittografia.** `FrameOpener` è un'interfaccia: la implementa `sigylowire-mix` con le librerie di `sigylowire-crypto`. I test di questo crate la riempiono con HKDF-SHA256 e ChaCha20-Poly1305, che non sono la suite della RFC e non sono post-quantistici: servono a rendere veri i test sui bit alterati, non a validare X-Wing o LIONESS.
 - **Un payload alterato si scopre solo all'ultimo nodo**, e il riempimento dell'header non è autenticato. Lo prevede il formato (SW-035, SW-036).
 - **Chi altera il payload lungo la strada brucia il tag del frame vero.** Segue dall'ordine normativo del §6.7. Chi può farlo potrebbe anche scartare il frame.
 - **L'orologio è fidato.** Se salta in avanti, il nodo distrugge le chiavi delle epoche in corso e la finestra non torna indietro: evita i replay, ma ferma il nodo. Il controllo dell'ora spetta a chi chiama.
