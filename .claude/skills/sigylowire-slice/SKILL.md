@@ -34,12 +34,12 @@ I vettori fissi cambiano solo quando cambia la specifica, mai rigenerandoli dal 
 
 ## Cancello finale
 
-Nel ciclo lancia solo i test del crate toccato (`cargo test -p <crate> <nome>`). Alla fine, una volta:
+Nel ciclo lancia solo i test del crate toccato (`cargo test -p <crate> <nome>`). Alla fine, una volta, gli stessi controlli della CI:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 sh tools/check-skills.sh
 ```
 
