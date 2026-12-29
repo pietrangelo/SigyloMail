@@ -8,7 +8,7 @@
 //! unique (4) | hops left (1) | ... | tag (16). The rest is filler.
 //!
 //! Tests that need it, fixed vectors or threads live here because the rings of
-//! `src/` allow none of them and no adapters crate exists yet.
+//! `src/` allow none of them. The real suite is tested in `sigylowire-crypto`.
 #![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::sync::{Arc, Mutex};

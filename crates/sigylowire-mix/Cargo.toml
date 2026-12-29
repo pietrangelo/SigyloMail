@@ -1,0 +1,26 @@
+[package]
+name = "sigylowire-mix"
+description = "SigyloWire mixnet domain: builds and opens the layers of a frame. No I/O, no cryptographic primitives."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rosette]
+role = "domain"
+
+[lints]
+workspace = true
+
+[dependencies]
+sigylowire-core = { version = "0.1.0", path = "../sigylowire-core" }
+# The caller's random generator, as a trait. No generator is included.
+rand_core = "0.10.1"
+# Constant-time check of the zeros that open the payload.
+subtle = { version = "2.6.1", default-features = false }
+# Typed errors without hand-written boilerplate.
+thiserror = "2.0.27"
+# Wipes keys and decrypted layers when they are dropped.
+zeroize = "1.9.2"

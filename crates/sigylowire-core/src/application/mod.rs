@@ -9,5 +9,6 @@ mod tests;
 pub use in_memory_replay_guard::InMemoryReplayGuard;
 pub use ingress::{Admitted, DiscardReason, Discarded, NodeIngress};
 pub use ports::{
-    AuthenticationFailed, EpochLog, EpochLogUnavailable, FrameOpener, Opened, ReplayGuard,
+    AuthenticationFailed, EpochKeys, EpochLog, EpochLogUnavailable, FrameOpener, KeyRefused,
+    Opened, ReplayGuard,
 };
