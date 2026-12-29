@@ -19,6 +19,19 @@ SigyloWire è un protocollo di messaggistica asincrona a caselle cieche con over
 - **Rosette of Beautiful Code:** domini puri a due anelli, adattatori attorno, gusci che collegano soltanto. Le regole stanno in [`rosette.md`](.claude/skills/sigylowire/references/rosette.md).
 - **Adversary:** ogni comportamento ha test scritti dal punto di vista di chi attacca, in un modulo `adversary`. Nessuna modifica è finita finché non è stata attaccata.
 
+## Agenti isolati
+
+Regola permanente di Pietrangelo: «sempre agenti isolati per qualsiasi operazione». La applichiamo così:
+
+- **Un'operazione, un agente.** Cercare, scrivere un test, implementare, revisionare, verificare: ognuna ha un agente con contesto proprio.
+- **Chi coordina** sceglie regola e termini, divide il lavoro, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito dice obiettivo, file da leggere, limiti e forma del risultato.
+- **Chi è incaricato** svolge il proprio compito senza ridelegarlo.
+- **Chi modifica file** lavora su una copia sua: worktree, clone o container. Se non si può, scrive un solo agente alla volta, e lo si dichiara.
+- **Chi revisiona** non è l'autore. Riceve il diff e la specifica, non le motivazioni né le conclusioni.
+- **Chi verifica un finding** non è chi l'ha trovato.
+- **Chi non può avviare agenti** lo dichiara e segna i propri finding come «ipotesi».
+- **Permessi minimi.** Un agente riceve solo i segreti e i permessi che gli servono. Un permesso negato non si aggira.
+
 ## Un solo proprietario per ogni regola
 
 Correggi una regola dove vive. Altrove metti un link, mai una copia.
@@ -26,11 +39,12 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Argomento | Proprietario |
 |---|---|
 | Threat model, formato, dimensioni, epoche, comandi, suite, requisiti `SW-nnn` | Specifica: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
-| Crate, dipendenze, trait | Design del workspace |
+| Librerie, versioni, firme dei trait | Design del workspace, non ancora nel repository: chiedilo a chi coordina |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |
 | Anelli, ruoli dei crate, porte | `references/rosette.md` |
 | Errori già individuati e loro test | `references/traps.md` |
+| Chi fa cosa tra gli agenti, e su quale copia | [Agenti isolati](#agenti-isolati) |
 | Procedura TDD e controlli finali | `sigylowire-slice` |
 
 Se specifica e skill si contraddicono, vince la specifica e la skill si corregge nella stessa modifica. Se specifica e codice si contraddicono, fermati e segnalalo.

@@ -41,7 +41,6 @@ L'ordine è una proprietà di sicurezza: registrare un tag prima di autenticare 
 ## Confini
 
 - I domini seguono la [Rosette](references/rosette.md). Anche `sigylowire-crypto` è sincrono e senza I/O: async, orologio e rete stanno solo in `sigylowire-runtime`.
-- Ogni crate dichiara `#![forbid(unsafe_code)]`. Un'eccezione va isolata e motivata nel design.
 - L'RNG deterministico sta in `sigylowire-testkit`, solo come dev-dependency e mai dietro una feature.
 - I profili usano `panic = "unwind"`: con `abort` i `Drop` non azzerano le chiavi.
 
