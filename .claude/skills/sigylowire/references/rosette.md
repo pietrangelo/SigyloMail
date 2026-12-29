@@ -19,7 +19,9 @@ Le dipendenze vanno solo verso il centro.
 
 `core` qui è un anello, da non confondere con il crate `sigylowire-core`.
 
-In nessuno dei due anelli entrano `std::{fs, net, io, process, env, thread, time, os, path}`, `println!`, `dbg!`, `include!` o `env!`. Tempo e casualità arrivano come argomenti o da una porta.
+In nessuno dei due anelli entrano `std::{fs, net, io, process, env, thread, time, os, path, backtrace}`, `std::sync::{mpsc, Condvar}`, `println!`, `dbg!`, `include!` o `env!`. Tempo e casualità arrivano come argomenti o da una porta.
+
+Per una durata usa `::core::time::Duration`. I due punti iniziali servono: senza, `core` può indicare l'anello.
 
 ## Ruoli dei crate
 
@@ -35,7 +37,7 @@ role = "domain" # oppure "adapters", "shell", "tool"
 | `domain` | altri domini, `zeroize`, più i puri `thiserror`, `subtle`, `rand_core` | `sigylowire-core`, `sigylowire-mix`, `sigylowire-mailbox`, `sigylomail-client` |
 | `adapters` | domini e librerie, mai altri adattatori o gusci | `sigylowire-crypto`, `sigylowire-runtime` |
 | `shell` | tutto, ma si limita a collegare | `sigylowire-node`, `sigylomail-cli` |
-| `tool` | ciò che serve | `sigylowire-testkit` |
+| `tool` | ciò che serve | `sigylowire-testkit`, `architecture-guard` |
 
 In Sigylo il dominio ammette solo `zeroize`. Le altre tre librerie sono un'estensione di questo progetto: non fanno I/O e non contengono primitive.
 
