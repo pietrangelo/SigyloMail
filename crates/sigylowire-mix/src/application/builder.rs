@@ -88,7 +88,7 @@ impl<S: LayerSuite> FrameBuilder<S> {
     }
 
     /// Builds a frame that carries `request` along `route`, in the epoch of its
-    /// reply block (SW-021).
+    /// reply block (SW-021), whatever the time is now.
     ///
     /// It consumes the request, whose reply block serves for one reply. To ask
     /// again, build another request with another reply block (SW-088). The four
@@ -146,9 +146,10 @@ impl<S: LayerSuite> FrameBuilder<S> {
     /// `session`. The first part goes into the request, the second into
     /// [`PendingReplies`](crate::PendingReplies) before the request is sent.
     ///
-    /// `epoch` must be that of the request's frame, or the mailbox does nothing
-    /// (SW-047). The draws from `rng` are, in this order: 16 bytes for the
-    /// identifier, 32 for the key, then four times 64 as in [`wrap`](Self::wrap).
+    /// `epoch` is that of sending, [`Epoch::for_sending`]: [`wrap`](Self::wrap)
+    /// gives it to the request's frame too (SW-021). The draws from `rng` are, in
+    /// this order: 16 bytes for the identifier, 32 for the key, then four times 64
+    /// as in `wrap`.
     ///
     /// # Errors
     ///

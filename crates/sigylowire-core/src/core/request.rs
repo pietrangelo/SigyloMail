@@ -89,7 +89,8 @@ impl Request {
     /// (SW-021).
     #[must_use]
     pub fn epoch(&self) -> Epoch {
-        Epoch::new(0)
+        let [_, _, _, _, e0, e1, e2, e3, ..] = *self.as_bytes();
+        Epoch::new(u32::from_be_bytes([e0, e1, e2, e3]))
     }
 
     /// What is asked.
