@@ -156,6 +156,8 @@ La regola funziona perché due finestre consecutive si sovrappongono per 1800 s,
 
 **SW-022.** Alla fine della finestra il nodo DEVE cancellare insieme la chiave privata dell'epoca e il relativo insieme anti-replay. Mai uno senza l'altra: un insieme cancellato prima riapre il replay.
 
+Il nodo installa la chiave di una nuova epoca mentre è in funzione, senza toccare la finestra né gli insiemi anti-replay esistenti. Rifiuta la chiave di un'epoca già chiusa o esclusa da SW-042, e una seconda chiave per la stessa epoca.
+
 ### 5.2 Giorno di slot
 
 `D(t) = floor(t / 86400)`. Regola la derivazione degli slot (§7), i token (§11) e la scadenza dei blob. È un tipo distinto dall'epoca e i due NON DEVONO essere confrontabili nel codice.
@@ -305,11 +307,14 @@ Enc:  R = R ⊕ S(L ⊕ K1, |R|)        Dec:  L = L ⊕ H(K4, R)
 
 I giri si eseguono dall'alto in basso e ognuno usa i valori aggiornati dal precedente. L'uscita è `L ‖ R`. La stessa costruzione, con la stessa divisione della chiave, vale per la chiave derivata da `ks` in §6.5.
 
-Ogni nodo applica `Dec` con la propria `kp`. L'edge finale verifica i 16 byte a zero in tempo costante. Se non corrispondono, scarta in silenzio.
+Ogni nodo applica `Dec` con la propria `kp`. Chi apre l'ultimo strato verifica i 16 byte a zero in tempo costante e, se non corrispondono, scarta in silenzio:
+
+- in una **richiesta** (`cmd` `0x02`) è l'edge finale, dopo il proprio `Dec`;
+- in una **risposta** (`cmd` `0x03`) è il client, dopo l'apertura con la chiave derivata da `ks` (§6.5). Per il gateway quei byte sono ancora cifrati: NON DEVE controllarli e consegna il payload così com'è. Per il client una risposta scartata equivale a una risposta persa (§14).
 
 **SW-036.** Nessun dato utile all'instradamento verso lo slot può stare nell'header. Un nodo che marca il payload distrugge quindi anche `slot_id`, e l'edge finale non ha nulla da correlare oltre alla perdita.
 
-Resta un segnale di un bit: se il primo e l'ultimo nodo sono complici, un frame distrutto all'inizio e illeggibile alla fine conferma il percorso. È un limite noto di questa famiglia di formati [EROR]. L'attacco costa la perdita del frame, che i loop rendono osservabile (§10).
+Resta un segnale di un bit: se il primo e l'ultimo nodo sono complici, un frame distrutto all'inizio e illeggibile alla fine conferma il percorso. Vale per le richieste: in una risposta il gateway non distingue un payload alterato da uno integro. È un limite noto di questa famiglia di formati [EROR]. L'attacco costa la perdita del frame, che i loop rendono osservabile (§10).
 
 ### 6.4 Cella
 
@@ -340,7 +345,7 @@ Offset fissi, nessun campo lunghezza.
 | 36 | 4768 | header già costruito: L1, L2, L3, gateway del client |
 | 4804 | 32 | `ks`, da cui si deriva la chiave LIONESS della risposta |
 
-Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette l'header nel frame e lo invia. Ogni hop applica `Dec`. Il gateway legge `session_id` e `surb_id` e consegna un frame DELIVER. Il client ritrova le chiavi tramite `surb_id`, riapplica `Enc` con quelle dei nodi in ordine inverso, poi apre con `ks`.
+Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette nel frame l'header, l'`epoch` del SURB e il primo hop come `dest`, e lo invia. L'`epoch` è sempre quella del SURB, mai quella corrente di chi risponde: `mac_j` la copre. Ogni hop applica `Dec`. Il gateway legge `session_id` e `surb_id` e consegna un frame DELIVER. Il client ritrova le chiavi tramite `surb_id`, riapplica `Enc` con quelle dei nodi in ordine inverso, poi apre con la chiave derivata da `ks` e verifica i 16 byte a zero (§6.3).
 
 `HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS. `ks` DEVE essere di 32 byte casuali uniformi, nuovi per ogni SURB: per questo si usa direttamente come PRK, senza `HKDF-Extract`.
 
@@ -367,7 +372,7 @@ L'ordine è normativo:
 3. limite di frequenza del collegamento (§11.3), prima di qualunque operazione con chiave privata;
 4. decapsulazione (SW-046), derivazione, AEAD dell'header, controllo del routing (SW-045);
 5. `check_and_insert(epoch, rt)` in una sola operazione atomica;
-6. `Dec` del payload;
+6. `Dec` del payload e, solo con `cmd` `0x02`, verifica dei 16 byte a zero (§6.3);
 7. attesa di `delay_ms`, poi inoltro o consegna.
 
 **SW-040.** L'inserimento avviene solo dopo la verifica dell'AEAD, altrimenti chiunque potrebbe riempire l'insieme o bloccare un frame legittimo.
@@ -714,6 +719,7 @@ Versioni lette il 2026-12-29. «Audit» significa verifica indipendente pubblica
 | Prova di lavoro | `equix` 0.8.2 | Del progetto Tor, licenza LGPL-3.0 |
 | LIONESS | `lioness-rs` 0.2.0 | Usata da `sphinx-packet` di Nym. Nessun audit trovato |
 | Hash con chiave in LIONESS | `blake2` 0.11.0 (RustCrypto) | Nessun audit trovato |
+| HKDF, HMAC, hash | `hkdf` 0.13.0, `hmac` 0.13.0, `sha2` 0.11.3; `sha3` 0.12.0 e `shake` 0.1.0 tramite `x-wing` e `ml-kem` (RustCrypto) | Nessun audit noto |
 | Azzeramento, confronti | `zeroize` 1.9.2, `subtle` 2.6.1 | Diffuse |
 
 Nessuna delle librerie per X-Wing, ML-KEM e LIONESS in tabella ha un audit indipendente noto. La verifica formale di `libcrux-ml-kem` riguarda il codice di quella libreria e non lo sostituisce.
@@ -773,15 +779,16 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | Epoca ai bordi: `inizio−901`, `inizio−900`, `fine+899`, `fine+900` | SW-020 |
 | Per ogni secondo di due epoche: andata e ritorno di 1200 s, con client e nodo sfasati ciascuno di ±120 s in ogni combinazione, sempre accettati | SW-021 |
 | Chiave e insieme anti-replay spariscono insieme | SW-022 |
+| Chiave di `E+1` installata a nodo attivo: un frame di `E+1` si apre, il replay di un frame di `E` è ancora rifiutato. Chiave di un'epoca chiusa, o seconda chiave per la stessa epoca: rifiutata | SW-022, SW-042 |
 | Ritorno dopo 14 giorni: al massimo 14 documenti giornalieri più quello corrente | SW-025 |
 | Documento con 3 firme, con una firma PQ mancante, con epoca precedente: rifiutato | SW-024, SW-025 |
 | Vettori X-Wing della bozza 11 | SW-100 |
 | Bit-flip in `ct`, routing cifrato e tag: errore AEAD, stato invariato | SW-034, SW-040 |
 | Bit-flip nel riempimento dell'header: il frame passa, il riempimento in uscita è diverso | SW-035 |
-| Bit-flip nel payload al primo hop: l'ultimo scarta e non ricava lo slot | SW-036 |
+| Bit-flip nel payload di una richiesta al primo hop: l'ultimo scarta e non ricava lo slot | SW-036 |
 | Due invii dello stesso blob: nessun blocco di 16 byte in comune oltre al prefisso | SW-033 |
 | Campi riservati diversi da zero: REFUSED | SW-037 |
-| SURB: andata e ritorno; secondo uso scartato | SW-038 |
+| SURB: andata e ritorno, anche se chi risponde è già nell'epoca successiva; secondo uso scartato; un bit alterato nel payload della risposta: il gateway consegna, il client scarta | SW-038, §6.3, §6.5 |
 | Padding: 0, 1, 6101, 6102 byte; 6103 rifiutato; un byte non zero in ogni posizione rifiutato | SW-039 |
 | Lo stesso frame da N thread: un solo `Fresh` | SW-041 |
 | Insieme pieno: tag noto sempre `Replay`, tag nuovo `Full` | SW-041 |
