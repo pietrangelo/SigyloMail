@@ -6,6 +6,7 @@ use super::{layer::ROUTING_LEN, position::HopPosition};
 
 const FORWARD: u8 = 1;
 const DELIVER_TO_MAILBOX: u8 = 2;
+const DELIVER_TO_CLIENT: u8 = 3;
 
 /// What a layer tells the node that opens it:
 /// `command (1) | zero (3) | delay in ms (4) | next node (32)`. For a reply that
@@ -22,8 +23,6 @@ pub(crate) enum Routing {
     /// Hand the request to the mailbox. Only for the edge.
     DeliverToMailbox,
     /// Pass the reply to a client. Only for the edge.
-    // STUB: only the tests build it, until `parse` does.
-    #[cfg_attr(not(test), expect(dead_code))]
     DeliverToClient {
         /// The connection of the client.
         session: SessionId,
@@ -35,22 +34,19 @@ pub(crate) enum Routing {
 impl Routing {
     /// The only valid encoding.
     pub(crate) fn to_bytes(self) -> [u8; ROUTING_LEN] {
-        let (command, delay, next) = match self {
-            // STUB
-            Self::DeliverToClient { .. } => return [0; ROUTING_LEN],
+        let (command, delay, last) = match self {
             Self::Forward { next, delay } => {
                 // The low 4 bytes hold every `HopDelay`.
                 let [.., a, b, c, d] = delay.get().as_millis().to_be_bytes();
                 (FORWARD, [a, b, c, d], *next.as_bytes())
             }
             Self::DeliverToMailbox => (DELIVER_TO_MAILBOX, [0; 4], [0; NODE_ID_LEN]),
+            Self::DeliverToClient { session, surb_id } => {
+                let identifiers = session.as_bytes().iter().chain(surb_id.as_bytes());
+                (DELIVER_TO_CLIENT, [0; 4], joined(identifiers.copied()))
+            }
         };
-        let fields = [command, 0, 0, 0].into_iter().chain(delay).chain(next);
-        let mut bytes = [0; ROUTING_LEN];
-        for (slot, byte) in bytes.iter_mut().zip(fields) {
-            *slot = byte;
-        }
-        bytes
+        joined([command, 0, 0, 0].into_iter().chain(delay).chain(last))
     }
 
     /// Reads the instructions meant for `position`. `None` for whatever
@@ -58,8 +54,7 @@ impl Routing {
     /// position must not do.
     pub(crate) fn parse(bytes: &[u8; ROUTING_LEN], position: HopPosition) -> Option<Self> {
         if position == HopPosition::Edge {
-            let deliver = Self::DeliverToMailbox;
-            return (*bytes == deliver.to_bytes()).then_some(deliver);
+            return Self::parse_delivery(bytes);
         }
         let [FORWARD, 0, 0, 0, a, b, c, d, next @ ..] = bytes else {
             return None;
@@ -67,6 +62,27 @@ impl Routing {
         let delay = HopDelay::from_millis(u32::from_be_bytes([*a, *b, *c, *d]))?;
         Some(Self::Forward { next: NodeId::new(*next), delay })
     }
+
+    fn parse_delivery(bytes: &[u8; ROUTING_LEN]) -> Option<Self> {
+        let [DELIVER_TO_CLIENT, 0, 0, 0, 0, 0, 0, 0, identifiers @ ..] = bytes else {
+            let deliver = Self::DeliverToMailbox;
+            return (*bytes == deliver.to_bytes()).then_some(deliver);
+        };
+        let (session, surb_id) = identifiers.split_first_chunk()?;
+        Some(Self::DeliverToClient {
+            session: SessionId::new(*session),
+            surb_id: SurbId::new(surb_id.try_into().ok()?),
+        })
+    }
+}
+
+/// The first `N` of `bytes`, then zeros if there are fewer.
+fn joined<const N: usize>(bytes: impl Iterator<Item = u8>) -> [u8; N] {
+    let mut array = [0; N];
+    for (slot, byte) in array.iter_mut().zip(bytes) {
+        *slot = byte;
+    }
+    array
 }
 
 impl fmt::Debug for Routing {

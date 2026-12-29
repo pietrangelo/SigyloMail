@@ -2,7 +2,7 @@ use std::fmt;
 
 use super::{
     epoch::Epoch,
-    layout::{HEADER_LEN, SESSION_ID_LEN, SURB_ID_LEN, SURB_KEY_LEN, SURB_LEN},
+    layout::{HEADER_LEN, NODE_ID_LEN, SESSION_ID_LEN, SURB_ID_LEN, SURB_KEY_LEN, SURB_LEN},
     plaintext::Plaintext,
     routing::NodeId,
 };
@@ -93,21 +93,32 @@ impl Surb {
     /// Reads a reply block. Any bytes are one: only the nodes of the way back
     /// can tell whether its header is authentic.
     #[must_use]
-    pub fn from_bytes(_bytes: &[u8; SURB_LEN]) -> Self {
-        // STUB
+    pub fn from_bytes(bytes: &[u8; SURB_LEN]) -> Self {
+        let [e0, e1, e2, e3, rest @ ..] = bytes;
+        // Nothing here can panic: the four lengths add up to `SURB_LEN`.
+        let (first_hop_bytes, rest) = rest.split_at(NODE_ID_LEN);
+        let (header_bytes, key_bytes) = rest.split_at(HEADER_LEN);
+        let mut first_hop = [0; NODE_ID_LEN];
+        first_hop.copy_from_slice(first_hop_bytes);
+        let mut header = Box::new([0; HEADER_LEN]);
+        header.copy_from_slice(header_bytes);
         Self {
-            epoch: Epoch::new(0),
-            first_hop: NodeId::new([0; 32]),
-            header: Box::new([0; HEADER_LEN]),
-            key: Plaintext::zeroed(),
+            epoch: Epoch::new(u32::from_be_bytes([*e0, *e1, *e2, *e3])),
+            first_hop: NodeId::new(first_hop),
+            header,
+            key: Plaintext::from_parts(&[key_bytes]),
         }
     }
 
     /// The encoded reply block, wiped on drop because it holds the key.
     #[must_use]
     pub fn to_bytes(&self) -> Plaintext<SURB_LEN> {
-        // STUB
-        Plaintext::zeroed()
+        Plaintext::from_parts(&[
+            &self.epoch.get().to_be_bytes(),
+            self.first_hop.as_bytes(),
+            self.header.as_slice(),
+            self.key.as_bytes(),
+        ])
     }
 }
 

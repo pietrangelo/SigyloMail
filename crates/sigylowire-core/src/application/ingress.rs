@@ -9,7 +9,7 @@ use super::ports::{
 };
 use crate::core::{
     Action, Delivery, Epoch, EpochWindow, FRAME_LEN, Forward, Frame, FrameError, Kind, NodeId,
-    ReplayError, Request, SessionId, UnixTime,
+    ReplayError, Request, SessionId, UnixTime, frame_for_client,
 };
 
 /// A fresh, authentic frame.
@@ -174,9 +174,9 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
             Action::Deliver(plaintext) => {
                 Admitted::Deliver(Delivery::new(frame.epoch, Request::from_plaintext(plaintext)))
             }
-            // STUB
-            Action::DeliverToClient { session, .. } => {
-                Admitted::DeliverToClient { session, wire: Box::new([0; FRAME_LEN]) }
+            Action::DeliverToClient { session, surb_id, payload } => {
+                let wire = frame_for_client(frame.epoch, surb_id, &payload, rng);
+                Admitted::DeliverToClient { session, wire }
             }
         })
     }

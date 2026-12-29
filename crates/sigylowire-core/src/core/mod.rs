@@ -25,5 +25,6 @@ pub use plaintext::Plaintext;
 pub use replay::{ReplayError, ReplayTag};
 pub use request::{Command, Delivery, MalformedRequest, Request, RequestParts, SurbOfAnotherEpoch};
 pub use response::{MalformedResponse, Response, Status};
+pub(crate) use routing::frame_for_client;
 pub use routing::{Action, Forward, HopDelay, HopsLeft, NodeId, Relay};
 pub use surb::{SessionId, Surb, SurbId};

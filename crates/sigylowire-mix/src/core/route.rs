@@ -1,6 +1,6 @@
 use std::fmt;
 
-use sigylowire_core::{HopDelay, MAX_HOP_DELAY_MS, NodeId};
+use sigylowire_core::{HopDelay, MAX_ROUTE_DELAY_MS, NodeId};
 use thiserror::Error;
 
 use super::{position::HopPosition, routing::Routing};
@@ -73,26 +73,21 @@ impl<K> Route<K> {
             return Err(RouteError::RepeatedNode);
         }
         let total_millis: u128 = mixes.iter().map(|mix| mix.delay.get().as_millis()).sum();
-        if total_millis > u128::from(MAX_HOP_DELAY_MS) {
+        if total_millis > u128::from(MAX_ROUTE_DELAY_MS) {
             return Err(RouteError::TooSlow);
         }
         Ok(Self { mixes, edge })
     }
 
     /// Every node with its instructions, in the order in which they open the
-    /// frame.
-    pub(crate) fn hops(&self) -> [Hop<'_, K>; 4] {
+    /// frame. `delivery` is what the edge is told.
+    pub(crate) fn hops(&self, delivery: Routing) -> [Hop<'_, K>; 4] {
         let ([first, second, third], edge) = (self.mixes(), self.edge());
         [
             first.hop(HopPosition::First, second.id),
             second.hop(HopPosition::Second, third.id),
             third.hop(HopPosition::Third, edge.id),
-            Hop {
-                position: HopPosition::Edge,
-                id: edge.id,
-                key: &edge.key,
-                routing: Routing::DeliverToMailbox,
-            },
+            Hop { position: HopPosition::Edge, id: edge.id, key: &edge.key, routing: delivery },
         ]
     }
 

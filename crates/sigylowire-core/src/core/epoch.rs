@@ -1,4 +1,6 @@
-use super::layout::{EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, SENDER_LEAD_SECONDS};
+use super::layout::{
+    EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, REPLY_KEYS_SECONDS, SENDER_LEAD_SECONDS,
+};
 
 /// Seconds since the Unix epoch, as told by the caller's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,8 +50,8 @@ impl Epoch {
     /// nodes stopped accepting its frames (SW-038).
     #[must_use]
     pub const fn reply_keys_expire_at(self) -> UnixTime {
-        // STUB
-        UnixTime(0)
+        let end = (self.0 as u64).saturating_add(1).saturating_mul(EPOCH_SECONDS);
+        UnixTime(end.saturating_add(EPOCH_TOLERANCE_SECONDS).saturating_add(REPLY_KEYS_SECONDS))
     }
 
     const fn after(self, epochs: u32) -> Self {

@@ -8,8 +8,6 @@ use super::secrets::{PayloadKey, Prk};
 ///
 /// Its keys open a single reply, so there is no `Clone`. They are wiped on drop,
 /// and `Debug` shows nothing.
-// STUB: the fields without a reader wait for `PendingReplies::open`.
-#[expect(dead_code)]
 pub struct PendingReply {
     pub(crate) surb_id: SurbId,
     /// Epoch of the reply block, which decides how long the keys may live.

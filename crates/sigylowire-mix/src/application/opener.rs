@@ -5,9 +5,8 @@ use std::{
 
 use sigylowire_core::{
     Action, AuthenticationFailed, Epoch, EpochKeys, Frame, FrameOpener, HEADER_LEN, KeyRefused,
-    NodeId, Opened, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext, REQUEST_LEN, Relay,
+    NodeId, Opened, Plaintext, Relay,
 };
-use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::{
@@ -16,6 +15,7 @@ use super::{
 };
 use crate::core::{
     layer::{Layer, header_field},
+    payload::split_check,
     position::HopPosition,
     routing::Routing,
     secrets::PayloadKey,
@@ -113,9 +113,19 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
                 header: instructions.next_layers,
                 payload: Box::new(*payload.as_bytes()),
             })),
-            Routing::DeliverToMailbox => checked_request(&payload).map(Action::Deliver),
-            // STUB
-            Routing::DeliverToClient { .. } => Err(AuthenticationFailed),
+            Routing::DeliverToMailbox => {
+                let (untouched, request) = split_check(&payload);
+                bool::from(untouched)
+                    .then_some(Action::Deliver(request))
+                    .ok_or(AuthenticationFailed)
+            }
+            // Not checked: under the key of the response, nothing here tells an
+            // altered payload from a genuine one.
+            Routing::DeliverToClient { session, surb_id } => Ok(Action::DeliverToClient {
+                session,
+                surb_id,
+                payload: Box::new(*payload.as_bytes()),
+            }),
         }
     }
 
@@ -138,18 +148,4 @@ impl<S: LayerSuite> EpochKeys for LayerOpener<S> {
         vacant.insert(key);
         Ok(())
     }
-}
-
-/// The request behind the zeros that open an untouched payload.
-fn checked_request(
-    payload: &Plaintext<PAYLOAD_LEN>,
-) -> Result<Plaintext<REQUEST_LEN>, AuthenticationFailed> {
-    let (check, request) = payload.as_bytes().split_at(PAYLOAD_CHECK_LEN);
-    if !bool::from(check.ct_eq(&[0; PAYLOAD_CHECK_LEN])) {
-        return Err(AuthenticationFailed);
-    }
-    let mut plaintext = Plaintext::zeroed();
-    // Cannot panic: a payload is the check and then exactly one request.
-    plaintext.as_mut_bytes().copy_from_slice(request);
-    Ok(plaintext)
 }

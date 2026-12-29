@@ -8,6 +8,9 @@ use super::{
     request::Command,
 };
 
+/// Tells the command code of a response from that of a request.
+const RESPONSE_BIT: u8 = 0x80;
+
 /// How a mailbox answers a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -18,6 +21,17 @@ pub enum Status {
     Miss = 1,
     /// Not done, without saying why.
     Refused = 2,
+}
+
+impl Status {
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ok),
+            1 => Some(Self::Miss),
+            2 => Some(Self::Refused),
+            _ => None,
+        }
+    }
 }
 
 /// The bytes are not a response. It does not say what is wrong with them.
@@ -40,9 +54,9 @@ pub struct Response {
 impl Response {
     /// Builds a response.
     #[must_use]
-    pub fn new(command: Command, status: Status, _body: &[u8; RESPONSE_BODY_LEN]) -> Self {
-        // STUB
-        Self { command, status, cell: Plaintext::zeroed() }
+    pub fn new(command: Command, status: Status, body: &[u8; RESPONSE_BODY_LEN]) -> Self {
+        let codes = [command as u8 | RESPONSE_BIT, status as u8, 0, 0];
+        Self { command, status, cell: Plaintext::from_parts(&[&codes, body]) }
     }
 
     /// Reads a response from an authenticated payload.
@@ -51,9 +65,14 @@ impl Response {
     ///
     /// [`MalformedResponse`] for an unknown command or status, for the code of a
     /// request, and for a reserved byte that is not zero.
-    pub fn from_plaintext(_plaintext: Plaintext<REQUEST_LEN>) -> Result<Self, MalformedResponse> {
-        // STUB
-        Err(MalformedResponse)
+    pub fn from_plaintext(cell: Plaintext<REQUEST_LEN>) -> Result<Self, MalformedResponse> {
+        let [command, status, 0, 0, ..] = cell.as_bytes() else {
+            return Err(MalformedResponse);
+        };
+        // The code of a request gains the bit here, and is then unknown.
+        let command = Command::from_code(command ^ RESPONSE_BIT).ok_or(MalformedResponse)?;
+        let status = Status::from_code(*status).ok_or(MalformedResponse)?;
+        Ok(Self { command, status, cell })
     }
 
     /// The encoded response.

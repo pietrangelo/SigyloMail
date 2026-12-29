@@ -26,7 +26,7 @@ pub enum Command {
 }
 
 impl Command {
-    const fn from_code(code: u8) -> Option<Self> {
+    pub(super) const fn from_code(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::Deposit),
             2 => Some(Self::Fetch),
@@ -84,9 +84,13 @@ impl Request {
     /// The command's argument.
     #[must_use]
     pub fn body(&self) -> &[u8] {
+        self.surb_and_body().1
+    }
+
+    fn surb_and_body(&self) -> (&[u8], &[u8]) {
         let [_, _, _, _, rest @ ..] = self.as_bytes();
         // Cannot panic: `rest` is `SURB_LEN + REQUEST_BODY_LEN` long.
-        rest.split_at(SURB_LEN).1
+        rest.split_at(SURB_LEN)
     }
 }
 
@@ -120,8 +124,6 @@ impl Request {
 #[derive(Debug)]
 pub struct Delivery {
     epoch: Epoch,
-    // STUB: without a reader until `into_parts` exists.
-    #[expect(dead_code)]
     request: Request,
 }
 
@@ -148,8 +150,13 @@ impl Delivery {
     /// [`SurbOfAnotherEpoch`]: the request is dropped, command included, and must
     /// not be answered. This comes before any judgement on the command.
     pub fn into_parts(self) -> Result<RequestParts, SurbOfAnotherEpoch> {
-        // STUB
-        Err(SurbOfAnotherEpoch)
+        let (surb, body) = self.request.surb_and_body();
+        let surb = Surb::from_bytes(Plaintext::from_parts(&[surb]).as_bytes());
+        if surb.epoch != self.epoch {
+            return Err(SurbOfAnotherEpoch);
+        }
+        let body = Plaintext::from_parts(&[body]);
+        Ok(RequestParts { command: self.request.command(), surb, body })
     }
 }
 

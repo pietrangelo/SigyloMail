@@ -123,6 +123,23 @@ impl Relay {
     }
 }
 
+/// The frame by which a gateway passes a reply on to its client, section 6.5.
+/// Only the identifier and the payload mean something to the client.
+pub(crate) fn frame_for_client(
+    epoch: Epoch,
+    surb_id: SurbId,
+    payload: &[u8; PAYLOAD_LEN],
+    rng: &mut impl CryptoRng,
+) -> Box<[u8; FRAME_LEN]> {
+    let mut dest = [0; NODE_ID_LEN];
+    for (slot, byte) in dest.iter_mut().zip(surb_id.as_bytes()) {
+        *slot = *byte;
+    }
+    let mut header = Box::new([0; HEADER_LEN]);
+    rng.fill_bytes(header.as_mut_slice());
+    Frame { kind: Kind::Deliver, epoch, dest: &dest, header: &header, payload }.to_bytes()
+}
+
 /// A frame ready for the next hop. Its `Debug` hides the route.
 pub struct Forward {
     /// Where it goes.

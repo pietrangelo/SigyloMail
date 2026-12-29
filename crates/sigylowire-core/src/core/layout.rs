@@ -24,7 +24,8 @@ pub const HEADER_LAYER_LEN: usize = 1_120 + 40 + 32;
 /// nobody authenticates.
 pub const HEADER_LEN: usize = MAX_HOPS * HEADER_LAYER_LEN;
 /// Zeros that open every payload. Finding them proves its integrity, which only
-/// the last hop can check.
+/// whoever removes the last layer can check: the edge for a request, the client
+/// for a response.
 pub const PAYLOAD_CHECK_LEN: usize = 16;
 /// Encrypted payload.
 pub const PAYLOAD_LEN: usize = PAYLOAD_CHECK_LEN + REQUEST_LEN;
