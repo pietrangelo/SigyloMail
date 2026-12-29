@@ -11,6 +11,7 @@ use super::{
         PAYLOAD_LEN, REQUEST_LEN,
     },
     plaintext::Plaintext,
+    surb::{SessionId, SurbId},
 };
 
 /// What the routing header asks a node to do.
@@ -19,6 +20,16 @@ pub enum Action {
     Forward(Relay),
     /// This node is the destination: the payload without its check zeros.
     Deliver(Plaintext<REQUEST_LEN>),
+    /// This node is the gateway of the client that waits for this reply.
+    DeliverToClient {
+        /// The connection of the client.
+        session: SessionId,
+        /// What tells the client which reply this is.
+        surb_id: SurbId,
+        /// The payload without this hop's layer, NOT checked: the zeros are still
+        /// encrypted, and only the client can look for them.
+        payload: Box<[u8; PAYLOAD_LEN]>,
+    },
 }
 
 /// Identifies a node of the network.
@@ -110,6 +121,23 @@ impl Relay {
         .to_bytes();
         Forward { next: self.next, delay: self.delay, wire }
     }
+}
+
+/// The frame by which a gateway passes a reply on to its client, section 6.5.
+/// Only the identifier and the payload mean something to the client.
+pub(crate) fn frame_for_client(
+    epoch: Epoch,
+    surb_id: SurbId,
+    payload: &[u8; PAYLOAD_LEN],
+    rng: &mut impl CryptoRng,
+) -> Box<[u8; FRAME_LEN]> {
+    let mut dest = [0; NODE_ID_LEN];
+    for (slot, byte) in dest.iter_mut().zip(surb_id.as_bytes()) {
+        *slot = *byte;
+    }
+    let mut header = Box::new([0; HEADER_LEN]);
+    rng.fill_bytes(header.as_mut_slice());
+    Frame { kind: Kind::Deliver, epoch, dest: &dest, header: &header, payload }.to_bytes()
 }
 
 /// A frame ready for the next hop. Its `Debug` hides the route.

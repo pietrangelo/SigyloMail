@@ -10,72 +10,21 @@
 mod support;
 
 use sigylowire_core::{
-    Action, Epoch, EpochKeys, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay, Kind,
-    NodeId, Plaintext, REQUEST_LEN, ReplayError, ReplayGuard, ReplayTag, Request,
+    Action, Epoch, EpochKeys, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, Kind, Plaintext,
+    REQUEST_LEN, Request,
 };
-use sigylowire_crypto::{NodePrivateKey, NodePublicKey, PostQuantumSuite};
-use sigylowire_mix::{
-    FrameBuilder, HopPosition, HybridKem, KeyDerivation, LayerOpener, MailboxHop, MixHop, Prk,
-    Route,
-};
-use support::{HEADER_AT, Script, Vectors, sha256};
-use zeroize::Zeroizing;
+use sigylowire_crypto::PostQuantumSuite;
+use sigylowire_mix::{FrameBuilder, HopPosition, HybridKem, KeyDerivation, LayerOpener, Prk};
+use support::{HEADER_AT, Script, Tag, Vectors, hops, sha256, vector_route};
 
 fn vector() -> Vectors {
     Vectors::parse(include_str!("vectors/layered_frame_v1.txt"))
-}
-
-struct Hop<'a> {
-    vector: &'a Vectors,
-    position: HopPosition,
-}
-
-impl Hop<'_> {
-    fn bytes(&self, name: &str) -> &[u8] {
-        self.vector.bytes(&format!("hop{}.{name}", self.position.index()))
-    }
-
-    fn array<const N: usize>(&self, name: &str) -> [u8; N] {
-        self.bytes(name).try_into().unwrap()
-    }
-
-    fn id(&self) -> NodeId {
-        NodeId::new(self.array("id"))
-    }
-
-    fn private_key(&self) -> NodePrivateKey {
-        NodePrivateKey::from_seed(&Zeroizing::new(self.array("seed")))
-    }
-
-    fn public_key(&self) -> NodePublicKey {
-        NodePublicKey::from_bytes(&self.array("pk")).unwrap()
-    }
-
-    fn delay(&self) -> HopDelay {
-        let millis = self.bytes("routing")[4..8].try_into().unwrap();
-        HopDelay::from_millis(u32::from_be_bytes(millis)).unwrap()
-    }
-}
-
-fn hops(vector: &Vectors) -> [Hop<'_>; 4] {
-    HopPosition::ALL.map(|position| Hop { vector, position })
 }
 
 fn epoch(vector: &Vectors) -> Epoch {
     let prefix: [u8; 8] = vector.array("prefix");
     assert_eq!(prefix[..4], [1, Kind::Mix as u8, 1, 0]);
     Epoch::new(u32::from_be_bytes(prefix[4..].try_into().unwrap()))
-}
-
-struct Tag(Option<(Epoch, [u8; 32])>);
-
-impl ReplayGuard for Tag {
-    fn register(&mut self, epoch: Epoch, tag: ReplayTag) -> Result<(), ReplayError> {
-        self.0 = Some((epoch, *tag.as_bytes()));
-        Ok(())
-    }
-
-    fn forget_before(&mut self, _: Epoch) {}
 }
 
 /// Every secret of section 6.2, step by step, so that a mismatch in the frame
@@ -110,21 +59,17 @@ fn the_secrets_of_every_hop_match_the_reference() {
 #[test]
 fn the_builder_reproduces_the_reference_frame() {
     let vector = vector();
-    let [first, second, third, edge] = hops(&vector);
-    let mix = |hop: &Hop<'_>| MixHop { id: hop.id(), key: hop.public_key(), delay: hop.delay() };
-    let route = Route::new(
-        [mix(&first), mix(&second), mix(&third)],
-        MailboxHop { id: edge.id(), key: edge.public_key() },
-    )
-    .unwrap();
     let mut plaintext = Plaintext::<REQUEST_LEN>::zeroed();
     plaintext.as_mut_bytes().copy_from_slice(vector.bytes("cell"));
     let mut draws = Script(vector.bytes("draws").to_vec());
 
+    let request = Request::from_plaintext(plaintext);
+    assert_eq!(request.epoch(), epoch(&vector));
+
     let frame = FrameBuilder::new(PostQuantumSuite)
-        .wrap(epoch(&vector), &route, &Request::from_plaintext(plaintext), &mut draws)
+        .wrap(&vector_route(&vector), request, &mut draws)
         .unwrap();
-    assert_eq!(frame.first_hop, first.id());
+    assert_eq!(frame.first_hop.as_bytes()[..], *vector.bytes("hop1.id"));
     assert!(frame.wire[..] == *vector.bytes("frame"));
     assert_eq!(draws.0, []);
 }
@@ -168,6 +113,7 @@ fn every_hop_opens_the_reference_frame() {
                 assert!(plaintext.as_bytes()[..] == *vector.bytes("cell"));
                 None
             }
+            Action::DeliverToClient { .. } => panic!("a request taken for a reply"),
         };
         match next {
             Some(next) => wire = next,

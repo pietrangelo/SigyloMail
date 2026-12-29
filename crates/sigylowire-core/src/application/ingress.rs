@@ -8,22 +8,36 @@ use super::ports::{
     ReplayGuard,
 };
 use crate::core::{
-    Action, Epoch, EpochWindow, Forward, Frame, FrameError, Kind, NodeId, ReplayError, Request,
-    UnixTime,
+    Action, Delivery, Epoch, EpochWindow, FRAME_LEN, Forward, Frame, FrameError, Kind, NodeId,
+    ReplayError, Request, SessionId, UnixTime, frame_for_client,
 };
 
 /// A fresh, authentic frame.
-#[derive(Debug)]
 pub enum Admitted {
     /// To be passed on.
     Forward(Forward),
-    /// A request for this node.
-    Deliver {
-        /// Epoch the request was built for.
-        epoch: Epoch,
-        /// The request.
-        request: Request,
+    /// A request for the mailbox of this node.
+    Deliver(Delivery),
+    /// A reply for a client of this node. If the session is unknown or closed, the
+    /// caller drops it and stays silent.
+    DeliverToClient {
+        /// The connection of the client.
+        session: SessionId,
+        /// What to send: a [`Kind::Deliver`] frame, in the layout of section 6.5.
+        /// Its epoch is that of the frame just opened, its header is all new
+        /// filler, and its payload was not checked: nobody but the client can.
+        wire: Box<[u8; FRAME_LEN]>,
     },
+}
+
+impl fmt::Debug for Admitted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forward(forward) => f.debug_tuple("Forward").field(forward).finish(),
+            Self::Deliver(delivery) => f.debug_tuple("Deliver").field(delivery).finish(),
+            Self::DeliverToClient { .. } => f.write_str("DeliverToClient(<redacted>)"),
+        }
+    }
 }
 
 /// A frame the node drops, without answering.
@@ -128,7 +142,7 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     }
 
     /// Admits or discards the bytes of one frame, received at `now`. `rng` writes
-    /// the filler of forwarded frames.
+    /// the filler of forwarded frames and of those for a client.
     ///
     /// # Errors
     ///
@@ -157,10 +171,13 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
 
         Ok(match self.opener.open_payload(instructions, &frame)? {
             Action::Forward(relay) => Admitted::Forward(relay.into_forward(frame.epoch, rng)),
-            Action::Deliver(plaintext) => Admitted::Deliver {
-                epoch: frame.epoch,
-                request: Request::from_plaintext(plaintext),
-            },
+            Action::Deliver(plaintext) => {
+                Admitted::Deliver(Delivery::new(frame.epoch, Request::from_plaintext(plaintext)))
+            }
+            Action::DeliverToClient { session, surb_id, payload } => {
+                let wire = frame_for_client(frame.epoch, surb_id, &payload, rng);
+                Admitted::DeliverToClient { session, wire }
+            }
         })
     }
 
