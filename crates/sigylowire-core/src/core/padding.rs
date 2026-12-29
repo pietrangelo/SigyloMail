@@ -3,7 +3,7 @@ use std::fmt;
 use subtle::{ConditionallySelectable, ConstantTimeEq, ConstantTimeGreater};
 use thiserror::Error;
 
-use crate::{layout::LENGTH_PREFIX_LEN, plaintext::Plaintext};
+use super::{layout::LENGTH_PREFIX_LEN, plaintext::Plaintext};
 
 /// Why padding failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -93,5 +93,77 @@ impl<const N: usize> Content<N> {
 impl<const N: usize> fmt::Debug for Content<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Content(<redacted>)")
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+    use crate::core::BLOB_PLAINTEXT_LEN;
+
+    type Blob = Plaintext<BLOB_PLAINTEXT_LEN>;
+    const MAX_CONTENT_LEN: usize = BLOB_PLAINTEXT_LEN - 2;
+
+    fn block_of(bytes: &[u8; BLOB_PLAINTEXT_LEN]) -> Blob {
+        let mut block = Blob::zeroed();
+        *block.as_mut_bytes() = *bytes;
+        block
+    }
+
+    #[test]
+    fn every_admissible_length_round_trips() {
+        let content = [0xff; MAX_CONTENT_LEN];
+        for len in 0..=MAX_CONTENT_LEN {
+            let block = Blob::pad(&content[..len]).unwrap();
+            assert!(*block.unpad().unwrap().as_bytes() == content[..len]);
+        }
+    }
+
+    #[test]
+    fn content_beyond_the_maximum_is_refused_not_truncated() {
+        let actual = MAX_CONTENT_LEN + 1;
+        assert_eq!(
+            Blob::pad(&vec![0; actual]).unwrap_err(),
+            PaddingError::ContentTooLong { actual, max: MAX_CONTENT_LEN }
+        );
+    }
+
+    #[test]
+    fn the_smallest_and_the_largest_block_work_too() {
+        assert_eq!(Plaintext::<3>::pad(b"a").unwrap().unpad().unwrap().as_bytes(), b"a");
+        let content = [1; 0xffff - 2];
+        let block = Plaintext::<0xffff>::pad(&content).unwrap();
+        assert!(*block.unpad().unwrap().as_bytes() == content);
+    }
+
+    mod adversary {
+        use super::*;
+
+        #[test]
+        fn a_declared_length_beyond_the_block_is_malformed() {
+            for declared in [MAX_CONTENT_LEN + 1, BLOB_PLAINTEXT_LEN, usize::from(u16::MAX)] {
+                let mut bytes = [0; BLOB_PLAINTEXT_LEN];
+                bytes[..2].copy_from_slice(&u16::try_from(declared).unwrap().to_be_bytes());
+                assert_eq!(block_of(&bytes).unpad().unwrap_err(), PaddingError::Malformed);
+            }
+        }
+
+        #[test]
+        fn any_non_zero_padding_byte_is_malformed() {
+            let valid = *Blob::pad(b"abc").unwrap().as_bytes();
+            for offset in 5..BLOB_PLAINTEXT_LEN {
+                let mut bytes = valid;
+                bytes[offset] = 0x80;
+                assert_eq!(block_of(&bytes).unpad().unwrap_err(), PaddingError::Malformed);
+            }
+        }
+
+        #[test]
+        fn debug_output_never_shows_plaintext() {
+            let block = Blob::pad(&[0xab; 4]).unwrap();
+            assert_eq!(format!("{block:?}"), "Plaintext(<redacted>)");
+            assert_eq!(format!("{:?}", block.unpad().unwrap()), "Content(<redacted>)");
+        }
     }
 }

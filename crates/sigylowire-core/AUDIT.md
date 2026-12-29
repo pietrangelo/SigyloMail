@@ -8,11 +8,11 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 
 | | Punto | Dove |
 |---|---|---|
-| 👁 | Leggere un frame non copia e non alloca: `Frame` prende in prestito il buffer di ricezione | `frame.rs` |
-| 👁 | Nessuna allocazione dipende da una lunghezza ricevuta: tutte le dimensioni sono costanti | `layout.rs` |
-| 👁 | I testi in chiaro usano un blocco heap di dimensione fissa, che non cresce e quindi non lascia copie da riallocazione | `plaintext.rs` |
+| 👁 | Leggere un frame non copia e non alloca: `Frame` prende in prestito il buffer di ricezione | `core/frame.rs` |
+| 👁 | Nessuna allocazione dipende da una lunghezza ricevuta: tutte le dimensioni sono costanti | `core/layout.rs` |
+| 👁 | I testi in chiaro usano un blocco heap di dimensione fissa, che non cresce e quindi non lascia copie da riallocazione | `core/plaintext.rs` |
 | ✅ | La memoria anti-replay ha un tetto per epoca e si libera quando l'epoca chiude | `advancing_the_clock_frees_capacity` |
-| ⚠️ | L'insieme dei tag cresce per raddoppi: con milioni di tag la riallocazione ferma il nodo per un attimo. Da misurare prima di decidere se riservare tutto all'avvio | `replay.rs` |
+| ⚠️ | L'insieme dei tag cresce per raddoppi: con milioni di tag la riallocazione ferma il nodo per un attimo. Da misurare prima di decidere se riservare tutto all'avvio | `application/in_memory_replay_guard.rs` |
 
 ## Errori e tempi
 
@@ -23,17 +23,17 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 | ✅ | Il frame inoltrato lo costruisce il core: destinazione uguale a `next`, riempimento riscritto per intero (SW-035) | `a_forwarded_frame_carries_the_next_layers_and_only_new_filler` |
 | ✅ | Nessuna chiave viene usata per frame già esclusi dai campi pubblici | `no_key_is_used_for_another_node_another_link_or_a_closed_epoch` |
 | ✅ | Il tag si registra solo dopo l'autenticazione dell'header, e il payload si apre solo dopo la registrazione. Il tipo `Opened` impedisce di saltare il passaggio | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
-| 👁 | L'unpadding legge sempre tutto il blocco e confronta con `subtle`. Il tempo reale non è stato misurato | `padding.rs` |
-| ⚠️ | Il tempo totale di `accept` rivela a che passo si è fermato, perché ogni passo costa di più. Chi osserva il nodo da vicino può distinguere un replay da un falso. Non rispondere mai lo nasconde in rete, non sulla stessa macchina | `ingress.rs` |
-| ⚠️ | La ricerca del tag non è a tempo costante. I tag derivano da un segreto e l'insieme usa un hash con chiave casuale, quindi non se ne ricava un tag utile | `replay.rs` |
+| 👁 | L'unpadding legge sempre tutto il blocco e confronta con `subtle`. Il tempo reale non è stato misurato | `core/padding.rs` |
+| ⚠️ | Il tempo totale di `accept` rivela a che passo si è fermato, perché ogni passo costa di più. Chi osserva il nodo da vicino può distinguere un replay da un falso. Non rispondere mai lo nasconde in rete, non sulla stessa macchina | `application/ingress.rs` |
+| ⚠️ | La ricerca del tag non è a tempo costante. I tag derivano da un segreto e l'insieme usa un hash con chiave casuale, quindi non se ne ricava un tag utile | `application/in_memory_replay_guard.rs` |
 
 ## Limiti di dimensione
 
 | | Punto | Dove |
 |---|---|---|
 | ✅ | Ogni lunghezza da 0 a 16.385 diversa da 16.384 viene scartata | `every_length_but_the_exact_one_is_rejected` |
-| ✅ | La somma dei campi è uguale al frame, e al massimo due epoche sono aperte: controllato in compilazione | `layout.rs` |
-| ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `tests/padding.rs` |
+| ✅ | La somma dei campi è uguale al frame, e al massimo due epoche sono aperte: controllato in compilazione | `core/layout.rs` |
+| ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `core/padding.rs` |
 | ✅ | Ritardo massimo di 600.000 ms imposto dal tipo `HopDelay` | `a_hop_delay_never_exceeds_the_maximum` |
 | ✅ | Le epoche saturano ai due estremi, senza overflow | `the_window_saturates_at_both_ends_of_time` |
 | ✅ | A insieme pieno i tag nuovi sono rifiutati e nessuno viene espulso | `a_full_epoch_refuses_new_tags_and_forgets_none` |
@@ -43,9 +43,9 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 | | Punto | Dove |
 |---|---|---|
 | ✅ | Zero `unsafe` (`forbid`). `unwrap`, `expect`, `panic!`, indici e aritmetica non controllata sono errori di lint nel codice di produzione | `Cargo.toml` |
-| 👁 | Resta uno `split_at`, che non può fallire: le due lunghezze sono costanti | `request.rs` |
-| 👁 | I testi in chiaro si azzerano alla distruzione con `zeroize::Zeroizing`. Nessun test lo osserva: servirebbe leggere memoria liberata, cioè `unsafe` | `plaintext.rs` |
-| ⚠️ | Chi chiama `Request::new` tiene la propria copia di SURB e corpo e deve azzerarla da sé | `request.rs` |
+| 👁 | Resta uno `split_at`, che non può fallire: le due lunghezze sono costanti | `core/request.rs` |
+| 👁 | I testi in chiaro si azzerano alla distruzione con `zeroize::Zeroizing`. Nessun test lo osserva: servirebbe leggere memoria liberata, cioè `unsafe` | `core/plaintext.rs` |
+| ⚠️ | Chi chiama `Request::new` tiene la propria copia di SURB e corpo e deve azzerarla da sé | `core/request.rs` |
 
 ## Limiti da sapere
 

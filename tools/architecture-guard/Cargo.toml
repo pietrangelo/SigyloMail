@@ -1,0 +1,23 @@
+[package]
+name = "architecture-guard"
+description = "Static check of the rosette: pure domain rings, adapters outside, shells that only wire."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rosette]
+role = "tool"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Reads Rust as a syntax tree: searching the text would miss groups, renames and macros.
+syn = { version = "3.0.12", default-features = false, features = ["full", "parsing", "visit"] }
+# The tokens inside macros, which syn hands over unparsed.
+proc-macro2 = { version = "1.0.113", default-features = false }
+# Reads the manifests as Cargo does.
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

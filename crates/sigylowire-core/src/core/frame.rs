@@ -2,7 +2,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::{
+use super::{
     epoch::Epoch,
     layout::{FRAME_LEN, HEADER_LEN, NODE_ID_LEN, PAYLOAD_LEN, PREFIX_LEN},
 };

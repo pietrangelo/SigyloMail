@@ -43,6 +43,9 @@ jobs:
       - name: Clippy
         if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Architettura
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo run --locked -p architecture-guard
       - name: Test
         if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
