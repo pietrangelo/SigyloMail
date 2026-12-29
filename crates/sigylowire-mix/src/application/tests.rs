@@ -406,6 +406,28 @@ fn debug_output_never_shows_nodes_keys_or_route() {
 mod adversary {
     use super::*;
 
+    /// SW-022. The node saw no frame for three epochs. The late key wakes it up:
+    /// that key is dropped, and so is the one that expired meanwhile.
+    #[test]
+    fn a_late_key_is_dropped_together_with_the_expired_one() {
+        let first = HopPosition::First;
+        let expired = private_key(first);
+        let late = private_key(first);
+        let alive = [&expired, &late].map(|key| Rc::downgrade(&key.alive));
+        let mut opener = LayerOpener::new(FakeSuite::default(), id(first), first);
+        opener.install_key(NOW, expired).unwrap();
+        let guard = InMemoryReplayGuard::new(64.try_into().unwrap());
+        let mut node =
+            NodeIngress::new(id(first), opener, guard, NoLog, EpochWindow::starting_at(now()));
+        assert!(alive[0].upgrade().is_some());
+
+        let three_epochs_later =
+            UnixTime::from_seconds(u64::from(NOW.get() + 3) * EPOCH_SECONDS + EPOCH_SECONDS / 2);
+        let outcome = node.install_key(three_epochs_later, Epoch::new(1_001), late);
+        assert_eq!(outcome, Err(KeyRefused::EpochForgotten));
+        assert!(alive.iter().all(|key| key.upgrade().is_none()));
+    }
+
     fn header_refused(opener: &LayerOpener<FakeSuite>, wire: &Wire) -> bool {
         opener.open_header(&Frame::parse(&wire[..]).unwrap()).is_err()
     }

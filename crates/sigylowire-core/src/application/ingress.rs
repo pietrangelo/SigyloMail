@@ -179,14 +179,20 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     }
 }
 
-impl<O: EpochKeys, G, L> NodeIngress<O, G, L> {
+impl<O: EpochKeys, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     /// Adds the private key of an epoch while the node runs. The window, the
     /// replay guard and the epoch log stay as they are.
     ///
     /// # Errors
     ///
     /// [`KeyRefused`], also for every epoch before the oldest of the window.
-    pub fn install_key(&mut self, epoch: Epoch, key: O::PrivateKey) -> Result<(), KeyRefused> {
+    // STUB: `_now` is ignored, so the window may be stale.
+    pub fn install_key(
+        &mut self,
+        _now: UnixTime,
+        epoch: Epoch,
+        key: O::PrivateKey,
+    ) -> Result<(), KeyRefused> {
         if epoch < self.window.oldest() {
             return Err(KeyRefused::EpochForgotten);
         }

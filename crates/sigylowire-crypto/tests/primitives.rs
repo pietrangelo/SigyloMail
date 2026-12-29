@@ -13,6 +13,7 @@ use sigylowire_core::{AuthenticationFailed, PAYLOAD_LEN};
 use sigylowire_crypto::PostQuantumSuite;
 use sigylowire_mix::{
     HeaderCipher, HeaderKeys, KeyDerivation, LayerSecret, PayloadCipher, PayloadKey, Prk,
+    SuiteFailure,
 };
 use support::{Vectors, hmac_sha256, request, sha256, share_a_block, unhex, wide_encrypt};
 use zeroize::Zeroizing;
@@ -64,6 +65,17 @@ fn expansion_reproduces_the_vectors_of_rfc_5869() {
         &[],
         "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
     );
+}
+
+/// RFC 5869, section 2.3: at most 255 blocks of SHA-256. Beyond them the library
+/// fails, and the adapter must say so instead of returning zeros.
+#[test]
+fn an_expansion_beyond_the_limit_of_hkdf_is_a_failure() {
+    let prk = Prk::new(Zeroizing::new([7; 32]));
+    let longest = PostQuantumSuite.expand::<8_160>(&prk, &[b"info"]).unwrap();
+    assert_ne!(longest[8_128..], [0; 32]);
+    let too_long = PostQuantumSuite.expand::<8_161>(&prk, &[b"info"]);
+    assert_eq!(too_long.err(), Some(SuiteFailure));
 }
 
 /// The inputs of RFC 5869 are not 32 bytes long, so they do not fit the port.

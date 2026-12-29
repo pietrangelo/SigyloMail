@@ -104,14 +104,14 @@ fn a_key_installed_while_running_opens_the_next_epoch() {
     let early = node.accept(start_of_next(), &next[..], &mut rng());
     assert_eq!(early.unwrap_err().reason(), FORGED);
 
-    assert_eq!(node.install_key(NEXT, next_key(HopPosition::First)), Ok(()));
+    assert_eq!(node.install_key(start_of_next(), NEXT, next_key(HopPosition::First)), Ok(()));
     let admitted = node.accept(start_of_next(), &next[..], &mut rng());
     assert!(matches!(admitted, Ok(Admitted::Forward(_))));
     for seen in [&current, &next] {
         let replayed = node.accept(start_of_next(), &seen[..], &mut rng());
         assert_eq!(replayed.unwrap_err().reason(), REPLAYED);
     }
-    let second = node.install_key(NEXT, next_key(HopPosition::Second));
+    let second = node.install_key(start_of_next(), NEXT, next_key(HopPosition::Second));
     assert_eq!(second, Err(KeyRefused::AlreadyInstalled));
 }
 
@@ -388,10 +388,10 @@ mod adversary {
         aged.advance_to(UnixTime::from_seconds(u64::from(NEXT.get()) * EPOCH_SECONDS + 900));
         for mut node in [aged, resumed()] {
             for closed in [Epoch::new(0), Epoch::new(999), NOW] {
-                let refused = node.install_key(closed, private_key(first));
+                let refused = node.install_key(now(), closed, private_key(first));
                 assert_eq!(refused, Err(KeyRefused::EpochForgotten));
             }
-            assert_eq!(node.install_key(NEXT, next_key(first)), Ok(()));
+            assert_eq!(node.install_key(now(), NEXT, next_key(first)), Ok(()));
             assert!(node.accept(start_of_next(), &next_wire()[..], &mut rng()).is_ok());
         }
     }
