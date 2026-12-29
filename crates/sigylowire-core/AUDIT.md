@@ -36,7 +36,7 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 | ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `core/padding.rs` |
 | ✅ | Ritardo massimo di 600.000 ms imposto dal tipo `HopDelay` | `a_hop_delay_never_exceeds_the_maximum` |
 | ✅ | Le epoche saturano ai due estremi, senza overflow | `the_window_saturates_at_both_ends_of_time` |
-| ✅ | Un nodo in funzione riceve la chiave di una nuova epoca senza toccare finestra, tag e registro. La chiave di un'epoca chiusa, anche dopo un riavvio, non arriva all'opener (SW-022, SW-042) | `a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest`, `a_key_for_a_closed_epoch_never_reaches_the_opener`, `a_restarted_node_takes_keys_only_for_epochs_never_opened` |
+| ✅ | Un nodo in funzione riceve la chiave di una nuova epoca e conserva chiavi e tag di quelle ancora aperte. Prima porta avanti l'orologio: la chiave di un'epoca chiusa, anche se arriva in ritardo o dopo un riavvio, non arriva all'opener (SW-022, SW-042) | `a_key_installed_while_running_opens_its_epoch_and_keeps_the_rest`, `a_key_for_a_closed_epoch_never_reaches_the_opener`, `a_late_key_is_judged_by_the_clock_of_its_arrival`, `a_restarted_node_takes_keys_only_for_epochs_never_opened` |
 | ✅ | A insieme pieno i tag nuovi sono rifiutati e nessuno viene espulso | `a_full_epoch_refuses_new_tags_and_forgets_none` |
 
 ## Panic e memoria

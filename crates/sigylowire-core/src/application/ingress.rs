@@ -113,8 +113,9 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
 
     /// Moves time on and destroys keys and tags of the epochs that closed.
     ///
-    /// [`accept`](Self::accept) does it too, but a node without traffic must
-    /// call this at least once per epoch, or expired keys stay in memory.
+    /// [`accept`](Self::accept) and [`install_key`](Self::install_key) do it too,
+    /// but a node that does neither must call this at least once per epoch, or
+    /// expired keys stay in memory.
     pub fn advance_to(&mut self, now: UnixTime) {
         self.window.advance_to(now);
         self.close_epochs();
@@ -180,19 +181,22 @@ impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
 }
 
 impl<O: EpochKeys, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
-    /// Adds the private key of an epoch while the node runs. The window, the
-    /// replay guard and the epoch log stay as they are.
+    /// Adds the private key of an epoch, received at `now`, while the node runs.
+    ///
+    /// Time moves on first, as in [`accept`](Self::accept): keys and tags of the
+    /// epochs that closed are destroyed even if this key is refused. Those of the
+    /// open epochs stay, and nothing is written to the epoch log.
     ///
     /// # Errors
     ///
     /// [`KeyRefused`], also for every epoch before the oldest of the window.
-    // STUB: `_now` is ignored, so the window may be stale.
     pub fn install_key(
         &mut self,
-        _now: UnixTime,
+        now: UnixTime,
         epoch: Epoch,
         key: O::PrivateKey,
     ) -> Result<(), KeyRefused> {
+        self.advance_to(now);
         if epoch < self.window.oldest() {
             return Err(KeyRefused::EpochForgotten);
         }

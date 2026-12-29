@@ -63,7 +63,7 @@ cargo test --release -p sigylowire-crypto --test timing -- --ignored --nocapture
 
 - **La crittografia è solo quella degli strati di una richiesta.** SURB, comando `0x03`, handshake, ratchet, firme e credenziali non ci sono.
 - **X-Wing è ancora una bozza.** Se la versione finale cambia, cambia la suite, e con essa il formato.
-- **Una libreria che fallisce ferma l'operazione** con `SuiteFailure`, senza dire quale. È verificato con una suite finta in `sigylowire-mix`: le librerie vere non si possono far fallire da un test.
+- **Una libreria che fallisce ferma l'operazione** con `SuiteFailure`, senza dire quale. Che l'operazione si fermi è verificato con una suite finta in `sigylowire-mix`. Con le librerie vere un test fa fallire HKDF (`an_expansion_beyond_the_limit_of_hkdf_is_a_failure`), ma non `lioness-rs`: lì la conversione dell'errore è solo letta.
 - **Il generatore casuale è fidato.** Lo fornisce chi chiama: se si ripete, i segreti di due frame coincidono.
 - **Chi chiama `from_seed`** possiede il seme e deve azzerarlo.
 

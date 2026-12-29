@@ -156,7 +156,7 @@ La regola funziona perché due finestre consecutive si sovrappongono per 1800 s,
 
 **SW-022.** Alla fine della finestra il nodo DEVE cancellare insieme la chiave privata dell'epoca e il relativo insieme anti-replay. Mai uno senza l'altra: un insieme cancellato prima riapre il replay.
 
-Il nodo installa la chiave di una nuova epoca mentre è in funzione, senza toccare la finestra né gli insiemi anti-replay esistenti. Rifiuta la chiave di un'epoca già chiusa o esclusa da SW-042, e una seconda chiave per la stessa epoca.
+Il nodo installa la chiave di una nuova epoca mentre è in funzione: prima porta la finestra all'ora corrente e chiude le epoche scadute, poi conserva chiavi e insiemi anti-replay di quelle ancora aperte. Rifiuta la chiave di un'epoca già chiusa o esclusa da SW-042, e una seconda chiave per la stessa epoca.
 
 ### 5.2 Giorno di slot
 
