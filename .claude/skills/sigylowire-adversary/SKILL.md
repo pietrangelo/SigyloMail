@@ -13,7 +13,10 @@ Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Se puo
 2. **Confronta due mondi.** Con posta e senza, contatto A o contatto B, frame valido o falso: cosa cambia in dimensione, numero, ordine, tempo o errore? Ogni differenza è un candidato.
 3. **Passa le [trappole](../sigylowire/references/traps.md)** una per una sul testo o sul diff.
 4. **Verifica.** Sul codice, un finding è confermato solo con un test che fallisce. Su un documento, con la frase che lo permette e la sequenza di passi dell'attacco. Il resto si chiama «ipotesi».
-5. **Consegna** nel formato qui sotto e proponi le trappole nuove.
+5. **Fissa.** Un finding confermato diventa un test in `mod adversary`, che resta dopo la correzione.
+6. **Consegna** nel formato qui sotto e proponi le trappole nuove.
+
+Per una modifica grande o prima di un rilascio servono più revisori indipendenti, ognuno su un'area, e poi una verifica separata di ogni finding. Le correzioni si fanno a gruppi: prima il test che fallisce, poi la patch, poi un'altra revisione.
 
 ## Avversari
 
