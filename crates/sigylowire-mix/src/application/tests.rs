@@ -10,10 +10,10 @@
 use std::rc::{Rc, Weak};
 
 use sigylowire_core::{
-    Action, Admitted, AuthenticationFailed, Command, DiscardReason, EPOCH_SECONDS, Epoch,
+    Action, Admitted, AuthenticationFailed, Command, Delivery, DiscardReason, EPOCH_SECONDS, Epoch,
     EpochKeys, EpochWindow, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HopDelay,
     InMemoryReplayGuard, KeyRefused, Kind, NodeId, NodeIngress, PAYLOAD_LEN, PREFIX_LEN,
-    REQUEST_BODY_LEN, Request, SURB_LEN, UnixTime,
+    REQUEST_BODY_LEN, Request, RequestParts, SURB_LEN, Surb, UnixTime,
 };
 
 use super::{
@@ -25,8 +25,10 @@ use super::{
 use crate::core::{
     layer::{KEM_CIPHERTEXT_LEN, ROUTING_LEN},
     position::HopPosition,
-    route::{MailboxHop, MixHop, Route},
+    route::{EdgeHop, MixHop, Route},
 };
+
+mod replies;
 
 const NOW: Epoch = Epoch::new(1_000);
 const PREFIX: [u8; PREFIX_LEN] = [1, 1, 1, 0, 0, 0, 0x03, 0xe8];
@@ -59,19 +61,30 @@ fn route() -> Route<[u8; 32]> {
     };
     Route::new(
         [mix(first, DELAYS[0]), mix(second, DELAYS[1]), mix(third, DELAYS[2])],
-        MailboxHop { id: id(edge), key: key(edge) },
+        EdgeHop { id: id(edge), key: key(edge) },
     )
     .unwrap()
 }
 
 fn request() -> Request {
-    Request::new(Command::Deposit, &[0x33; SURB_LEN], &[0x44; REQUEST_BODY_LEN])
+    request_in(NOW)
+}
+
+/// The same, with a reply block of `epoch`.
+fn request_in(epoch: Epoch) -> Request {
+    let mut surb = [0x33; SURB_LEN];
+    surb[..4].copy_from_slice(&epoch.get().to_be_bytes());
+    Request::new(Command::Deposit, Surb::from_bytes(&surb), &[0x44; REQUEST_BODY_LEN])
+}
+
+/// What was sent, put together again from what a mailbox can take out.
+fn reassembled(delivery: Delivery) -> Request {
+    let RequestParts { command, surb, body } = delivery.into_parts().unwrap();
+    Request::new(command.unwrap(), surb, body.as_bytes())
 }
 
 fn wrap(suite: &FakeSuite) -> OutgoingFrame {
-    FrameBuilder::new(suite.clone())
-        .wrap(NOW, &route(), &request(), &mut FakeRng::default())
-        .unwrap()
+    FrameBuilder::new(suite.clone()).wrap(&route(), request(), &mut FakeRng::default()).unwrap()
 }
 
 /// The node at `position`, with its key for `NOW`.
@@ -154,11 +167,11 @@ fn a_request_crosses_three_mixes_and_reaches_its_mailbox() {
         wire = forward.wire;
     }
     let admitted = node(&suite, edge).accept(now(), &wire[..], &mut FakeRng::default());
-    let Ok(Admitted::Deliver { epoch, request: received }) = admitted else {
+    let Ok(Admitted::Deliver(delivery)) = admitted else {
         panic!("{admitted:?}");
     };
-    assert_eq!(epoch, NOW);
-    assert!(received.as_bytes() == request().as_bytes());
+    assert_eq!(delivery.epoch(), NOW);
+    assert!(reassembled(delivery).as_bytes() == request().as_bytes());
 }
 
 /// SW-033. One new encapsulation per node, from the edge back to the first mix,
@@ -167,7 +180,7 @@ fn a_request_crosses_three_mixes_and_reaches_its_mailbox() {
 fn a_frame_takes_four_draws_from_the_edge_back_to_the_first_mix() {
     let suite = FakeSuite::default();
     let mut rng = FakeRng::default();
-    let _ = FrameBuilder::new(suite.clone()).wrap(NOW, &route(), &request(), &mut rng);
+    let _ = FrameBuilder::new(suite.clone()).wrap(&route(), request(), &mut rng);
     assert_eq!(rng.fills, [64; 4]);
     let encapsulated: Vec<_> = suite
         .take_calls()
@@ -184,6 +197,53 @@ fn a_frame_takes_four_draws_from_the_edge_back_to_the_first_mix() {
         })
         .collect();
     assert_eq!(encapsulated, expected);
+}
+
+/// SW-021, SW-047. Prefix, keys and reply block say the same epoch, whichever it
+/// is, so every node opens the frame and the mailbox can open the request.
+#[test]
+fn a_request_travels_in_the_epoch_of_its_reply_block() {
+    for epoch in [1, 999, 1_000, 1_001, 0x0102_0304, u32::MAX].map(Epoch::new) {
+        let suite = FakeSuite::default();
+        let mut rng = FakeRng::default();
+        let sent = FrameBuilder::new(suite.clone()).wrap(&route(), request_in(epoch), &mut rng);
+        let mut wire = sent.unwrap().wire;
+        let prefix = [&[1, 1, 1, 0][..], &epoch.get().to_be_bytes()].concat();
+        assert_eq!(wire[..PREFIX_LEN], prefix);
+        let labels = [&b"header"[..], b"payload", b"replay"];
+        let contexts: Vec<_> = suite
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Expand { info, .. } => {
+                    labels.iter().find_map(|label| info.strip_prefix(*label).map(<[u8]>::to_vec))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(contexts.len(), 12);
+        assert!(contexts.iter().all(|context| context.starts_with(&prefix)));
+
+        let clock = UnixTime::from_seconds(u64::from(epoch.get()) * EPOCH_SECONDS + 1_800);
+        let [mixes @ .., edge] = HopPosition::ALL.map(|position| {
+            let mut opener = LayerOpener::new(suite.clone(), id(position), position);
+            opener.install_key(epoch, private_key(position)).unwrap();
+            let guard = InMemoryReplayGuard::new(64.try_into().unwrap());
+            NodeIngress::new(id(position), opener, guard, NoLog, EpochWindow::starting_at(clock))
+        });
+        for mut mix in mixes {
+            let Ok(Admitted::Forward(forward)) = mix.accept(clock, &wire[..], &mut rng) else {
+                panic!("{epoch:?}: not forwarded");
+            };
+            wire = forward.wire;
+        }
+        let mut mailbox = edge;
+        let Ok(Admitted::Deliver(delivery)) = mailbox.accept(clock, &wire[..], &mut rng) else {
+            panic!("{epoch:?}: not delivered");
+        };
+        assert_eq!(delivery.epoch(), epoch);
+        assert!(reassembled(delivery).as_bytes() == request_in(epoch).as_bytes());
+    }
 }
 
 /// Section 6.2, labels, context and lengths, and nothing derived besides.
@@ -330,6 +390,7 @@ fn a_mix_yields_the_next_layers_and_the_edge_a_request() {
                 assert_eq!(position, HopPosition::Edge);
                 assert!(plaintext.as_bytes() == request().as_bytes());
             }
+            Action::DeliverToClient { .. } => panic!("{position:?} took a request for a reply"),
         }
     }
 }
@@ -471,6 +532,15 @@ mod adversary {
             let mut accepting = node(&suite, position);
             let control = with_routing(&honest);
             assert!(accepting.accept(now(), &control[..], &mut FakeRng::default()).is_ok());
+            if position == HopPosition::Edge {
+                // The same frame as a reply: the command alone decides.
+                let mut accepting = node(&suite, position);
+                let mut reply = honest;
+                reply[0] = 3;
+                let admitted =
+                    accepting.accept(now(), &with_routing(&reply)[..], &mut FakeRng::default());
+                assert!(matches!(admitted, Ok(Admitted::DeliverToClient { .. })));
+            }
 
             let changed = |at: usize, bytes: &[u8]| {
                 let mut routing = honest;
@@ -479,7 +549,7 @@ mod adversary {
             };
             let mut forbidden = vec![
                 changed(0, &[0]),
-                changed(0, &[3]),
+                changed(0, &[4]),
                 changed(0, &[0xff]),
                 changed(1, &[1]),
                 changed(2, &[1]),
@@ -493,8 +563,14 @@ mod adversary {
                 forbidden.push(changed(4, &1_u32.to_be_bytes()));
                 forbidden.push(changed(8, &[1]));
                 forbidden.push(changed(ROUTING_LEN - 1, &[1]));
+                for at in 1..8 {
+                    let mut reply = changed(0, &[3]);
+                    reply[at] = 1;
+                    forbidden.push(reply);
+                }
             } else {
                 forbidden.push(changed(0, &[2]));
+                forbidden.push(changed(0, &[3]));
                 forbidden.push(routing_of(HopPosition::Edge));
             }
             let mut node = node(&suite, position);
@@ -639,12 +715,8 @@ mod adversary {
 
     fn sent_with(lie: Lie) -> (Result<OutgoingFrame, SuiteFailure>, Vec<Call>) {
         let suite = FakeSuite::lying(lie);
-        let sent = FrameBuilder::new(suite.clone()).wrap(
-            NOW,
-            &route(),
-            &request(),
-            &mut FakeRng::default(),
-        );
+        let sent =
+            FrameBuilder::new(suite.clone()).wrap(&route(), request(), &mut FakeRng::default());
         (sent, suite.take_calls())
     }
 

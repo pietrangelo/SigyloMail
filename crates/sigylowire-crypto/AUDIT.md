@@ -1,6 +1,6 @@
 # Audit checklist: `sigylowire-crypto`
 
-Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3 and §13. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
+Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3, §6.5 and §13. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
 No primitive is written here. The composition is ours, though, and of the cryptographic libraries used, only `chacha20` has a known audit, from 2020 and on an earlier version. **Before any real use, a review by an external cryptographer is needed, on this crate and on the libraries, starting with `x-wing`, `ml-kem` and `lioness-rs`.**
 
@@ -26,6 +26,14 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 | ✅ | If the MAC is forged, the header stays encrypted. All 256 bits of the MAC count | `a_forged_header_is_refused_and_left_encrypted` |
 | 👁 | The MAC is verified with `verify` of `hmac`, which compares in constant time, before decrypting | `header.rs` |
 | ✅ | One changed bit in the payload makes the whole content random (SW-036) | `one_flipped_bit_makes_the_whole_payload_random` |
+| ✅ | SURB, response frame, every hop, DELIVER payload and its opening match those of a Python implementation written from the RFC | `tests/reply_vector.rs` |
+| ✅ | A request and its response cross eight nodes with this suite, also in the two worst cases of §5.1 | `a_request_crosses_the_network_and_its_response_comes_back`, `the_two_worst_round_trips_of_the_specification_succeed` |
+| ✅ | A request sent again with its own SURB shares only prefix and destination with the first, at all eight hops. The first mixes accept both, and both responses open (SW-033, SW-088) | `a_request_sent_again_with_its_own_surb_shares_nothing_with_the_first` |
+| ✅ | A request and its response travel in the epoch of the SURB, also when the request leaves after clients have switched to the next epoch (SW-047, and the half of SW-021 on the epoch of the SURB). Sending that late still breaks the other half of SW-021, the use of `E_send(t)`: nothing here prevents it | `a_request_and_its_response_travel_in_the_epoch_of_the_reply_block`, `a_request_that_leaves_after_the_switch_keeps_the_epoch_of_its_reply_block` |
+| ✅ | A client cannot clone a `Request` to send it twice: it has no `Clone` (SW-038) | `compile_fail` example of `Request`, in `sigylowire-core` |
+| ⚠️ | A client that copies a request through its bytes gets a single reply, and the two reply frames share their header. The types do not prevent it | `a_request_copied_through_its_bytes_gets_one_reply_and_links_the_two` |
+| ✅ | The refusal of a malformed request crosses the way back. For the client it is a lost response: nothing comes out and the keys are gone (SW-037, SW-038) | `malformed_request_is_refused_with_op_zero` |
+| ✅ | A payload changed by any node of the way back, gateway included, does not open at the client | `a_mark_in_the_payload_is_seen_only_by_the_client`, `a_payload_changed_by_the_gateway_does_not_open` |
 | 👁 | Every error of `hkdf` and `lioness-rs` becomes `SuiteFailure`: no key of zeros and no unencrypted payload | `kdf.rs`, `payload.rs` |
 
 ## Memory
@@ -61,7 +69,7 @@ cargo test --release -p sigylowire-crypto --test timing -- --ignored --nocapture
 
 ## Limits to know
 
-- **The cryptography is only that of the layers of a request.** SURB, command `0x03`, handshake, ratchet, signatures and credentials are not there.
+- **The cryptography is only that of the layers of requests and responses.** Handshake, ratchet, signatures and credentials are not there.
 - **X-Wing is still a draft.** If the final version changes, the suite changes, and with it the format.
 - **A library that fails stops the operation** with `SuiteFailure`, without saying which one. That the operation stops is verified with a fake suite in `sigylowire-mix`. With the real libraries, a test makes HKDF fail (`an_expansion_beyond_the_limit_of_hkdf_is_a_failure`), but not `lioness-rs`: there the error conversion has only been read.
 - **The random generator is trusted.** The caller provides it: if it repeats itself, the secrets of two frames coincide.

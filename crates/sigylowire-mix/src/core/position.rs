@@ -1,24 +1,26 @@
 use sigylowire_core::{HopsLeft, MAX_HOPS};
 
-/// Where a node sits on the way of a request.
+/// Where a node sits on the way of a request or of a reply.
 ///
 /// The topology fixes it, so it is no secret. It enters every key derivation: a
 /// layer built for another position does not authenticate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum HopPosition {
-    /// The first mix, which receives frames from the gateway.
+    /// The first mix, which receives requests from a gateway and replies from a
+    /// mailbox.
     First = 1,
     /// The second mix.
     Second = 2,
     /// The third mix, the last one that forwards.
     Third = 3,
-    /// The node that hosts the mailbox. It delivers and never forwards.
+    /// The last node. It delivers and never forwards: a request to its mailbox, a
+    /// reply to its client.
     Edge = 4,
 }
 
 impl HopPosition {
-    /// Every position, in the order in which a request meets them.
+    /// Every position, in the order in which a frame meets them.
     pub const ALL: [Self; 4] = [Self::First, Self::Second, Self::Third, Self::Edge];
 
     /// The position counted from 1, as it enters the key derivation.

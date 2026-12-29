@@ -87,7 +87,8 @@ pub trait HeaderCipher {
 /// Port: the wide-block cipher of the payload, LIONESS.
 ///
 /// Changing one bit of its input must make the whole output random. It does not
-/// authenticate: the edge looks for the zeros that open the payload.
+/// authenticate: the edge looks for the zeros that open the
+/// payload of a request, and the client for those of a response.
 pub trait PayloadCipher {
     /// Adds one layer, in place.
     ///

@@ -1,4 +1,4 @@
-"""Rebuilds the vectors from the text of RFC 0001 (sections 6.2, 6.3, 6.4), independently of the Rust code.
+"""Rebuilds the vectors from the text of RFC 0001 (sections 6.2 to 6.5), independently of the Rust code.
 
 Run from this directory, in a virtual environment kept outside the repository:
     python3 -m venv /tmp/v && /tmp/v/bin/pip install kyber-py==1.2.0 cryptography==51.0.1
@@ -34,6 +34,28 @@ Lines starting with `#` and empty lines carry no data. Names are unique within a
 The filler is not in the vector. A real node overwrites the j * 1192 bytes after the
 meaningful header with its own randomness, so hops 2..4 receive bytes nobody can predict.
 No key, tag or MAC covers them: to open hops 2..4 any filler gives the values above.
+
+    reply_v1.txt            one SURB, the response sent with it, the opening at the client.
+                            Positions 1..3 are the mixes of the return route, 4 the return gateway:
+        epoch               4 bytes, the epoch of the SURB
+        session_id          16 bytes, already agreed with the return gateway
+        surb_id             16 bytes, drawn by the client
+        ks                  32 bytes, drawn by the client
+        draws               everything a builder draws, in this order: surb_id, ks,
+                            then the 64-byte eseeds for j = 4, 3, 2, 1
+        surb                the 4836 bytes of section 6.5
+        cell                the response cell (11560 bytes): OK to a FETCH, with its blob
+        frame               the complete MIX frame the mailbox sends to the first hop
+        hop<j>.seed .pk .id .eseed      inputs, as in layered_frame_v1.txt
+        hop<j>.routing      the 40 bytes the node must read
+        hop<j>.rt           its replay tag
+        hop<j>.kp_sha256    SHA-256 of the 192-byte kp
+        hop<j>.payload_sha256   SHA-256 of the 11576-byte payload after the node's Dec
+        delivered           the payload the gateway puts in the DELIVER frame, whole
+        inner               the block the client opens: 16 zeros, then the cell (11576 bytes)
+
+The header of the DELIVER frame is random too, so that frame is not in the vector:
+only `delivered` is, at offset 4808, after the prefix 01040100, `epoch` and `surb_id`.
 """
 import hashlib
 import hmac
@@ -44,8 +66,9 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from kyber_py.ml_kem import ML_KEM_768
 
 FRAME, HEADER, LAYER, PAYLOAD, CELL, HOPS = 16384, 4768, 1192, 11576, 11560, 4
-FORWARD, TO_MAILBOX, DEPOSIT = 1, 2, 1
-MAX_TOTAL_DELAY_MS = 600_000
+SURB, BLOB = 4836, 6144
+FORWARD, TO_MAILBOX, TO_CLIENT, DEPOSIT, FETCH, RESPONSE = 1, 2, 3, 1, 2, 0x80
+MAX_TOTAL_DELAY_MS = 540_000
 XWING_LABEL = bytes.fromhex("5c2e2f2f5e5c")
 
 
@@ -141,8 +164,9 @@ def layer_secrets(ss, prefix, node_id, j, ct):
     }
 
 
-def build(prefix, hops, cell):
-    layer, payload = b"", bytes(16) + cell
+def build_header(prefix, hops):
+    """The four layers, and the payload key of every position."""
+    layer, payload_keys = b"", {}
     for j in range(HOPS, 0, -1):
         hop = hops[j]
         ct, ss = xwing_encapsulate(hop["pk"], hop["eseed"])
@@ -151,8 +175,20 @@ def build(prefix, hops, cell):
         sealed = xor(body, stream(keys["ke"], len(body)))
         layer = ct + sealed + mac(keys["km"], prefix + ct + sealed)
         assert len(layer) == (5 - j) * LAYER
-        payload = lioness(keys["kp"], payload)
-    return prefix + hops[1]["id"] + layer + payload
+        payload_keys[j] = keys["kp"]
+    return layer, payload_keys
+
+
+def wrap(payload_keys, payload):
+    """Enc(kp_1, Enc(kp_2, Enc(kp_3, Enc(kp_4, payload))))."""
+    for j in range(HOPS, 0, -1):
+        payload = lioness(payload_keys[j], payload)
+    return payload
+
+
+def build(prefix, hops, cell):
+    header, payload_keys = build_header(prefix, hops)
+    return prefix + hops[1]["id"] + header + wrap(payload_keys, bytes(16) + cell)
 
 
 def open_at(j, seed, node_id, frame):
@@ -195,32 +231,52 @@ def published_lioness():
     return v
 
 
-def request_cell():
-    """DEPOSIT, three reserved zeros, then a pattern of period 251 in the SURB and the body.
+def request_cell(epoch):
+    """DEPOSIT, three reserved zeros, the epoch of the SURB, then a pattern of period 251 to the end.
 
-    The pattern makes a misplaced byte visible. It is not a well-formed SURB or DEPOSIT.
+    The SURB has the epoch of its request frame (SW-021), or the mailbox refuses it (SW-047).
+    The pattern makes a misplaced byte visible. After the epoch, neither SURB nor DEPOSIT is well-formed.
     """
-    return bytes([DEPOSIT, 0, 0, 0]) + bytes((i * 7 + 3) % 251 for i in range(CELL - 4))
+    pattern = bytes((i * 7 + 3) % 251 for i in range(CELL - 4))
+    return bytes([DEPOSIT, 0, 0, 0]) + epoch.to_bytes(4, "big") + pattern[4:]
 
 
-def layered_frame():
-    prefix = bytes([1, 1, 1, 0]) + (0x01020304).to_bytes(4, "big")
-    delays = {1: 1, 2: 60_000, 3: 539_999}
+def mix_prefix(epoch):
+    return bytes([1, 1, 1, 0]) + epoch.to_bytes(4, "big")
+
+
+def route(first_seed, first_id, label, delays, last_routing):
+    """Four nodes with fixed keys, and the routing that crosses them."""
     assert sum(delays.values()) == MAX_TOTAL_DELAY_MS  # SW-084: the longest route a client may build
     hops = {}
     for j in range(1, HOPS + 1):
-        seed = bytes(range(0x20 * (j - 1), 0x20 * j))
+        start = first_seed + 0x20 * (j - 1)
+        seed = bytes(range(start, start + 0x20))
         hops[j] = {
             "seed": seed,
             "pk": xwing_public_key(seed),
-            "id": bytes([0xA0 + j]) * 31 + bytes([j]),
-            "eseed": sha256(b"eseed kem" + bytes([j])) + sha256(b"eseed x25519" + bytes([j])),
+            "id": bytes([first_id + j]) * 31 + bytes([j]),
+            "eseed": sha256(label + b" kem" + bytes([j])) + sha256(label + b" x25519" + bytes([j])),
         }
     for j, delay in delays.items():
         hops[j]["routing"] = bytes([FORWARD, 0, 0, 0]) + delay.to_bytes(4, "big") + hops[j + 1]["id"]
-    hops[HOPS]["routing"] = bytes([TO_MAILBOX]) + bytes(39)
+    hops[HOPS]["routing"] = last_routing
+    assert all(len(hop["routing"]) == 40 for hop in hops.values())
+    return hops
 
-    cell = request_cell()
+
+def next_frame(j, prefix, routing, inner, payload):
+    filler = bytes([0xF0 + j]) * (j * LAYER)  # any value: no later hop reads it
+    return prefix + routing[8:] + inner + filler + payload
+
+
+def layered_frame():
+    epoch = 0x01020304
+    prefix = mix_prefix(epoch)
+    delays = {1: 1, 2: 60_000, 3: 479_999}
+    hops = route(0x00, 0xA0, b"eseed", delays, bytes([TO_MAILBOX]) + bytes(39))
+
+    cell = request_cell(epoch)
     frame = build(prefix, hops, cell)
     assert len(frame) == FRAME and len(cell) == CELL
     values = {"prefix": prefix, "cell": cell, "frame": frame}
@@ -239,14 +295,80 @@ def layered_frame():
         }
         del opened["kp"]
         values |= {f"hop{j}.{name}": value for name, value in (hop | opened).items()}
-        filler = bytes([0xF0 + j]) * (j * LAYER)  # any value: no later hop reads it
-        received = prefix + routing[8:] + inner + filler + payload
+        received = next_frame(j, prefix, routing, inner, payload)
     assert payload == bytes(16) + cell
     return values
+
+
+# The SURB and its response, RFC 0001 section 6.5.
+
+def response_cell():
+    """A valid OK to a FETCH (sections 6.4 and 8.2): the blob, then zeros.
+
+    The blob is a pattern of period 241, which makes a misplaced byte visible. It is not real ciphertext.
+    """
+    blob = bytes((i * 11 + 5) % 241 for i in range(BLOB))
+    return (bytes([FETCH | RESPONSE, 0, 0, 0]) + blob).ljust(CELL, b"\0")
+
+
+def response_key(ks):
+    return expand(ks, b"SigyloWire/1/surb", 192)
+
+
+def respond(surb, cell):
+    """What the mailbox does: it knows the SURB and the cell, nothing else."""
+    epoch, first_hop, header, ks = surb[:4], surb[4:36], surb[36:4804], surb[4804:]
+    sent = lioness(response_key(ks), bytes(16) + cell)
+    return mix_prefix(int.from_bytes(epoch, "big")) + first_hop + header + sent
+
+
+def reply():
+    epoch = 0x0A0B0C0D
+    prefix = mix_prefix(epoch)
+    session_id = sha256(b"session_id")[:16]
+    surb_id = sha256(b"surb_id")[:16]
+    ks = sha256(b"ks")
+    delays = {1: 479_998, 2: 2, 3: 60_000}
+    hops = route(0x80, 0xB0, b"reply eseed", delays, bytes([TO_CLIENT]) + bytes(7) + session_id + surb_id)
+
+    header, payload_keys = build_header(prefix, hops)
+    surb = prefix[4:] + hops[1]["id"] + header + ks
+    cell = response_cell()
+    frame = respond(surb, cell)
+    assert len(surb) == SURB and len(cell) == CELL and len(frame) == FRAME
+    values = {
+        "epoch": prefix[4:],
+        "session_id": session_id,
+        "surb_id": surb_id,
+        "ks": ks,
+        "draws": surb_id + ks + b"".join(hops[j]["eseed"] for j in range(HOPS, 0, -1)),
+        "surb": surb,
+        "cell": cell,
+        "frame": frame,
+    }
+
+    received = frame
+    for j, hop in hops.items():
+        assert received[8:40] == hop["id"]
+        _, keys, routing, inner, payload = open_at(j, hop["seed"], hop["id"], received)
+        assert routing == hop["routing"] and len(payload) == PAYLOAD
+        assert keys["kp"] == payload_keys[j]
+        opened = {"rt": keys["rt"], "kp_sha256": sha256(keys["kp"]), "payload_sha256": sha256(payload)}
+        values |= {f"hop{j}.{name}": value for name, value in (hop | opened).items()}
+        received = next_frame(j, prefix, routing, inner, payload)
+    assert routing[8:24] == session_id and routing[24:] == surb_id
+    assert payload[:16] != bytes(16)  # the gateway sees no zeros, and must not look for them
+
+    # The client: from what it kept (ks and the four kp) and from what it receives.
+    opened = lioness(response_key(ks), wrap(payload_keys, payload), decrypt=True)
+    assert hmac.compare_digest(opened[:16], bytes(16)) and opened[16:] == cell
+    return values | {"delivered": payload, "inner": opened}
 
 
 if __name__ == "__main__":
     xwing, wide_block = published_xwing(), published_lioness()
     write("xwing_draft11.txt", "X-Wing draft 11, Appendix C; source in xwing_draft11.json", xwing)
     write("lioness_published.txt", "LIONESS, crate lioness 0.1.2; source in lioness_published.json", wide_block)
-    write("layered_frame_v1.txt", "RFC 0001 v0.1: one DEPOSIT request over four hops", layered_frame())
+    request, response = layered_frame(), reply()
+    write("layered_frame_v1.txt", "RFC 0001 v0.1: one DEPOSIT request over four hops", request)
+    write("reply_v1.txt", "RFC 0001 v0.1: one SURB and the FETCH response sent with it", response)
