@@ -256,9 +256,11 @@ fn a_request_and_its_response_travel_in_the_epoch_of_the_reply_block() {
     }
 }
 
-/// SW-021. The reply block is prepared in the last second in which clients write
+/// SW-047, and the half of SW-021 that gives a reply block and its request one
+/// epoch. The reply block is prepared in the last second in which clients write
 /// `NOW`, and the request leaves in the next. A frame of the next epoch around it
-/// would be dropped in silence by the mailbox.
+/// would be dropped in silence by the mailbox. Sending this late still breaks the
+/// other half of SW-021: at that second a client must write the next epoch.
 #[test]
 fn a_request_that_leaves_after_the_switch_keeps_the_epoch_of_its_reply_block() {
     let [prepared_at, sent_at] = [END - 601, END - 600];

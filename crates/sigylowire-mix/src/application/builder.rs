@@ -147,9 +147,12 @@ impl<S: LayerSuite> FrameBuilder<S> {
     /// [`PendingReplies`](crate::PendingReplies) before the request is sent.
     ///
     /// `epoch` is that of sending, [`Epoch::for_sending`]: [`wrap`](Self::wrap)
-    /// gives it to the request's frame too (SW-021). The draws from `rng` are, in
-    /// this order: 16 bytes for the identifier, 32 for the key, then four times 64
-    /// as in `wrap`.
+    /// gives it to the request's frame too (SW-021). `wrap` does not look at the
+    /// clock: if clients switch to the next epoch before the request is sent, the
+    /// caller must build a new reply block and a new request, or it breaks SW-021.
+    ///
+    /// The draws from `rng` are, in this order: 16 bytes for the identifier, 32 for
+    /// the key, then four times 64 as in `wrap`.
     ///
     /// # Errors
     ///

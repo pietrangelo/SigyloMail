@@ -70,6 +70,7 @@ Tests without a path are in `src/`, next to the code or in `application/tests.rs
 
 - **The caller brings the new keys**, one per epoch and before it opens. The opener does not generate them and does not warn if they are missing.
 - **The first hop of a SURB is not checked** (SW-047). `respond` sends to whatever node it names: the node that hosts the mailbox MUST first check that it is an L1 mix in the document of that epoch.
+- **`wrap` does not look at the clock.** The request keeps the epoch of its SURB, even if clients have switched to the next one in the meantime: sending it then breaks SW-021. If the switch passes before sending, the caller MUST build a new SURB and a new request. This check belongs to the client slice, still to be written.
 - **The wait of the mailbox** (SW-048) belongs to the node. `respond` builds the frame at once.
 - **A response to the wrong command is not noticed.** `PendingReplies` does not know what was asked. The client MUST compare the command of the response with that of its request, and check that the unused tail of the body is zero (SW-037). Both checks belong to the client slice, still to be written.
 - **`expect` comes before sending.** If it refuses the identifier, the request must not leave. Nothing in the types forces this order.
