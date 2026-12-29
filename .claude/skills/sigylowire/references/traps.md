@@ -41,8 +41,9 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | D13 | mixnet layers with X25519 only | whoever records today reads the social graph tomorrow | hybrid KEM in every layer | the key of every layer changes if the ML-KEM secret changes |
 | D14 | after a restart without history, trusting the clock to know which epochs are already open | with the clock a few seconds behind, a used epoch looks new and the replay passes | save the highest epoch ever opened before its first frame and on restart follow D03 (SW-042) | restart with the clock set back, replay refused |
 | D15 | safety code computed over the identity keys only | whoever has `inv` and breaks X25519 replies first with the replier's own identity key, and the codes match | derive it from the `transcript_hash` of the handshake (SW-133) | replier replaced with the same identity key, different code |
-| D16 | reopening a contact after a restore through the existing flow | a block found there could come from whoever stole the backup, and after a RESEED the restored roots no longer match | new out-of-band invitation, contact unverified again (SW-135) | after acceptance, no read of the old flows and nothing accepted from the old session |
+| D16 | reopening a contact after a restore through the existing flow | a block found there could come from whoever stole the backup, and after a RESEED the restored roots no longer match | new out-of-band invitation, old confirmation not inherited (SW-135) | after acceptance, no read of the old flows and nothing accepted from the old session |
 | D17 | taking the first day of the flows from the slot of the reply | whoever has `inv` redeposits it on another day: different roots, equal safety codes | compute it from the expiry day of the invitation (SW-137) | reply redeposited on another day, same roots |
+| D18 | reply card with only the fingerprint of the replier's keys | whoever has `inv` and breaks X25519 computes the private keys from the reply and completes the handshake with the same public keys | also a secret `conf`, mixed into the handshake (SW-140, SW-141) | X25519 private keys known, `conf` unknown: reply refused |
 | D19 | reporting recovery from the day the step was completed | whoever copied the older `ek` seed still reads that step: the client says "recovered" too early | count from the day the KEM material was generated (SW-129) | recovery day equal to the generation day, for both roles |
 
 ## Availability
@@ -56,7 +57,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | A05 | following any ratchet skip | a huge index imposes millions of derivations | limit on the positions of a step, checked before deriving (SW-116) | position 2000: refusal with zero derivations |
 | A06 | stopping the client when a hash of the epoch document does not match | a single lying mailbox shuts down whoever it wants | stop only with two different and valid documents for the same epoch (SW-063) | false hash from one mailbox: warning, sending rate unchanged |
 | A07 | giving initial credit to every new connection | whoever reconnects exceeds the rate limit | zero credit, accrued over time (SW-092) | many reconnections do not send more than one stable connection |
-| A08 | refusing to send at the cap of a step until the peer replies | after a long loss in one direction both are at the cap and wait forever | deposit the last envelope again every day (SW-119) | both at the cap, link healed: the session goes on |
+| A08 | refusing to send at the cap of a step until the peer replies | after a long loss in one direction both are at the cap and wait forever | deposit the last envelope again every day, and answer a peer that is at the cap or repeats itself (SW-119, SW-124) | both at the cap, link healed: the session goes on |
 
 ## Rust
 

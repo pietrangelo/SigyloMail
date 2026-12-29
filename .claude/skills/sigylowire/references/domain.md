@@ -19,8 +19,10 @@ If a row names several crates, the first is the owner; the others implement or u
 | `Session` | State of the E2E encryption with one contact | a refused message leaves it unchanged; a single owner (SW-121, SW-128) | `sigylomail-client` |
 | Step | One sending chain of a session, numbered by a single counter: even for the replier, odd for the inviter | opens only after a message of the step before (SW-114, SW-120) | `sigylomail-client` |
 | `Envelope` | Encrypted message of a session, the content of a `Blob` | fixed size; leaves the session only after the save (SW-116, SW-118) | `sigylomail-client` |
-| Last envelope | Most recent envelope of the sending step | deposited again, identical, when the step is full (SW-119) | `sigylomail-client` |
+| Last envelope | Most recent envelope of the sending step | goes into a new slot, identical, only at the cap or when a reply is due (SW-119) | `sigylomail-client` |
 | `SkippedKey` | Message key kept for an envelope not yet arrived | bounded in number and days, deleted when used (SW-126, SW-127) | `sigylomail-client` |
+| Closed step | Receiving step already passed, remembered by its digest | an envelope of a step with another digest, or not listed, is `Diverged` (SW-120) | `sigylomail-client` |
+| Reply due | The peer is waiting for one of our messages to go on | an ordinary deposit turn, never extra traffic (SW-124) | `sigylomail-client` |
 | `Refusal` | Why a session refuses an envelope: `Duplicate` or `Diverged` | never visible on the network (SW-124) | `sigylomail-client` |
 | Recovery day | Day on which this device last created KEM material that entered the root | never the day the step was completed (SW-129) | `sigylomail-client` |
 | `WriteCap`, `DeleteCap` | Right to deposit, right to delete | distinct types; reading does not require one, FETCH shows only the `SlotId` | `sigylowire-core` |
@@ -30,6 +32,9 @@ If a row names several crates, the first is the owner; the others implement or u
 | `Edge` | Node that acts as both gateway and mailbox | a request enters through an operator different from the mailbox's one (SW-013) | `sigylowire-node` |
 | Flow | Sequence of slots in a single direction between two contacts | never visible on the network | `sigylomail-client` |
 | Dummy flow | Flow that the client writes and reads by itself | to the mailbox it is identical to a real one, deletions included (SW-082) | `sigylomail-client` |
+| `ReplyCard` | QR code with which the replier answers an in-person invitation: secret `conf` and hash of the replier's keys | one per invitation, never on the network; `conf` never enters a backup (SW-140, SW-142) | `sigylomail-client` |
+| `PendingContact` | Contact from a remote invitation, safety code not yet confirmed | has no operation for writing; mail received is held; becomes a `Contact` only through the user's confirmation, or is closed (SW-143, SW-144) | `sigylomail-client` |
+| `Contact` | Person one can write to, with a single E2E session | born only from an in-person invitation or from a confirmed `PendingContact`; a new session never inherits the confirmation (SW-135) | `sigylomail-client` |
 
 ## Commands
 

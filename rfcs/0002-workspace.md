@@ -262,89 +262,6 @@ pub trait BlobCipher {
     fn open(&self, key: BlobKey, ad: &[u8], blob: &mut Blob) -> Result<(), AuthenticationFailed>;
 }
 
-/// The E2E session of RFC 0003. The state machine is domain logic, in this crate:
-/// the ports below only offer primitives. Neither `Clone` nor serde.
-pub struct Session { /* private */ }
-impl Session {
-    /// Step 0 for the replier. It takes only a block already verified against `auth_hash` (SW-110).
-    /// With it comes `flow_seed`, for the roots of the flows.
-    pub fn reply<S: SessionSuite>(suite: &S, block: &VerifiedBlock, oob: OobSecret, keys: ReplierKeys,
-        today: SlotDay, rng: &mut dyn CryptoRng) -> Result<(Self, FlowSeed), SessionError>;
-    /// Alice's session exists only as a candidate until the first message is saved (SW-125).
-    pub fn accept<S: SessionSuite>(suite: &S, keys: &InvitationKeys, oob: OobSecret, first: &Envelope,
-        today: SlotDay) -> Result<(Received<'static>, FlowSeed), Refusal>;
-    /// `AwaitingReply` at the cap of the step (SW-119).
-    pub fn send<S: SessionSuite>(&mut self, suite: &S, plaintext: &Plaintext, rng: &mut dyn CryptoRng)
-        -> Result<Unsaved<'_>, SessionError>;
-    pub fn receive<S: SessionSuite>(&mut self, suite: &S, envelope: &Envelope) -> Result<Received<'_>, Refusal>;
-    /// Makes the skipped keys expire (SW-127).
-    pub fn new_day<T: SessionStore>(&mut self, today: SlotDay, store: &mut T) -> Result<(), T::Error>;
-}
-
-/// New state and envelope, not saved yet. There is no way to read the envelope from here.
-pub struct Unsaved<'s> { /* private */ }
-impl Unsaved<'_> {
-    /// Closes the envelope in the two blobs, saves everything, and only then returns them.
-    /// Dropped without `commit`, it leaves the session as it was.
-    pub fn commit<T: SessionStore>(self, cipher: &impl BlobCipher, places: [SlotSecrets; 2],
-        rng: &mut dyn CryptoRng, store: &mut T) -> Result<[OutgoingBlob; 2], CommitError<T::Error>>;
-}
-/// The plaintext comes out only after the save, together with the pending ACK_DELETE (SW-122).
-pub struct Received<'s> { /* private */ }
-impl Received<'_> {
-    pub fn commit<T: SessionStore>(self, ack: [SlotRef; 2], store: &mut T) -> Result<Plaintext, T::Error>;
-}
-/// Never visible on the network: the ACK_DELETE does not depend on it (SW-124).
-pub enum Refusal { Duplicate, Diverged }
-
-/// X25519. `agree` refuses a result of 32 zero bytes.
-pub trait DiffieHellman {
-    fn generate(&self, rng: &mut dyn CryptoRng) -> (DhSecret, DhPublic);
-    fn agree(&self, ours: &DhSecret, theirs: &DhPublic) -> Result<DhShared, NonContributory>;
-}
-/// ML-KEM-1024. The private key is its 64-byte seed.
-pub trait SessionKem {
-    fn generate(&self, rng: &mut dyn CryptoRng) -> (KemSeed, KemPublic);
-    /// The modulus check of FIPS 203. `CheckedKemPublic` comes only from here.
-    fn check(&self, key: &KemPublic) -> Result<CheckedKemPublic, InvalidKemKey>;
-    fn encapsulate(&self, key: &CheckedKemPublic, rng: &mut dyn CryptoRng) -> (KemCiphertext, KemShared);
-    /// Never reports an altered ciphertext: only the tag of the envelope proves anything.
-    fn decapsulate(&self, seed: &KemSeed, ciphertext: &KemCiphertext) -> KemShared;
-}
-/// One method per derivation of RFC 0003, §3 to §5: the labels are in a single place.
-pub trait SessionKeySchedule {
-    fn transcript(&self, parts: &HandshakeParts<'_>) -> TranscriptHash;
-    fn handshake(&self, oob: OobSecret, shared: HandshakeSecrets, th: &TranscriptHash)
-        -> Result<(RootKey, FlowSeed), SuiteFailure>;
-    /// `kem` is absent in step 0 and in the odd steps.
-    fn root(&self, root: &RootKey, dh: DhShared, kem: Option<KemShared>, context: &StepContext<'_>)
-        -> Result<(RootKey, ChainKey), SuiteFailure>;
-    fn chain(&self, chain: ChainKey) -> Result<(ChainKey, MessageKey), SuiteFailure>;
-    fn fresh(&self, key: &MessageKey, rnd: &FreshRandom, plaintext: &Plaintext) -> Result<Fresh, SuiteFailure>;
-    fn message(&self, key: MessageKey, fresh: &Fresh) -> Result<EnvelopeKeys, SuiteFailure>;
-}
-/// ChaCha20, then HMAC-SHA256. The keys are single-use and passed by value.
-pub trait MessageCipher {
-    fn seal(&self, keys: EnvelopeKeys, th: &TranscriptHash, header: &EnvelopeHeader, plaintext: &Plaintext)
-        -> Result<Envelope, SuiteFailure>;
-    /// Verifies the whole tag, in constant time, before decrypting.
-    fn open(&self, keys: EnvelopeKeys, th: &TranscriptHash, envelope: &Envelope) -> Result<Plaintext, AuthenticationFailed>;
-}
-pub trait SessionSuite: DiffieHellman + SessionKem + SessionKeySchedule + MessageCipher {}
-
-/// Every call is a single transaction, durable when it returns: all or nothing.
-pub trait SessionStore {
-    type Error: core::error::Error;
-    fn load(&self, contact: ContactId) -> Result<Option<SessionRecord>, Self::Error>;
-    /// State, both blobs and slot index (SW-118).
-    fn save_sent(&mut self, state: &SessionRecord, outbox: &[OutgoingBlob; 2]) -> Result<(), Self::Error>;
-    /// State, plaintext and pending ACK_DELETE. For the first message, also the roots of the flows
-    /// and the deletion of the invitation keys (SW-138).
-    fn save_received(&mut self, state: &SessionRecord, message: &Plaintext, ack: [SlotRef; 2])
-        -> Result<(), Self::Error>;
-    fn save_day(&mut self, state: &SessionRecord) -> Result<(), Self::Error>;
-}
-
 /// Token collection: the issuer signs blindly.
 /// `finish` refuses a key other than the one in the epoch document (SW-090).
 pub trait TokenRequester {
@@ -394,10 +311,249 @@ pub trait ReadPlanner {
 }
 ```
 
-- **Session.** `sigylomail-client` owns the state machine of [RFC 0003](0003-e2e-session.md), `sigylowire-crypto` implements the four ports of `SessionSuite`. `KeyDerivation` of `mix` is not reused as it is: its extraction takes a single 32-byte secret, the handshake has several.
-- **Saving.** Session state, slot index and outgoing blobs are saved in the same transaction, before sending (SW-052). The types enforce it: `send` does not return the envelope, `commit` returns the blobs after the save. `SessionStore` is realised in this crate on top of `ClientStore`, with one `StoreTx` per call.
+- **Saving.** Session state, slot index and outgoing blobs are saved in the same transaction, before sending (SW-052).
 - **ACK_DELETE.** It is sent only after an opened blob, on real and dummy flows (SW-061). After an empty read it could delete a blob that arrived in the meantime. If the save fails, the client suspends all traffic, as if it were offline: a missing ACK_DELETE would reveal which flows are real. This suspension is a proposal: RFC 0001 does not provide for it yet, and the gateway sees it.
 - **Dummy flows.** Their resemblance to real ones is approximate. A mailbox that observes for a long time can draw a statistical clue from it: this is limit L3 of RFC 0001.
+
+#### The E2E session
+
+`sigylomail-client` owns the state machine of [RFC 0003](0003-e2e-session.md): it is domain logic, tested with doubles. Here the signatures are precise, because the tests are written against them.
+
+**Where it lives.** Crate `sigylomail-client`, module `session` in both rings. `src/core/session/` holds values and deterministic rules: `layout.rs` with the sizes and limits of RFC 0003, the types of the table below, `PublicBlock`, `Envelope`, `Refusal`, `Record`. `src/application/session/` holds the ports (`ports.rs`), the use cases and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod session`. `sigylowire-crypto` implements the four cryptographic ports for one type, `ClientSuite`. `SlotDay(u32)`, with `new` and `get`, does not exist yet: it enters `sigylowire-core` with this slice.
+
+| Types | Bytes | Form |
+|---|---|---|
+| `DhPublic`, `AuthHash`, `TranscriptHash`, `StepDigest`, `Fresh` | 32 | public: `new([u8; N])`, `as_bytes(&self) -> &[u8; N]`, `Clone`, `Debug`, `PartialEq` |
+| `KemPublic`, `KemCiphertext` (1568), `KemField` (1632), `Tag` (32) | in brackets | public: the same, on the heap, except `Tag`. `Tag` has no `PartialEq` |
+| `DhSecret`, `DhShared`, `KemShared`, `OobSecret`, `FlowSeed`, `RootKey`, `ChainKey`, `MessageKey`, `FreshRandom` | 32 | secret |
+| `KemSeed` (64: `d ‖ z` of FIPS 203), `EnvelopeKeys` (64: `ke ‖ km`), `Plaintext` (4096) | in brackets | secret |
+
+A secret has the form of those already in `sigylowire-mix`: `new(Zeroizing<[u8; N]>)`, `as_bytes(&self) -> &[u8; N]`, on the heap, wiped on drop, `Debug` redacted, no `Clone`, no `PartialEq`.
+
+**Ports.**
+
+```rust
+/// X25519. The secret is the 32 bytes before clamping.
+pub trait DiffieHellman {
+    /// Takes exactly one fill of 32 bytes from `rng`.
+    fn generate_dh(&self, rng: &mut impl CryptoRng) -> (DhSecret, DhPublic);
+    /// Refuses a result of 32 zero bytes (SW-111).
+    fn agree(&self, ours: &DhSecret, theirs: &DhPublic) -> Result<DhShared, NonContributory>;
+}
+
+/// ML-KEM-1024. The private key is its seed.
+pub trait SessionKem {
+    /// Takes exactly one fill of 64 bytes: the seed.
+    fn generate_kem(&self, rng: &mut impl CryptoRng) -> (KemSeed, KemPublic);
+    /// The modulus check of FIPS 203 (SW-110, SW-123).
+    fn check(&self, key: &KemPublic) -> Result<(), InvalidKemPublic>;
+    /// Takes exactly one fill of 32 bytes. Repeats the check: a key that fails it is never used.
+    fn encapsulate(&self, to: &KemPublic, rng: &mut impl CryptoRng)
+        -> Result<(KemCiphertext, KemShared), InvalidKemPublic>;
+    /// Never reports an altered ciphertext: it returns another secret.
+    fn decapsulate(&self, seed: &KemSeed, ciphertext: &KemCiphertext) -> KemShared;
+}
+
+/// The derivations of RFC 0003, §3 to §5, one method each. The labels are written only in the implementer.
+pub trait SessionKeySchedule {
+    /// `th`. `kem` is the field of step 0: `IK_B ‖ EK_B ‖ ct_0`.
+    fn transcript(&self, auth: &AuthHash, block: &PublicBlock, kem: &KemField) -> TranscriptHash;
+    /// `RK_h` and `flow_seed`. Extraction and expansion together: `hs` does not come out.
+    fn handshake(&self, oob: &OobSecret, secrets: HandshakeSecrets, th: &TranscriptHash)
+        -> Result<(RootKey, FlowSeed), SuiteFailure>;
+    /// `RK'` and `CK_s`. `prk` does not come out.
+    fn root(&self, root: &RootKey, secrets: RootSecrets, context: &RootContext<'_>)
+        -> Result<(RootKey, ChainKey), SuiteFailure>;
+    /// `CK_{n+1}` and `mk_n`.
+    fn chain(&self, chain: &ChainKey) -> Result<(ChainKey, MessageKey), SuiteFailure>;
+    fn fresh(&self, key: &MessageKey, rnd: &FreshRandom, plaintext: &Plaintext) -> Result<Fresh, SuiteFailure>;
+    /// `ke ‖ km`. The message key ends here.
+    fn envelope_keys(&self, key: MessageKey, fresh: &Fresh) -> Result<EnvelopeKeys, SuiteFailure>;
+    /// `SHA-256(R_s ‖ kem_s)`.
+    fn step_digest(&self, ratchet: &DhPublic, kem: &KemField) -> StepDigest;
+}
+/// In the order of `ikm`.
+pub struct HandshakeSecrets {
+    pub identity_prekey: DhShared,  // DH(IK_B, PK_A)
+    pub ephemeral_identity: DhShared, // DH(EK_B, IK_A)
+    pub ephemeral_prekey: DhShared, // DH(EK_B, PK_A)
+    pub kem: KemShared,             // SS_0
+}
+/// The two forms of `ikm_s`: a root step cannot forget the KEM secret by passing `None`.
+pub enum RootSecrets { Classical(DhShared), Hybrid(DhShared, KemShared) }
+pub struct RootContext<'a> {
+    pub th: &'a TranscriptHash,
+    pub step: u32,
+    pub ratchet: &'a DhPublic,      // R_s
+    pub previous: &'a DhPublic,     // R_{s-1}; PK_A for step 0
+    pub kem: &'a KemField,
+}
+
+/// ChaCha20 and HMAC-SHA256, encrypt-then-MAC. The keys are single-use and passed by value.
+pub trait MessageCipher {
+    /// `head` is `envelope[0..1712]`. Returns `c` and `tag`.
+    fn seal(&self, keys: EnvelopeKeys, th: &TranscriptHash, head: &[u8; ENVELOPE_HEAD_LEN], plaintext: &Plaintext)
+        -> Result<(Box<[u8; PLAINTEXT_LEN]>, Tag), SuiteFailure>;
+    /// Verifies the whole tag, in constant time, before decrypting (SW-117).
+    fn open(&self, keys: EnvelopeKeys, th: &TranscriptHash, envelope: &Envelope) -> Result<Plaintext, OpenError>;
+}
+pub enum OpenError { NotAuthentic, Suite(SuiteFailure) }
+
+pub trait SessionSuite: DiffieHellman + SessionKem + SessionKeySchedule + MessageCipher {}
+impl<S: DiffieHellman + SessionKem + SessionKeySchedule + MessageCipher> SessionSuite for S {}
+
+/// One transaction of one session. The caller builds it knowing the contact and, for an envelope,
+/// the slots and the keys of its two blobs.
+pub trait SessionStore {
+    type Error: core::error::Error;
+    /// Saves the state and carries out the whole effect, durably, or neither.
+    /// `Err` means that nothing was saved. If that is not certain, the implementer must not return:
+    /// the session is loaded again from the store.
+    fn commit(&mut self, change: Change<'_>) -> Result<(), Self::Error>;
+}
+pub struct Change<'a> { pub state: &'a Record, pub effect: Effect<'a> }
+pub enum Effect<'a> {
+    /// The replier's reply. Close the envelope in its blobs and save them, save the roots of the flows,
+    /// delete `ReplierKeys` and `oob_secret` (SW-112, SW-142).
+    Replied { envelope: &'a Envelope, th: &'a TranscriptHash, flow_seed: &'a FlowSeed },
+    /// The first message at the inviter. Save the plaintext and the roots, do the deletions
+    /// of SW-138, queue the ACK_DELETE.
+    Accepted { plaintext: &'a Plaintext, th: &'a TranscriptHash, flow_seed: &'a FlowSeed },
+    /// Close the envelope in its blobs and save them (SW-118).
+    Sent { envelope: &'a Envelope },
+    /// As `Sent`, for the last envelope in a new slot (SW-119).
+    DepositedAgain { envelope: &'a Envelope },
+    /// Save the plaintext and `reply_due`, queue the ACK_DELETE (SW-122, SW-124).
+    Received { plaintext: &'a Plaintext, reply_due: bool },
+    /// Only the state (SW-127).
+    NewDay,
+}
+```
+
+**Values.**
+
+```rust
+/// The inviter's block: 1636 bytes, one encoding.
+impl PublicBlock {
+    pub fn new(identity: DhPublic, prekey: DhPublic, kem: KemPublic) -> Self;
+    /// Checks length, version, suite and zero bytes. The modulus check needs a port: `Session::reply` does it.
+    pub fn parse(bytes: &[u8]) -> Result<Self, MalformedBlock>;
+    pub fn encode(&self) -> Box<[u8; BLOCK_LEN]>;
+    pub fn identity(&self) -> &DhPublic;
+    pub fn prekey(&self) -> &DhPublic;
+    pub fn kem(&self) -> &KemPublic;
+}
+/// A block covered by an `auth_hash` that matched. `Session::reply` accepts nothing else.
+impl VerifiedBlock {
+    /// Called only by the invitation module, after the checks of SW-130, and by tests.
+    pub fn assume_verified(block: PublicBlock, auth: AuthHash) -> Self;
+}
+
+impl Envelope {
+    /// The checks of SW-116 that do not need the session: all except the parity of `step`.
+    pub fn parse(bytes: &[u8]) -> Result<Self, MalformedEnvelope>;
+    pub fn as_bytes(&self) -> &[u8; ENVELOPE_LEN];
+    pub fn step(&self) -> u32;
+    pub fn pn(&self) -> u32;
+    pub fn n(&self) -> u32;
+    /// `IK_B` and `EK_B`, only in step 0: the inviter compares them with the reply card (SW-141).
+    pub fn replier_keys(&self) -> Option<(DhPublic, DhPublic)>;
+}
+
+/// Secret state in its saved form, wiped on drop. Its encoding is ours and never leaves the device.
+impl Record {
+    pub fn new(bytes: Zeroizing<Box<[u8]>>) -> Self;
+    pub fn as_bytes(&self) -> &[u8];
+}
+
+pub enum Refusal {
+    /// `deposit_again`: our last envelope must go out again, the peer may not have it (SW-124).
+    Duplicate { deposit_again: bool },
+    Diverged,
+}
+/// `Suite`: a library failed. It is neither of the two refusals. The state is unchanged and,
+/// as when a save fails, no ACK_DELETE is queued.
+pub enum ReceiveError { Refused(Refusal), Suite(SuiteFailure) }
+/// `AwaitingReply`: the step is full, nothing was encrypted (SW-119).
+pub enum SendError { AwaitingReply, Suite(SuiteFailure) }
+pub enum ReplyError { InvalidBlock, Suite(SuiteFailure) }
+pub enum Role { Inviter, Replier }
+```
+
+**Use cases.** Every one that changes the state returns a candidate, and the candidate gives its result only through `commit`. Dropped, or with a failed `commit`, it leaves the session as it was.
+
+```rust
+/// Stage one of the replier: `IK_B` and `EK_B`, before the block. In person they are saved
+/// before the reply card is shown (SW-140).
+impl ReplierKeys {
+    /// `IK_B`, then `EK_B`.
+    pub fn generate(suite: &impl DiffieHellman, rng: &mut impl CryptoRng) -> Self;
+    pub fn identity(&self) -> &DhPublic;
+    pub fn ephemeral(&self) -> &DhPublic;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+/// The three key pairs of the inviter's block, with the day they were made.
+impl InvitationKeys {
+    /// `IK_A`, `PK_A`, then the ML-KEM seed.
+    pub fn generate<S: DiffieHellman + SessionKem>(suite: &S, today: SlotDay, rng: &mut impl CryptoRng) -> Self;
+    pub fn block(&self) -> &PublicBlock;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+
+impl Session {
+    /// Stage two of the replier: handshake and envelope 0 of step 0. If the save fails the keys are read
+    /// again from the store. Fills of `rng`, in order: encapsulation, `R_0`, `rnd`.
+    pub fn reply<S: SessionSuite>(suite: &S, keys: ReplierKeys, block: &VerifiedBlock, oob: OobSecret,
+        first: &Plaintext, today: SlotDay, rng: &mut impl CryptoRng) -> Result<NewReply, ReplyError>;
+    /// First message at the inviter. The keys are borrowed: a refusal does not consume the invitation.
+    pub fn accept<S: SessionSuite>(suite: &S, keys: &InvitationKeys, auth: &AuthHash, oob: &OobSecret,
+        message: &[u8], today: SlotDay) -> Result<NewAcceptance, ReceiveError>;
+
+    /// Fills of `rng`, in order: if it opens a step, `R_s` and then the KEM; always, `rnd`.
+    pub fn send<S: SessionSuite>(&mut self, suite: &S, plaintext: &Plaintext, rng: &mut impl CryptoRng)
+        -> Result<Outgoing<'_>, SendError>;
+    /// `message` is the content of an opened blob. A malformed envelope is `Diverged`.
+    pub fn receive<S: SessionSuite>(&mut self, suite: &S, message: &[u8]) -> Result<Incoming<'_>, ReceiveError>;
+    /// The last envelope once more. `None` if it was already deposited again today or no longer exists.
+    pub fn deposit_again(&mut self) -> Option<Outgoing<'_>>;
+    /// Expiry of skipped keys and closed steps. A day not later than the current one changes nothing.
+    pub fn new_day<T: SessionStore>(&mut self, today: SlotDay, store: &mut T) -> Result<(), T::Error>;
+
+    pub fn role(&self) -> Role;
+    pub fn transcript_hash(&self) -> &TranscriptHash;
+    pub fn today(&self) -> SlotDay;
+    pub fn recovery_day(&self) -> SlotDay;
+    /// The step is full: `send` would answer `AwaitingReply`, and `deposit_again` is due every day.
+    pub fn awaiting_reply(&self) -> bool;
+    /// The replier's reply, for SW-145. `None` once step 1 has been accepted.
+    pub fn first_envelope(&self) -> Option<&Envelope>;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+
+impl NewReply {
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error>;
+}
+impl NewAcceptance {
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Delivered), T::Error>;
+}
+/// It does not show the envelope. Only a committed send releases it.
+impl Outgoing<'_> {
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Envelope, T::Error>;
+}
+impl Incoming<'_> {
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Delivered, T::Error>;
+}
+/// `reply_due`: the peer is at the cap and waits for a message from us (SW-124).
+pub struct Delivered { pub plaintext: Plaintext, pub reply_due: bool }
+```
+
+- **Atomicity.** `SessionStore` is implemented in this crate over `ClientStore`, with one `StoreTx` per `commit`. It closes the envelope in the two blobs with `BlobCipher` inside the transaction, so the session knows neither slots nor contacts. The envelope that `commit` returns is already saved: what leaves the device are the saved blobs.
+- **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`. `Refusal` reaches the interface, never the network (SW-124).
+- **`deposit_again`** is called only with `awaiting_reply`, or after `Duplicate { deposit_again: true }`.
+- **`KeyDerivation` is neither reused nor replaced.** The session has its own port, `SessionKeySchedule`, with typed secrets. That of `mix` extracts from a single `LayerSecret`, the handshake from four secrets. It stays where it is, and its move to `core` (§5) concerns slots, not the session. The session also defines its own `SuiteFailure`, so the client does not depend on `mix`.
 
 ### 6.5 I/O, in `sigylowire-runtime`
 
@@ -451,7 +607,7 @@ The primitives appear only in `crypto`, behind the ports. `rustls` is in `runtim
 - **The layer codec is ours.** It uses only existing primitives and closely follows the [Outfox](https://arxiv.org/abs/2412.19937) format, because we did not find a ready-made post-quantum crate. It must be reviewed by an external cryptographer before any real use.
 - **The E2E ratchet is ours.** It follows Signal's public specifications and uses only library primitives, but the composition has no audit and no proof. It must be reviewed by an external cryptographer before any real use (RFC 0003, §13). The reasons for the choice are in RFC 0001, §9.1.
 - **Tokens are classical.** A quantum adversary could forge them and send spam, not trace who obtained them.
-- **The replier is authenticated only by the safety code.** The invitation authenticates the inviter, against a quantum adversary too, if it arrives unaltered. Whoever intercepts it can impersonate the replier until the code is compared. The composition is ours and awaits an external review (RFC 0001, §7.2 and §12).
+- **At a distance, the replier is authenticated only by the safety code.** The invitation authenticates the inviter, against a quantum adversary too, if it arrives unaltered. Whoever intercepts a remote one can impersonate the replier, but nothing can be written to them until the user confirms the code. In person the reply card authenticates the replier, except against a quantum adversary who has photographed both codes. The composition is ours and awaits an external review (RFC 0001, §7.2 and §12).
 
 **Effects on the configuration.** The workspace declares Rust 1.88, but `redb` 5.0.1 requires 1.90 and `equix` 0.8.2 requires 1.92: the minimum version will have to be raised. Today `deny.toml` refuses the LGPL-3.0 licence of `equix`: the exception will come in with the change that adds the library.
 
