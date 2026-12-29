@@ -39,6 +39,9 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | D12 | leaving slot and epoch out of the authenticated data | a `Blob` is valid in another mailbox or epoch too | bind them to the associated data of the AEAD | context changed, AEAD error even with an empty filter |
 | D13 | mixnet layers with X25519 only | whoever records today reads the social graph tomorrow | hybrid KEM in every layer | the key of every layer changes if the ML-KEM secret changes |
 | D14 | after a restart without history, trusting the clock to know which epochs are already open | with the clock a few seconds behind, a used epoch looks new and the replay passes | save the highest epoch ever opened before its first frame and on restart follow D03 (SW-042) | restart with the clock set back, replay refused |
+| D15 | safety code computed over the identity keys only | whoever has `inv` and breaks X25519 replies first with the replier's own identity key, and the codes match | derive it from the `transcript_hash` of the handshake (SW-133) | replier replaced with the same identity key, different code |
+| D16 | reopening a contact after a restore through the existing flow | a block found there could come from whoever stole the backup, and after a RESEED the restored roots no longer match | new out-of-band invitation, contact unverified again (SW-135) | after acceptance, no read of the old flows and nothing accepted from the old session |
+| D17 | taking the first day of the flows from the slot of the reply | whoever has `inv` redeposits it on another day: different roots, equal safety codes | compute it from the expiry day of the invitation (SW-137) | reply redeposited on another day, same roots |
 
 ## Availability
 
