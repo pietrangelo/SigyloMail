@@ -3,7 +3,9 @@
 
 mod support;
 
-use sigylowire_core::{Epoch, EpochWindow, REPLAY_TAG_LEN, ReplayError, ReplayGuard, ReplayTag};
+use sigylowire_core::{
+    Epoch, EpochWindow, REPLAY_TAG_LEN, ReplayError, ReplayGuard, ReplayTag, UnixTime,
+};
 use support::guard;
 
 const E: Epoch = Epoch::new(10);
@@ -12,49 +14,63 @@ fn tag(byte: u8) -> ReplayTag {
     ReplayTag::new([byte; REPLAY_TAG_LEN])
 }
 
+/// Second `offset` of epoch 10. Epochs last 3,600 seconds.
+fn time(offset: i64) -> UnixTime {
+    UnixTime::from_seconds(36_000_u64.checked_add_signed(offset).unwrap())
+}
+
 fn accepted_by(window: &EpochWindow) -> Vec<u32> {
     (0..20).filter(|e| window.accepts(Epoch::new(*e))).collect()
 }
 
 #[test]
-fn unix_time_maps_to_epochs_at_the_boundary() {
-    assert_eq!(Epoch::from_unix_seconds(3_599), Some(Epoch::new(0)));
-    assert_eq!(Epoch::from_unix_seconds(3_600), Some(Epoch::new(1)));
-    assert_eq!(Epoch::from_unix_seconds(u64::MAX), None);
+fn time_maps_to_epochs_at_the_boundary() {
+    assert_eq!(Epoch::containing(time(-1)), Epoch::new(9));
+    assert_eq!(Epoch::containing(time(0)), E);
+    assert_eq!(Epoch::containing(UnixTime::from_seconds(u64::MAX)), Epoch::new(u32::MAX));
 }
 
 #[test]
-fn the_window_tolerates_one_epoch_of_skew_each_way() {
-    assert_eq!(accepted_by(&EpochWindow::starting_at(E)), [9, 10, 11]);
+fn senders_move_to_the_next_epoch_ten_minutes_early() {
+    assert_eq!(Epoch::for_sending(time(-601)), Epoch::new(9));
+    assert_eq!(Epoch::for_sending(time(-600)), E);
+}
+
+#[test]
+fn an_epoch_is_accepted_from_15_minutes_before_to_15_minutes_after() {
+    let at = |offset| accepted_by(&EpochWindow::starting_at(time(offset)));
+    assert_eq!(at(-901), [9]);
+    assert_eq!(at(-900), [9, 10]);
+    assert_eq!(at(899), [9, 10]);
+    assert_eq!(at(900), [10]);
 }
 
 #[test]
 fn a_clock_moved_back_does_not_reopen_old_epochs() {
-    let mut window = EpochWindow::starting_at(E);
-    window.advance_to(Epoch::new(12));
-    window.advance_to(Epoch::new(5));
-    assert_eq!(accepted_by(&window), [11, 12, 13]);
+    let mut window = EpochWindow::starting_at(time(0));
+    window.advance_to(time(7_200));
+    window.advance_to(time(-7_200));
+    assert_eq!(accepted_by(&window), [11, 12]);
     assert_eq!(window.oldest(), Epoch::new(11));
 }
 
 #[test]
 fn the_window_saturates_at_both_ends_of_time() {
-    let first = EpochWindow::starting_at(Epoch::new(0));
-    assert_eq!(accepted_by(&first), [0, 1]);
-    let last = EpochWindow::starting_at(Epoch::new(u32::MAX));
+    assert_eq!(accepted_by(&EpochWindow::starting_at(UnixTime::from_seconds(0))), [0]);
+    let last = EpochWindow::starting_at(UnixTime::from_seconds(u64::MAX));
     assert!(last.accepts(Epoch::new(u32::MAX)));
     assert!(!last.accepts(Epoch::new(0)));
 }
 
-/// Trappola D03. Before the restart the node could already have accepted 9, 10 and 11.
+/// Trappola D03. Before the restart the node could have accepted 9 and 10.
 #[test]
-fn restarting_without_history_refuses_every_epoch_already_exposed() {
-    let mut window = EpochWindow::resuming_without_history(E);
+fn restarting_without_history_refuses_every_epoch_already_open() {
+    let mut window = EpochWindow::resuming_without_history(time(0));
     assert!(accepted_by(&window).is_empty());
-    window.advance_to(Epoch::new(11));
-    assert_eq!(accepted_by(&window), [12]);
-    window.advance_to(Epoch::new(13));
-    assert_eq!(accepted_by(&window), [12, 13, 14]);
+    window.advance_to(time(2_699));
+    assert!(accepted_by(&window).is_empty());
+    window.advance_to(time(2_700));
+    assert_eq!(accepted_by(&window), [11]);
 }
 
 #[test]

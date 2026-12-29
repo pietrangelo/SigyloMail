@@ -1,4 +1,16 @@
-use crate::layout::{EPOCH_SECONDS, FUTURE_EPOCHS, PAST_EPOCHS};
+use crate::layout::{EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, SENDER_LEAD_SECONDS};
+
+/// Seconds since the Unix epoch, as told by the caller's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnixTime(u64);
+
+impl UnixTime {
+    /// Wraps a number of seconds.
+    #[must_use]
+    pub const fn from_seconds(seconds: u64) -> Self {
+        Self(seconds)
+    }
+}
 
 /// A numbered interval of time, shared by the whole network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -11,34 +23,44 @@ impl Epoch {
         Self(number)
     }
 
-    /// The epoch that contains a Unix time, or `None` beyond the last epoch.
-    #[must_use]
-    pub fn from_unix_seconds(seconds: u64) -> Option<Self> {
-        u32::try_from(seconds / EPOCH_SECONDS).ok().map(Self)
-    }
-
     /// The epoch's number.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
 
-    const fn before(self, epochs: u32) -> Self {
-        Self(self.0.saturating_sub(epochs))
+    /// The epoch that contains `now`.
+    #[must_use]
+    pub fn containing(now: UnixTime) -> Self {
+        // Saturates in the year 491,936.
+        Self(u32::try_from(now.0 / EPOCH_SECONDS).unwrap_or(u32::MAX))
     }
 
-    const fn after(self, epochs: u32) -> Self {
-        Self(self.0.saturating_add(epochs))
+    /// The epoch to write in a frame sent at `now`. It runs ahead of the clock,
+    /// so that a frame sent near the end of an epoch does not arrive too late.
+    #[must_use]
+    pub fn for_sending(now: UnixTime) -> Self {
+        Self::containing(UnixTime(now.0.saturating_add(SENDER_LEAD_SECONDS)))
+    }
+
+    /// First epoch acceptable at `now`: it ended less than a tolerance ago.
+    fn oldest_at(now: UnixTime) -> Self {
+        Self::containing(UnixTime(now.0.saturating_sub(EPOCH_TOLERANCE_SECONDS)))
+    }
+
+    /// Last epoch acceptable at `now`: it starts within a tolerance.
+    fn newest_at(now: UnixTime) -> Self {
+        Self::containing(UnixTime(now.0.saturating_add(EPOCH_TOLERANCE_SECONDS)))
     }
 }
 
-/// The epochs a node accepts right now.
+/// The epochs a node accepts right now, never more than two.
 ///
 /// It only moves forward. If the clock is set back, the window stays where it
 /// was: reopening an epoch whose replay tags are gone would reopen replays.
 #[derive(Clone, Debug)]
 pub struct EpochWindow {
-    current: Epoch,
+    now: UnixTime,
     oldest: Epoch,
 }
 
@@ -46,31 +68,31 @@ impl EpochWindow {
     /// A window for a node whose replay guard remembers every accepted frame,
     /// or that has never accepted one.
     #[must_use]
-    pub const fn starting_at(now: Epoch) -> Self {
-        Self { current: now, oldest: now.before(PAST_EPOCHS) }
+    pub fn starting_at(now: UnixTime) -> Self {
+        Self { now, oldest: Epoch::oldest_at(now) }
     }
 
     /// A window for a node that restarted and lost its replay tags. It refuses
-    /// every epoch the node could have accepted before, which means refusing
-    /// everything until the clock moves on.
+    /// every epoch already open at `now`, because the node could have accepted
+    /// frames in it before.
     #[must_use]
-    pub const fn resuming_without_history(now: Epoch) -> Self {
-        Self { current: now, oldest: now.after(FUTURE_EPOCHS).after(1) }
+    pub fn resuming_without_history(now: UnixTime) -> Self {
+        Self { now, oldest: Epoch(Epoch::newest_at(now).0.saturating_add(1)) }
     }
 
     /// Moves the window to `now`, unless that would move it back.
-    pub fn advance_to(&mut self, now: Epoch) {
-        self.current = self.current.max(now);
-        self.oldest = self.oldest.max(self.current.before(PAST_EPOCHS));
+    pub fn advance_to(&mut self, now: UnixTime) {
+        self.now = self.now.max(now);
+        self.oldest = self.oldest.max(Epoch::oldest_at(self.now));
     }
 
     /// Whether frames of `epoch` are admissible.
     #[must_use]
     pub fn accepts(&self, epoch: Epoch) -> bool {
-        self.oldest <= epoch && epoch <= self.current.after(FUTURE_EPOCHS)
+        self.oldest <= epoch && epoch <= Epoch::newest_at(self.now)
     }
 
-    /// The first epoch still admissible. Replay tags before it can go.
+    /// The first epoch still admissible. Keys and tags before it can go.
     #[must_use]
     pub const fn oldest(&self) -> Epoch {
         self.oldest

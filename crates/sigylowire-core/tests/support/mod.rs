@@ -1,11 +1,12 @@
 //! Shared fixtures. `TestHop` is a test adapter, not a protocol proposal, and it
 //! is not post-quantum: it composes HKDF-SHA256 and ChaCha20-Poly1305 so that
 //! tampering is caught by real authentication, not by a stub that agrees with
-//! the test. Like Sphinx, it authenticates the header at every hop and the body
-//! only at the delivering one.
+//! the test. As in the specification, it authenticates its header layer at every
+//! hop and the payload only at the last one.
 //!
-//! Test routing field: unique (4) | role (1) | filler | header MAC (16).
-#![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing)]
+//! Only the first header layer means something, as at the last hop of a route:
+//! unique (4) | role (1) | ... | MAC (16). The rest is filler.
+#![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::time::Duration;
 
@@ -16,18 +17,33 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::Sha256;
 use sigylowire_core::{
-    Action, AuthenticationFailed, BLOCK_LEN, BODY_LEN, Command, Epoch, EpochWindow, FRAME_LEN,
-    Forward, Frame, FrameOpener, HopId, InMemoryReplayGuard, NodeIngress, Opened, PaddedBlock,
-    REPLAY_TAG_LEN, ROUTING_LEN, ReplayTag, encode_request,
+    Action, AuthenticationFailed, Command, EPOCH_SECONDS, Epoch, EpochWindow, FRAME_LEN, Forward,
+    Frame, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay, InMemoryReplayGuard, Kind,
+    NODE_ID_LEN, NodeId, NodeIngress, Opened, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext,
+    REPLAY_TAG_LEN, REQUEST_BODY_LEN, REQUEST_LEN, ReplayGuard, ReplayTag, Request, SURB_LEN,
+    UnixTime,
 };
 
+/// Epoch in the middle of which most tests take place.
 pub const NOW: Epoch = Epoch::new(1_000);
-pub const NEXT_HOP: HopId = HopId::new([9; 32]);
-const MAC_AT: usize = ROUTING_LEN - 16;
+pub const NODE: NodeId = NodeId::new([7; NODE_ID_LEN]);
+pub const NEXT_HOP: NodeId = NodeId::new([9; NODE_ID_LEN]);
+pub const HOP_DELAY: Duration = Duration::from_millis(250);
+const MAC_AT: usize = HEADER_LAYER_LEN - 16;
 const DELIVER: u8 = 0;
 const FORWARD: u8 = 1;
 
 pub type Wire = Box<[u8; FRAME_LEN]>;
+
+pub fn middle_of(epoch: Epoch) -> UnixTime {
+    UnixTime::from_seconds(u64::from(epoch.get()) * EPOCH_SECONDS + EPOCH_SECONDS / 2)
+}
+
+pub fn request(command: Command, body: &[u8]) -> Request {
+    let mut full = [0; REQUEST_BODY_LEN];
+    full[..body.len()].copy_from_slice(body);
+    Request::new(command, &[0x33; SURB_LEN], &full)
+}
 
 pub struct TestHop {
     secret: [u8; 32],
@@ -38,51 +54,59 @@ impl TestHop {
         Self { secret: [secret; 32] }
     }
 
-    /// Unique per frame and per epoch: both go into the salt.
-    fn derive<const N: usize>(&self, epoch: Epoch, routing: &[u8], label: &[u8]) -> [u8; N] {
-        let mut salt = epoch.get().to_be_bytes().to_vec();
-        salt.extend_from_slice(&routing[..4]);
+    /// Stands in for the KEM: `unique` plays the part of the ciphertext.
+    fn derive<const N: usize>(&self, header: &[u8], label: &[u8]) -> [u8; N] {
         let mut out = [0; N];
-        Hkdf::<Sha256>::new(Some(&salt), &self.secret).expand(label, &mut out).unwrap();
+        Hkdf::<Sha256>::new(Some(&header[..4]), &self.secret).expand(label, &mut out).unwrap();
         out
     }
 
-    fn cipher(&self, epoch: Epoch, routing: &[u8], label: &[u8]) -> ChaCha20Poly1305 {
-        ChaCha20Poly1305::new(&self.derive::<32>(epoch, routing, label).into())
+    fn cipher(&self, header: &[u8], label: &[u8]) -> ChaCha20Poly1305 {
+        ChaCha20Poly1305::new(&self.derive::<32>(header, label).into())
     }
 
-    fn seal_as(&self, role: u8, epoch: Epoch, unique: u32, block: &PaddedBlock) -> Wire {
+    fn seal_as(&self, role: u8, epoch: Epoch, unique: u32, plaintext: &[u8]) -> Wire {
         let nonce = Nonce::<ChaCha20Poly1305>::default();
-        let mut routing = [0x5a; ROUTING_LEN];
-        routing[..4].copy_from_slice(&unique.to_be_bytes());
-        routing[4] = role;
-        let mac = self
-            .cipher(epoch, &routing, b"test header")
-            .encrypt_inout_detached(&nonce, &routing[..MAC_AT], (&mut [][..]).into())
-            .unwrap();
-        routing[MAC_AT..].copy_from_slice(&mac);
-        let mut body = [0; BODY_LEN];
-        body[..BLOCK_LEN].copy_from_slice(block.as_bytes());
+        let mut header = [0x5a; HEADER_LEN];
+        header[..4].copy_from_slice(&unique.to_be_bytes());
+        header[4] = role;
+        // The tag takes the place of the check zeros of the real cipher.
+        let mut payload = [0; PAYLOAD_LEN];
+        let (check, sealed) = payload.split_at_mut(PAYLOAD_CHECK_LEN);
+        sealed.copy_from_slice(plaintext);
         let tag = self
-            .cipher(epoch, &routing, b"test body")
-            .encrypt_inout_detached(&nonce, &[], (&mut body[..BLOCK_LEN]).into())
+            .cipher(&header, b"test payload")
+            .encrypt_inout_detached(&nonce, &[], sealed.into())
             .unwrap();
-        body[BLOCK_LEN..].copy_from_slice(&tag);
-        Frame { epoch, routing: &routing, body: &body }.to_bytes()
+        check.copy_from_slice(&tag);
+
+        let mut prefix = [1, Kind::Mix as u8, 1, 0, 0, 0, 0, 0];
+        prefix[4..].copy_from_slice(&epoch.get().to_be_bytes());
+        let mac = self
+            .cipher(&header, b"test header")
+            .encrypt_inout_detached(
+                &nonce,
+                &[&prefix, &header[..MAC_AT]].concat(),
+                (&mut [][..]).into(),
+            )
+            .unwrap();
+        header[MAC_AT..HEADER_LAYER_LEN].copy_from_slice(&mac);
+        let (dest, header, payload) = (NODE.as_bytes(), &header, &payload);
+        Frame { kind: Kind::Mix, epoch, dest, header, payload }.to_bytes()
     }
 
     /// A frame this hop delivers.
-    pub fn seal(&self, epoch: Epoch, unique: u32, block: &PaddedBlock) -> Wire {
-        self.seal_as(DELIVER, epoch, unique, block)
+    pub fn seal(&self, epoch: Epoch, unique: u32, plaintext: &[u8; REQUEST_LEN]) -> Wire {
+        self.seal_as(DELIVER, epoch, unique, plaintext)
     }
 
     /// A frame this hop passes on to `NEXT_HOP`.
     pub fn seal_transit(&self, epoch: Epoch, unique: u32) -> Wire {
-        self.seal_as(FORWARD, epoch, unique, &PaddedBlock::pad(b"opaque").unwrap())
+        self.seal_as(FORWARD, epoch, unique, &[0; REQUEST_LEN])
     }
 
-    pub fn request(&self, epoch: Epoch, unique: u32, payload: &[u8]) -> Wire {
-        self.seal(epoch, unique, &encode_request(Command::Deposit, payload).unwrap())
+    pub fn deposit(&self, epoch: Epoch, unique: u32, body: &[u8]) -> Wire {
+        self.seal(epoch, unique, request(Command::Deposit, body).as_bytes())
     }
 }
 
@@ -90,45 +114,52 @@ impl FrameOpener for TestHop {
     fn open(&self, frame: &Frame<'_>) -> Result<Opened, AuthenticationFailed> {
         let nonce = Nonce::<ChaCha20Poly1305>::default();
         let tag = |bytes: &[u8]| Tag::<ChaCha20Poly1305>::try_from(bytes).unwrap();
-        let (epoch, routing) = (frame.epoch, frame.routing);
-        self.cipher(epoch, routing, b"test header")
+        let header = frame.header;
+        self.cipher(header, b"test header")
             .decrypt_inout_detached(
                 &nonce,
-                &routing[..MAC_AT],
+                &[&frame.prefix(), &header[..MAC_AT]].concat(),
                 (&mut [][..]).into(),
-                &tag(&routing[MAC_AT..]),
+                &tag(&header[MAC_AT..HEADER_LAYER_LEN]),
             )
             .map_err(|_| AuthenticationFailed)?;
-        let action = if routing[4] == FORWARD {
+        let action = if header[4] == FORWARD {
             Action::Forward(Forward {
                 next: NEXT_HOP,
-                delay: Duration::from_millis(250),
+                delay: HopDelay::new(HOP_DELAY, HOP_DELAY).unwrap(),
                 wire: frame.to_bytes(),
             })
         } else {
-            let mut block = PaddedBlock::zeroed();
-            block.as_mut_bytes().copy_from_slice(&frame.body[..BLOCK_LEN]);
-            self.cipher(epoch, routing, b"test body")
+            let (check, sealed) = frame.payload.split_at(PAYLOAD_CHECK_LEN);
+            let mut plaintext = Plaintext::zeroed();
+            plaintext.as_mut_bytes().copy_from_slice(sealed);
+            self.cipher(header, b"test payload")
                 .decrypt_inout_detached(
                     &nonce,
                     &[],
-                    block.as_mut_bytes().as_mut_slice().into(),
-                    &tag(&frame.body[BLOCK_LEN..]),
+                    plaintext.as_mut_bytes().as_mut_slice().into(),
+                    &tag(check),
                 )
                 .map_err(|_| AuthenticationFailed)?;
-            Action::Deliver(block)
+            Action::Deliver(plaintext)
         };
-        let replay_tag = self.derive::<REPLAY_TAG_LEN>(epoch, routing, b"test replay");
-        Ok(Opened { replay_tag: ReplayTag::new(replay_tag), action })
+        let replay_tag = self.derive::<REPLAY_TAG_LEN>(header, b"test replay");
+        Ok(Opened::new(frame.epoch, ReplayTag::new(replay_tag), action))
     }
+
+    fn forget_before(&mut self, _: Epoch) {}
 }
 
 pub fn guard(capacity: usize) -> InMemoryReplayGuard {
     InMemoryReplayGuard::new(capacity.try_into().unwrap())
 }
 
+pub fn node_with<G: ReplayGuard>(guard: G, now: UnixTime) -> NodeIngress<TestHop, G> {
+    NodeIngress::new(NODE, TestHop::new(7), guard, EpochWindow::starting_at(now))
+}
+
 pub fn node() -> NodeIngress<TestHop, InMemoryReplayGuard> {
-    NodeIngress::new(TestHop::new(7), guard(1_024), EpochWindow::starting_at(NOW))
+    node_with(guard(1_024), middle_of(NOW))
 }
 
 pub fn unhex(text: &str) -> Vec<u8> {

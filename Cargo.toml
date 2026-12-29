@@ -23,6 +23,10 @@ indexing_slicing = "deny"
 arithmetic_side_effects = "deny"
 cast_possible_truncation = "deny"
 
-# Real AEAD in the exhaustive bit-flip tests: too slow without optimisation.
+# The exhaustive bit-flip tests run a real AEAD over 131,072 frames: too slow
+# without optimisation. Overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 3

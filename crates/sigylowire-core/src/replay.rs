@@ -58,7 +58,10 @@ pub trait ReplayGuard {
     /// See [`ReplayError`].
     fn register(&mut self, epoch: Epoch, tag: ReplayTag) -> Result<(), ReplayError>;
 
-    /// Closes, for good, every epoch before `oldest`.
+    /// Closes, for good, every epoch before `oldest`. [`NodeIngress`] calls it
+    /// after the keys of those epochs are gone.
+    ///
+    /// [`NodeIngress`]: crate::NodeIngress
     fn forget_before(&mut self, oldest: Epoch);
 }
 
