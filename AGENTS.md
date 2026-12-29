@@ -19,6 +19,17 @@ SigyloWire è un protocollo di messaggistica asincrona a caselle cieche con over
 - **Rosette of Beautiful Code:** domini puri a due anelli, adattatori attorno, gusci che collegano soltanto. Le regole stanno in [`rosette.md`](.claude/skills/sigylowire/references/rosette.md).
 - **Adversary:** ogni comportamento ha test scritti dal punto di vista di chi attacca, in un modulo `adversary`. Nessuna modifica è finita finché non è stata attaccata.
 
+## Agenti isolati
+
+Regola permanente di Pietrangelo: «sempre agenti isolati per qualsiasi operazione». La applichiamo così:
+
+- **Un'operazione, un agente.** Scrivere un test, implementare, revisionare, verificare, cercare: ognuna ha un agente separato, con contesto proprio.
+- **Chi modifica file** lavora su una copia sua: worktree, clone o container. Se l'ambiente non lo permette, scrive un solo agente alla volta, e lo si dichiara.
+- **Chi revisiona** non è chi ha scritto. Riceve il diff e la specifica, non le motivazioni né le conclusioni dell'autore.
+- **Chi verifica un finding** non è chi l'ha trovato.
+- **Chi coordina** assegna, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito contiene obiettivo, file da leggere, limiti e forma del risultato.
+- **Permessi minimi.** Un agente non riceve segreti o permessi che non gli servono. Un permesso negato non si aggira.
+
 ## Un solo proprietario per ogni regola
 
 Correggi una regola dove vive. Altrove metti un link, mai una copia.
@@ -31,6 +42,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Vocabolario | `references/domain.md` |
 | Anelli, ruoli dei crate, porte | `references/rosette.md` |
 | Errori già individuati e loro test | `references/traps.md` |
+| Chi fa cosa tra gli agenti, e su quale copia | [Agenti isolati](#agenti-isolati) |
 | Procedura TDD e controlli finali | `sigylowire-slice` |
 
 Se specifica e skill si contraddicono, vince la specifica e la skill si corregge nella stessa modifica. Se specifica e codice si contraddicono, fermati e segnalalo.

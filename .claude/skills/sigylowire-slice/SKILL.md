@@ -9,6 +9,8 @@ Uno slice è un comportamento osservabile, dal tipo di dominio al test che lo di
 
 ## Ciclo
 
+Chi coordina fa il passo 1, il cancello finale e la pull request. Rosso, Verde, Bello e Attacca vanno ciascuno a un agente diverso, secondo la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
+
 1. **Nomina.** Trova la regola nella specifica e i termini nel [glossario](../sigylowire/references/domain.md). Se la regola manca, chiedi: non inventarla nel codice.
 2. **Rosso.** Scrivi un test che descrive il comportamento e, nel modulo `adversary` accanto, uno per chi prova ad abusarne. Guardali fallire per il motivo previsto. Un test che non compila non è ancora rosso.
 3. **Verde.** Scrivi il minimo codice che lo fa passare, con le forme della skill [`sigylowire`](../sigylowire/SKILL.md) e nell'anello giusto della [Rosette](../sigylowire/references/rosette.md).
