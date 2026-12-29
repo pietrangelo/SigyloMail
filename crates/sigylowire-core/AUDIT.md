@@ -33,7 +33,7 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 |---|---|---|
 | ✅ | Ogni lunghezza da 0 a 16.385 diversa da 16.384 viene scartata | `every_length_but_the_exact_one_is_rejected` |
 | ✅ | La somma dei campi è uguale al frame, e al massimo due epoche sono aperte: controllato in compilazione | `core/layout.rs` |
-| ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `tests/padding.rs` |
+| ✅ | Padding: ogni lunghezza da 0 a 6.102 fa andata e ritorno, 6.103 è rifiutata, ogni byte di riempimento non zero è rifiutato | `core/padding.rs` |
 | ✅ | Ritardo massimo di 600.000 ms imposto dal tipo `HopDelay` | `a_hop_delay_never_exceeds_the_maximum` |
 | ✅ | Le epoche saturano ai due estremi, senza overflow | `the_window_saturates_at_both_ends_of_time` |
 | ✅ | A insieme pieno i tag nuovi sono rifiutati e nessuno viene espulso | `a_full_epoch_refuses_new_tags_and_forgets_none` |

@@ -127,3 +127,22 @@ impl fmt::Debug for Forward {
         f.write_str("Forward(<redacted>)")
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forwarding_hop_has_one_to_three_layers_left() {
+        let valid: Vec<_> = (0..6).filter(|n| HopsLeft::new(*n).is_some()).collect();
+        assert_eq!(valid, [1, 2, 3]);
+    }
+
+    /// SW-044.
+    #[test]
+    fn a_hop_delay_never_exceeds_the_maximum() {
+        assert_eq!(HopDelay::from_millis(600_000).unwrap().get(), Duration::from_secs(600));
+        assert_eq!(HopDelay::from_millis(600_001), None);
+    }
+}

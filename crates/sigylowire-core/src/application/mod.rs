@@ -3,6 +3,8 @@
 mod in_memory_replay_guard;
 mod ingress;
 mod ports;
+#[cfg(test)]
+mod tests;
 
 pub use in_memory_replay_guard::InMemoryReplayGuard;
 pub use ingress::{Admitted, DiscardReason, Discarded, NodeIngress};

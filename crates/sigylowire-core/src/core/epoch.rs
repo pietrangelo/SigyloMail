@@ -112,3 +112,97 @@ impl EpochWindow {
         self.oldest
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+
+    const E: Epoch = Epoch::new(10);
+
+    /// Second `offset` of epoch 10. Epochs last 3,600 seconds.
+    fn time(offset: i64) -> UnixTime {
+        UnixTime::from_seconds(36_000_u64.checked_add_signed(offset).unwrap())
+    }
+
+    fn accepted_by(window: &EpochWindow) -> Vec<u32> {
+        (0..20).filter(|e| window.accepts(Epoch::new(*e))).collect()
+    }
+
+    #[test]
+    fn time_maps_to_epochs_at_the_boundary() {
+        assert_eq!(Epoch::containing(time(-1)), Epoch::new(9));
+        assert_eq!(Epoch::containing(time(0)), E);
+        assert_eq!(Epoch::containing(UnixTime::from_seconds(u64::MAX)), Epoch::new(u32::MAX));
+    }
+
+    #[test]
+    fn senders_move_to_the_next_epoch_ten_minutes_early() {
+        assert_eq!(Epoch::for_sending(time(-601)), Epoch::new(9));
+        assert_eq!(Epoch::for_sending(time(-600)), E);
+    }
+
+    /// SW-020.
+    #[test]
+    fn an_epoch_is_accepted_from_15_minutes_before_to_15_minutes_after() {
+        let at = |offset| accepted_by(&EpochWindow::starting_at(time(offset)));
+        assert_eq!(at(-901), [9]);
+        assert_eq!(at(-900), [9, 10]);
+        assert_eq!(at(899), [9, 10]);
+        assert_eq!(at(900), [10]);
+    }
+
+    /// SW-021. Every second of two epochs, client and node each up to 120 s off, and
+    /// a round trip of up to 1,200 s.
+    #[test]
+    fn a_frame_sent_by_the_rule_is_accepted_for_the_whole_round_trip() {
+        for sent in 0..7_200 {
+            for client_error in [-120, 0, 120] {
+                let epoch = Epoch::for_sending(time(sent + client_error));
+                for (trip, node_error) in [(0, -120), (0, 120), (1_200, -120), (1_200, 120)] {
+                    let node = EpochWindow::starting_at(time(sent + trip + node_error));
+                    assert!(
+                        node.accepts(epoch),
+                        "sent {sent}, {client_error}, {trip}, {node_error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_saturates_at_both_ends_of_time() {
+        assert_eq!(accepted_by(&EpochWindow::starting_at(UnixTime::from_seconds(0))), [0]);
+        let last = EpochWindow::starting_at(UnixTime::from_seconds(u64::MAX));
+        assert!(last.accepts(Epoch::new(u32::MAX)));
+        assert!(!last.accepts(Epoch::new(0)));
+    }
+
+    mod adversary {
+        use super::*;
+
+        #[test]
+        fn a_clock_moved_back_does_not_reopen_old_epochs() {
+            let mut window = EpochWindow::starting_at(time(0));
+            window.advance_to(time(7_200));
+            window.advance_to(time(-7_200));
+            assert_eq!(accepted_by(&window), [11, 12]);
+            assert_eq!(window.oldest(), Epoch::new(11));
+        }
+
+        /// SW-042 (trappola D03). Neither the stored epoch nor those open by the clock.
+        #[test]
+        fn restarting_refuses_the_stored_epoch_and_every_open_one() {
+            let first_accepted = |stored, offset| {
+                let mut window = EpochWindow::resuming_after(Epoch::new(stored), time(offset));
+                assert!(accepted_by(&window).is_empty());
+                window.advance_to(time(2_699));
+                assert!(!window.accepts(E));
+                window.oldest()
+            };
+            assert_eq!(first_accepted(10, 0), Epoch::new(11));
+            assert_eq!(first_accepted(3, 0), Epoch::new(11));
+            assert_eq!(first_accepted(10, -36_000), Epoch::new(11));
+        }
+    }
+}
