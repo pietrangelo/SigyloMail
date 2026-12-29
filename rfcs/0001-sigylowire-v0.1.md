@@ -77,7 +77,7 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | A1 | Local passive (ISP, Wi-Fi) | One end of the network | Knows that the user uses SigyloWire and when they are online. On activity: negligible advantage |
 | A2 | Curious edge as gateway | IP and connection times | As A1. Does not see slots or contacts |
 | A3 | Curious edge as mailbox | Slots, blobs, arrival times | Does not see IPs or identities. Residual correlations between slots in §16 |
-| A4 | Coalition of edges and mixes | Everything the controlled nodes see | Protection as long as the route has at least one honest mix with sufficient traffic (§3.2) |
+| A4 | Coalition of edges and mixes | Everything the controlled nodes see | No tracing of a frame along a route that has at least one honest mix with sufficient traffic (§3.2). It does not cover timing correlation: a mailbox and a gateway of the client that collude narrow down who reads a slot even if every mix is honest (L11, L12) |
 | A5 | Active: replay, tagging, blocking, n−1 attack | Modifies, delays or discards frames | Replays and modifications give no information beyond the loss of the frame. The n−1 attack is detected only through the losses it causes to clients (SW-085, Q7), not prevented |
 | A6 | Sybil and DoS | Many fake clients or nodes | Fake nodes excluded by admission. Fake clients slowed down, not stopped |
 | A7 | Global passive | All links | **No numerical guarantee in the long term.** Partial protection, to be measured in simulation |
@@ -93,13 +93,13 @@ There is a theoretical limit: against a global adversary a system can have only 
 
 **Concurrent users are needed.** Clients are the only crowd to hide in. With the standard profile, 2 mixes per layer and a mean delay of 60 s, each mix holds on average about 1.8 frames per online user *(estimate)*: about 90 with 50 users, 1800 with 1000. The number of frames, however, never exceeds the true anonymity set, that is, the online users. With 10 users, anonymity is among 10 people, whatever the cryptography.
 
-**Malicious mixes matter.** If a fraction `f` of the mixes in every layer is controlled by the adversary, a frame crosses only malicious mixes with probability `f³`. With `f = 0.1` it is 1 in 1000. A client emits thousands of frames per day, so some entire route will be traced. To link the sender and recipient of the same blob, one must control the mailbox that hosts it **and** trace both a DEPOSIT and a FETCH of the same slot. If the mailbox is already controlled, the probability is about 1 in 6000 per message *(estimate, with f = 0.1 and about 20 reads per replica; it already counts both ways of every exchange, that is a probability of about 2f³ for each)*. Over thousands of messages it is not a rare event.
+**Malicious mixes matter.** If a fraction `f` of the mixes in every layer is controlled by the adversary, a frame crosses only malicious mixes with probability `f³`. With `f = 0.1` it is 1 in 1000. A client emits thousands of frames per day, so some entire route will be traced. To link the sender and recipient of the same blob by tracing, one must control the mailbox that hosts it **and** trace both a DEPOSIT and a FETCH of the same slot. If the mailbox is already controlled, the probability is about 1 in 6000 per message *(estimate, with f = 0.1 and about 20 reads per replica; it already counts both ways of every exchange, that is a probability of about 2f³ for each)*. Over thousands of messages it is not a rare event. This figure does not include a mailbox and a gateway that correlate times without tracing anything (L11, L12).
 
 **Time works against us.** Whoever observes for a long time who is online and which slots fill up can narrow down the candidates with intersection attacks. On a real network such as Nym, flow classifiers have reached about 26–28% true positives with 1% false positives [MIXMATCH]. The most effective defence is to stay online always, even when not writing.
 
 **SW-001.** The client MUST show a reduced-anonymity warning when the estimate published in the epoch document is below 100 online clients, and MUST NOT present the network as anonymous in that condition. The estimate comes from the nodes, which can lie: it is an indication, not a proof.
 
-**SW-002.** Before declaring a level of anonymity, the project MUST measure the advantage of A3, A4 and A7 in a simulator, with 50, 500 and 5000 users and 1, 7 and 30 days of observation, and publish the results. The simulation MUST include the return routes (SW-014), the wait at the mailbox (SW-048) and the marking of replies described in L11, by loss and by delay.
+**SW-002.** Before declaring a level of anonymity, the project MUST measure the advantage of A3, A4 and A7 in a simulator, with 50, 500 and 5000 users and 1, 7 and 30 days of observation, and publish the results. The simulation MUST include the return routes (SW-014), the wait at the mailbox (SW-048), the marking of replies described in L11, by loss and by delay, and the passive correlation of L12.
 
 ## 4. Architecture
 
@@ -333,12 +333,12 @@ Fixed offsets, no length field.
 
 | Response | Length | Field |
 |---:|---:|---|
-| 0 | 1 | `op` with the `0x80` bit |
+| 0 | 1 | `op` of the request with the `0x80` bit; `0x80` alone if the request is malformed (SW-037) |
 | 1 | 1 | `status`: `0` OK, `1` MISS, `2` REFUSED |
 | 2 | 2 | zero |
 | 4 | 11556 | body, §8 |
 
-**SW-037.** All reserved fields and the unused part of the body MUST be zero. If they are not, the mailbox answers REFUSED, without stating the cause.
+**SW-037.** All reserved fields and the unused part of the body MUST be zero. If they are not, the mailbox answers REFUSED, without stating the cause. If `op` is unknown or bytes 1–3 are not zero, the request is malformed: the mailbox executes nothing and answers REFUSED with `0x80` as first byte, that is with `op` zero, and the body all zero. An honest client never causes this answer. A client that receives it treats the response as malformed, that is, as lost (§14).
 
 ### 6.5 SURB
 
@@ -378,6 +378,8 @@ The DELIVER frame:
 **SW-047.** The mailbox MUST NOT execute the command nor answer if the `epoch` of the SURB differs from that of the request frame, or if its first hop is not an L1 mix in the epoch document of that epoch. The check precedes those on the cell (SW-037). Without it, a SURB could direct the mailbox's traffic to any node, or in an epoch that singles out the client.
 
 **SW-048.** The mailbox executes the command on arrival and MUST hold each response for a random time: exponential with mean 30 s, drawn again above 120 s. The new draw happens in 1.8% of cases and brings the mean to about 28 s. The time MUST NOT depend on the command, on the outcome or on the load. Without the wait, whoever sees the links of the edge would pair request and response within milliseconds.
+
+The wait makes the pairing harder, not impossible. In simulation, whoever sees all the links of one edge and picks the most likely response to a request is right in about 1.7% of cases with 1.5 requests per second at that mailbox (about 500 clients on 10 mailboxes), and in about 18% with 0.15 (about 50 clients). Without the wait it is right almost always. When only two candidate responses remain, the advantage (§3.1) stays about 0.55 in both cases. An attack that empties the mailbox during the wait is open (Q8).
 
 ### 6.6 Blob and padding
 
@@ -658,7 +660,9 @@ The local observer thus sees two streams that do not depend on activity.
 
 **SW-084. Delays.** For each mix, the delay is exponential with mean 60 s, chosen by the sender. If the sum of the three delays of one route exceeds 540 s, all of them are drawn again. It happens in 0.62% of cases *(estimate)*. The way in and the way back are two routes, each with its own limit.
 
-**SW-085. Loops and losses.** There is no loop frame: every request, with its response, is a loop that the client sends to itself. The client MUST measure loss and latency of **all** responses, per gateway and per mailbox. A response is lost if it has not arrived 40 minutes after the request was sent. If the loss among the requests sent in an hour, or the latency, exceeds the threshold in the epoch document, the client warns of a possible attack and MUST NOT change the sending rate. The initial loss threshold is 30%; that of latency comes from the simulator (Q3). Even a persistent anomaly only warns the user and MUST NOT change the gateway: whoever causes losses could otherwise push the client from one gateway to the next until it reaches their own.
+**SW-085. Loops and losses.** There is no loop frame: every request, with its response, is a loop that the client sends to itself. The client MUST measure loss and latency of **all** responses, per gateway and per mailbox. A response is lost if it has not arrived 40 minutes after the request was sent, or if it does not open or is malformed (§14). The epoch document sets three thresholds: loss in a burst, loss among the requests sent in an hour, and latency. If one is exceeded, the client warns of a possible attack and MUST NOT change the sending rate.
+
+The burst threshold counts the losses of a single gateway in a short window. It MUST be low enough for a single round of the discards of L11 to exceed it: about 8 responses lost in about 9 minutes *(estimate)*, which the hourly loss dilutes. The client knows only when it sent the requests, and those hit by one round were sent over more than 9 minutes: the window must allow for this. The initial hourly threshold is 30%, against sustained losses. The burst threshold, its window and the latency threshold come from the simulator (Q3), which also measures the false warnings, for example after a closed connection (SW-015). A gateway that discards fewer responses can stay below every threshold: the warning does not prevent the attack. Even a persistent anomaly only warns the user and MUST NOT change the gateway: whoever causes losses could otherwise push the client from one gateway to the next until it reaches their own.
 
 **SW-088. Retries.** A DEPOSIT, ACK_DELETE or EPOCH_SYNC without a response is repeated at the first instant of its type, on a gateway allowed by SW-013, after a delay from the send, uniform between 40 and 120 minutes. It is a new frame with a new SURB; a DEPOSIT keeps the bytes of its blob (SW-052). The keys of the earlier SURB stay until the limit of SW-038, so a late response remains valid and does no harm. A lost FETCH has no timer: the rotation of SW-083 reads that counter again, as it does after a MISS.
 
@@ -795,7 +799,7 @@ None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known in
 | Late response, after the retry | It is accepted: both SURBs are pending | SW-038, SW-088 |
 | SURB of another epoch, or with a first hop that is not an L1 mix | Nothing executed, no response | SW-047 |
 | Connection to the gateway closed before the response | The response is discarded, then as a lost response | SW-015, SW-088 |
-| Response that does not open | Keys deleted, then as a lost response | SW-038 |
+| Response that does not open, or malformed | Keys deleted, then as a lost response | SW-038, SW-037 |
 | Crash between encryption and sending | Blob and ratchet are already saved together | SW-052 |
 | Restore from backup | New sessions | SW-075 |
 | Client offline for more than 14 days | The blobs have expired. The sender sees the missing confirmation | SW-023 |
@@ -823,7 +827,8 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Bit-flip in the header filler: the frame passes, the outgoing filler is different | SW-035 |
 | Bit-flip in the payload of a request at the first hop: the last one discards and does not obtain the slot | SW-036 |
 | Two sends of the same blob: no 16-byte block in common beyond the prefix | SW-033 |
-| Reserved fields other than zero: REFUSED | SW-037 |
+| Known `op`, reserved fields or unused part of the body other than zero: REFUSED | SW-037 |
+| `malformed_request_is_refused_with_op_zero`: every unknown `op`, and every bit of bytes 1–3 set: nothing executed, first byte `0x80`, status REFUSED, all the rest zero. The client that receives it counts a lost response | SW-037, SW-085 |
 | SURB: round trip, even if the responder is already in the next epoch; second use discarded, by the client and in the responder's interface; one bit altered in the payload of the response: the gateway delivers, the client discards and deletes the keys | SW-038, §6.3, §6.5 |
 | Vector of a SURB and its response from an independent implementation: routing, keys, payload at every hop, DELIVER and opening equal | §6.5 |
 | Response at the last second of the window behind 199 queued frames: it opens. Keys absent 10,800 s after the end of the window | SW-038, SW-081 |
@@ -831,6 +836,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Client and gateway derive the same `session_id`; two connections have different ones; a response for a closed or unknown session reaches nobody | SW-015 |
 | SURB with the epoch before or after that of the request, or with an L2 mix, an edge or an unknown node as first hop: command not executed, no frame sent | SW-047 |
 | 10,000 responses: wait never above 120 s, consistent mean, same distribution for every command, outcome and load | SW-048 |
+| `mailbox_hold_linking_top1_below_bound_at_50_clients` (simulation): with 0.15 requests per second at the mailbox, whoever sees the links of the edge picks the right response less often than a bound fixed before the run; the first simulation gave about 18% | SW-048, SW-002 |
 | Padding: 0, 1, 6101, 6102 bytes; 6103 refused; a non-zero byte in every position refused | SW-039 |
 | The same frame from N threads: a single `Fresh` | SW-041 |
 | Full set: known tag always `Replay`, new tag `Full` | SW-041 |
@@ -859,7 +865,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | `ct` with a low-order X25519 key and header built on the resulting secret: discard, state unchanged | SW-046 |
 | Published LIONESS vector and vector of a whole frame from an independent implementation: keys, routing and payload equal at every hop | §6.2, §6.3 |
 | Empty FETCH, then DEPOSIT: no ACK_DELETE, the blob remains | SW-061 |
-| 10,000 ACK_DELETE: delay between 1 and 24 hours, independent between the replicas and of the losses around the read | SW-061 |
+| `ack_delete_timing_is_independent_of_a_drop_window`: 10,000 ACK_DELETE, delay between 1 and 24 hours, independent between the replicas and of the losses around the read | SW-061 |
 | 10,000 random routes on a small network: no operator repeated among the mixes, choice of the mixes independent of the gateways, no mailbox reached from the gateway of the same operator, no return to a gateway other than that of entry | SW-010, SW-011, SW-013 |
 | 10,000 SURBs, for every command: the operators of the gateway, of the mailbox and of the forward route appear as first hop with the expected frequency, and the delays of the two routes are independent | SW-014 |
 | TLS server offering only X25519, or certificate different from the fingerprint: connection refused | SW-012 |
@@ -875,7 +881,10 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | 64 fragments queued for one contact: 32 slots the first day, 32 the second, and the simulated recipient collects them all | SW-086 |
 | 100,000 routes drawn: sum of the three delays never above 540 s, consistent mean | SW-084 |
 | Responses blocked at 50%: warning within 100 minutes, that is one hour of requests plus the 40 minutes of the last, sending rate unchanged. Loss or delay on one gateway or on one mailbox only: the warning names it. The same for 48 hours: gateways unchanged | SW-085, SW-011 |
-| Simulation of a mailbox and a gateway that discard or hold the replies of one slot: published number of rounds to identify the reader, and of those that raise the warning | SW-002, SW-085, L11 |
+| `a_gateway_dropping_replies_after_a_fetch_raises_the_alarm_within_an_hour`: one gateway discards all the responses of a connection for 9 minutes, only once: burst warning within an hour, sending rate and gateways unchanged | SW-085, L11 |
+| Simulation of a mailbox and a gateway that discard or hold the replies of one slot: published number of rounds and of full slots to identify the reader, and of the rounds that raise the warning | SW-002, SW-085, L11 |
+| `refetch_after_lost_reply_reveals_drop_window` (simulation): after a lost OK the client reads the same slot again and the mailbox sees it; after a lost MISS its reads have the same distribution as without the loss. Published: bits learned per full slot, by fraction of connections hit | SW-002, SW-083, L11 |
+| `passive_mailbox_gateway_correlation_rank_on_empty_slot` (simulation): no frame discarded or held, every mix honest. Published: rank of the reader of an empty slot among 500 connections after one day, from the way in, the way back and both, by number of linked reads | SW-002, L12 |
 | Lost response to a DEPOSIT, ACK_DELETE or EPOCH_SYNC: retry between 40 and 120 minutes, at a scheduled instant, new frame and SURB, same blob; a late first response is still accepted. Lost FETCH: same instants and same order of flows as after a MISS | SW-088 |
 | Quantity of tokens collected identical with 0 and with 1000 messages | SW-091 |
 | Client above the rate: discard without calls to the KEM; full store: the existing blobs remain | SW-092, SW-093, SW-094 |
@@ -902,7 +911,8 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
 | L10 | Identity authentication in PQXDH is not PQ. Against A9, a session opened by an invitation relies on `inv` not having been intercepted and on the comparison of the safety code (§12). For sessions reopened after a restore, no protection against A9 is defined yet (Q6) |
-| L11 | L5 applied to replies: a mailbox and a gateway of the client that collude can mark the replies of one slot, by discarding or holding them, and find the connection that reads it. **The gateway discards:** cutting the replies to half of the connections after each FETCH halves the candidates, so about 9 rounds are enough for 500 connections. A client hit once in an hour loses about 15% of the replies of that gateway and 7.5% of the total, below the threshold of SW-085. **The mailbox discards**, and the gateway only counts requests against replies: with 1% natural loss, a connection lacks 13 ± 3.6 replies out of 1320 per day. 45 marked replies in a day stand out by about 12 standard deviations; the 10 or so that a single slot gives per gateway, by about 3 *(estimate)*. **The mailbox holds**, and nothing is lost: in simulation with 500 connections and routes of up to 600 s, the reader is first among the candidates after one day with holds of 1200 s, both with 45 and with 9 reads per day through that gateway; with 600 s, fourth and 72nd, and improving over the days. SW-061 and SW-085 make these attacks slower and sometimes visible, they do not stop them. A FETCH repeated on a slot already answered OK also tells the mailbox that the reply was lost |
+| L11 | L5 applied to replies: a mailbox and a gateway of the client that collude can mark the replies of one slot, by discarding or holding them, and find the connection that reads it. **The gateway discards** the replies to a part of the connections after each FETCH. It works only on slots that hold a blob: after a lost OK the client reads the same slot again, while a lost MISS blends in with the normal repeated reads. The attack on a slot ends with the first OK that arrives, so cutting off half of the connections each time gives about 2 bits per slot: identifying one connection among 500 takes about 4–5 full slots that the mailbox can link to each other. Harder discards need fewer: about 4.7 bits per slot by cutting off 90% *(estimates)*. The delay of ACK_DELETE (SW-061) does not close this variant, because the repeated FETCH is enough. A connection hit once in an hour loses about 8 replies in about 9 minutes, that is about 15% of the replies of that gateway and 7.5% of the total: below the hourly threshold of SW-085, which is why there is one for bursts. **The mailbox discards**, and the gateway only counts requests against replies: with 1% natural loss, a connection lacks 13 ± 3.6 replies out of 1320 per day. 45 marked replies in a day stand out by about 12 standard deviations; the 10 or so that a single slot gives per gateway, by about 3 *(estimate)*. **The mailbox holds**, and nothing is lost: in simulation with 500 connections and routes of up to 600 s, the reader is first among the candidates after one day with holds of 1200 s, both with 45 and with 9 reads per day through that gateway; with 600 s, fourth and 72nd, and improving over the days. SW-085 makes these attacks sometimes visible, it does not stop them |
+| L12 | A mailbox and a gateway of the client that collude can correlate times **passively**, in both directions, with every mix honest and without discarding or holding anything: the client has nothing to notice. The mailbox records when it receives and answers each FETCH of a slot; the gateway counts, for each connection, the frames that entered shortly before and the replies that arrived shortly after (about 92% arrive 60–400 s after the FETCH). In simulation, with 500 connections always online and 8–10 linked reads of an empty slot in a day through one gateway, the median rank of the reader among the candidates is about 70–230, where chance gives 250. The spread is wide: in single runs the reader is sometimes among the first 10. With 19 reads the median rank is about 6–16. An empty slot can be linked for one day only (L3); whoever could link more slots to the same reader would add up the evidence. The return route did not create this limit, which already exists on the way in. No countermeasure in v0.1 |
 
 ### Open questions
 
@@ -915,6 +925,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Q5 | Binary encoding of the epoch document | Separate RFC |
 | Q6 | Whether to make identity authentication PQ, and what the safety code must cover so that A9 with `inv` and colluding mailboxes cannot relay between the two contacts unnoticed. The same applies to sessions reopened after a restore (SW-075), for which the use of `inv` is not defined | Project decision. In v0.1 the limit is L10 |
 | Q7 | Loops generated by the mixes, which would let a mix detect an n−1 attack against itself | Not in v0.1. They need no new `cmd` and no change of format: a mix of layer `k` can send an EPOCH_SYNC with a SURB that passes through itself. To be designed |
+| Q8 | Two attacks on the wait at the mailbox, **not verified**. SW-081 sets no order for the downstream queue: a colluding gateway could move a held reply to the front and hide 100–150 s of the hold from the latency measured by SW-085. An n−1 attack that blocks the other arrivals at a mailbox for 120 s would leave a request alone with its response and cancel the effect of SW-048; it would show only through the losses it causes | Verify both in the simulator, then decide whether SW-081 must fix the order |
 
 ## 17. References
 
