@@ -341,7 +341,9 @@ L'ordine è normativo:
 
 **SW-041.** L'insieme dei tag è **esatto**, con capienza fissa per epoca. Esiti: `Fresh`, `Replay`, `Full`. A insieme pieno il frame viene scartato: è vietato espellere tag vecchi. Un filtro di Bloom non è ammesso come unica struttura, perché i suoi falsi positivi sono perdite silenziose.
 
-**SW-042.** Dopo un riavvio senza un insieme integro e persistente, il nodo DEVE rifiutare tutte le epoche già aperte e attendere la prossima chiave. Costa fino a circa un'ora di indisponibilità. L'alternativa è scrivere i tag su disco prima di inoltrare.
+**SW-042.** Prima di accettare il primo frame di un'epoca, il nodo DEVE salvare in modo durevole il numero dell'epoca più alta mai aperta. Dopo un riavvio senza un insieme integro e persistente, accetta solo epoche successive **sia** a quel numero **sia** a tutte quelle aperte secondo l'orologio. L'orologio da solo non basta: se è tornato indietro di pochi secondi, un'epoca già usata sembra non ancora aperta e il replay riesce. Se il numero salvato manca o è illeggibile, il nodo genera nuove chiavi e attende che un documento d'epoca le pubblichi.
+
+Il riavvio costa fino a circa un'ora di indisponibilità, circa tre se servono chiavi nuove. L'alternativa è scrivere i tag su disco prima di inoltrare.
 
 **SW-043.** Ogni scarto è silenzioso e identico verso l'esterno. Il nodo può contare le cause in forma aggregata, mai per collegamento o per frame.
 
@@ -748,6 +750,8 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | Lo stesso frame da N thread: un solo `Fresh` | SW-041 |
 | Insieme pieno: tag noto sempre `Replay`, tag nuovo `Full` | SW-041 |
 | Riavvio senza stato: replay rifiutato | SW-042 |
+| Frame accettato 5 s dopo l'apertura di `E+1`, riavvio con orologio indietro di 20 s: lo stesso frame è rifiutato, anche in seguito | SW-042 |
+| Numero dell'epoca più alta mancante: nessun frame accettato con le vecchie chiavi | SW-042 |
 | Ogni causa di scarto produce lo stesso comportamento esterno | SW-043 |
 | Chi conosce solo `slot_id` non può depositare; chi conosce solo `WriteCap` non può cancellare | §7.3 |
 | Repliche dello stesso messaggio: `slot_id`, chiave e nonce diversi | SW-051 |
