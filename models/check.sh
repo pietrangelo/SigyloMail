@@ -5,18 +5,19 @@
 #   ./check.sh [--verify] [model...]        every *.plan by default
 # --verify also runs the `verify` lines with Apalache (needs a JVM); without
 # it, and for `trace` lines, only the names are checked.
-# Environment: QUINT_BACKEND, SAMPLES, HUNT (samples to look for a violation),
-# STEPS, SEED, JOBS, APALACHE_ENDPOINT.
+# Environment: QUINT_BACKEND, SAMPLES (for every `holds` line, whatever the plan
+# says), HUNT (samples to look for a violation), STEPS, SEED, JOBS,
+# APALACHE_ENDPOINT.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 QUINT=${QUINT:-./node_modules/.bin/quint}   # npm ci --ignore-scripts first
 BACKEND=${QUINT_BACKEND:-typescript}
-SAMPLES=${SAMPLES:-1000} HUNT=${HUNT:-5000} STEPS=${STEPS:-60} SEED=${SEED:-7}
+SAMPLES=${SAMPLES:-} HUNT=${HUNT:-5000} STEPS=${STEPS:-60} SEED=${SEED:-7}
 JOBS=${JOBS:-$(nproc)}
 APALACHE_ENDPOINT=${APALACHE_ENDPOINT:-localhost:8822}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-verify=0 passed=0 failed=0 n=0 models=()
+verify=0 passed=0 failed=0 n=0 models=() pids=()
 
 pass() { echo "  pass  $1"; }
 fail() { echo "  FAIL  $1"; }
@@ -72,12 +73,27 @@ start() { # command...
   fail "no result from: $*" >"$file"
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
   { "$@" >"$file.new"; mv "$file.new" "$file"; } &
+  pids[n]=$!
 }
 
-members() { # model file -> the names listed in `val all_properties = and { A, B }`
-  sed 's|//.*||' "$1" | tr '\n' ' ' |
-    grep -oE 'val +all_properties *(: *bool)? *= *and *\{[ A-Za-z0-9_,]*\}' |
-    sed 's/.*{//; s/}//' | tr -s ', ' '\n' | grep .
+report() { # model first last: prints results as they come, in the order of the plan
+  local i
+  echo "== $1"
+  for ((i = $2; i <= $3; i++)); do
+    wait "${pids[i]}"
+    cat "$tmp/result.$i"
+    if grep -q '^  pass  ' "$tmp/result.$i"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+  done
+}
+
+# The names listed in `val NAME = and { A, B }`. Fails if NAME is not defined so,
+# or if any of its definitions is something else than a plain list of names.
+members() { # model-file name
+  local text lists
+  text=$(sed 's|//.*||' "$1" | tr '\n' ' ')
+  lists=$(grep -oE "\bval +$2 *(: *bool)? *= *and *\{[ A-Za-z0-9_,]*\}" <<<"$text") || return 1
+  [ "$(wc -l <<<"$lists")" = "$(grep -oE "\bval +$2\b" <<<"$text" | wc -l)" ] || return 1
+  sed 's/.*{//; s/}//' <<<"$lists" | tr -s ', ' '\n' | grep .
 }
 
 # The shapes of a plan line, options removed. Quint would also take an
@@ -87,7 +103,7 @@ SHAPE="^((holds|limit) $N $N $N|reach $N $N W_$N|mutant $N $N(,$N)* $N|verify $N
 SHAPE+="|trace $N $N $N (W_$N|seed=[0-9]+))$"
 
 check_model() { # model
-  local m=$1 file want line label steps samples kind a b c d list held=' ' mutated=' ' kinds=' ' traces=' '
+  local m=$1 file want line label steps samples kind a b c d list held='' seen=' ' mutated=' ' kinds=' ' traces=' '
   for file in "$m.plan" "$m.qnt" "${m}_mutants.qnt"; do
     if [ ! -f "$file" ]; then start fail "missing file $file"; return; fi
   done
@@ -105,9 +121,9 @@ check_model() { # model
       start fail "unreadable plan line: $label"; continue
     fi
     read -r kind a b c d <<<"$line"
-    kinds+="$kind " file=$m.qnt want=violation samples=${samples:-$HUNT}
+    kinds+="$kind " file=$m.qnt want=violation
     case $kind in
-      holds) held+="$c " want=ok; [[ $label = *samples=* ]] || samples=$SAMPLES ;;
+      holds) held+="$c " want=ok samples=${SAMPLES:-${samples:-1000}} ;;
       mutant) mutated+="$c " file=${m}_mutants.qnt ;;
       verify)
         if [ $verify = 0 ]; then
@@ -121,20 +137,21 @@ check_model() { # model
         start check "$label (names only)" any "$file" "$b" "$c" "$d" 1 1
         continue ;;
     esac
-    start check "$label" $want "$file" "$a" "$b" "--invariant=$c" "$samples" "$steps"
+    start check "$label" $want "$file" "$a" "$b" "--invariant=$c" "${samples:-$HUNT}" "$steps"
   done <"$m.plan"
 
   for kind in holds reach mutant; do
     [[ $kinds = *" $kind "* ]] || start fail "$m: plan has no $kind line"
   done
-  # The aggregate is covered by a mutant for each of its members.
-  if [[ $held = *" all_properties "* ]]; then
-    held=${held//" all_properties "/" "}
-    if list=$(members "$m.qnt"); then held+="$list "
-    else start fail "$m: cannot read the members of all_properties"; fi
-  fi
-  for a in $(tr ' ' '\n' <<<"$held" | sort -u); do
-    [[ $mutated = *" $a "* ]] || start fail "$m: no mutant targets $a"
+  # A property is covered by a mutant that targets it; a list of properties, by
+  # a mutant for each member, at any depth. all_properties must be a list.
+  while read -r a held <<<"$held"; [ -n "$a" ]; do
+    [[ $seen != *" $a "* ]] || continue
+    seen+="$a "
+    if list=$(members "$m.qnt" "$a"); then held+=" ${list//$'\n'/ }"
+    elif [ "$a" = all_properties ] || [[ $mutated != *" $a "* ]]; then
+      start fail "$m: no mutant targets $a, and cannot read the members of $a as a plain list"
+    fi
   done
 }
 
@@ -151,15 +168,13 @@ if [ ${#models[@]} = 0 ]; then
 fi
 if [ ${#models[@]} = 0 ]; then fail "no plan found"; exit 1; fi
 
+# While the last checks of a model run, those of the next one start.
+previous='' first=1 last=0
 for model in "${models[@]}"; do
-  echo "== $model"
-  first=$((n + 1))
   check_model "$model"
-  wait
-  for ((i = first; i <= n; i++)); do
-    cat "$tmp/result.$i"
-    if grep -q '^  pass  ' "$tmp/result.$i"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
-  done
+  [ -z "$previous" ] || report "$previous" "$first" "$last"
+  previous=$model first=$((last + 1)) last=$n
 done
+report "$previous" "$first" "$last"
 echo "checks: $passed passed, $failed failed"
 [ "$failed" = 0 ] && [ "$passed" -gt 0 ]

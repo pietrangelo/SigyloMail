@@ -89,6 +89,11 @@ jobs:
     name: Models
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Half of the plans each, by position in the list: a new plan needs no change here.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,7 +114,13 @@ jobs:
         working-directory: models
         run: ./check_test.sh
       # Simulation only. Apalache (./check.sh --verify) is run by hand.
+      # SAMPLES shortens the `holds` lines alone; the weekly run leaves it empty
+      # and takes the samples of the plans.
       - name: Check the models
         if: hashFiles('models/package-lock.json') != ''
         working-directory: models
-        run: ./check.sh
+        env:
+          SAMPLES: ${{ github.event_name != 'schedule' && '100' || '' }}
+          SHARD: ${{ matrix.shard }}
+          NODE_OPTIONS: --max-semi-space-size=64 # about 10% less time in garbage collection
+        run: ./check.sh $(ls *.plan | sed 's/\.plan$//' | awk "NR % 2 == $SHARD")

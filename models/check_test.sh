@@ -9,7 +9,26 @@ export SAMPLES=20 HUNT=200 STEPS=10
 unset SEED JOBS
 fixtures=$(mktemp -d)
 trap 'rm -rf "$fixtures"' EXIT
-passed=0 failed=0
+n=0
+mkdir "$fixtures/results"
+
+# Most cases repeat the checks of the sound fixture. Quint is deterministic for
+# given arguments and models, so an identical call replays its output and status.
+export REAL_QUINT=$QUINT CACHE=$fixtures/cache QUINT=$fixtures/quint
+mkdir "$CACHE"
+cat >"$QUINT" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$CACHE/calls"
+case "$*" in *--out-itf*) exec "$REAL_QUINT" "$@" ;; esac
+key=$CACHE/$({ printf '%s\0' "$@"; cat ./*.qnt; } | sha256sum | cut -d' ' -f1)
+if [ ! -f "$key.rc" ]; then
+  "$REAL_QUINT" "$@" >"$key.$$" 2>&1; rc=$?
+  mv "$key.$$" "$key.out"; echo $rc >"$key.$$"; mv "$key.$$" "$key.rc"
+fi
+cat "$key.out"
+exit "$(cat "$key.rc")"
+SH
+chmod +x "$QUINT"
 
 # A counter that stops at MAX. The mutants skip the lower or the upper guard.
 write_good() { # dir
@@ -28,6 +47,7 @@ module counter {
   val NonNegative = x >= 0
   val Bounded = x <= MAX
   val Below2 = x < 2
+  val Below9 = x < 9
   val Crashes = [true].nth(x)
   val W_full = x != MAX
   // val all_properties = and { NotAMember }
@@ -58,9 +78,9 @@ PLAN
 
 expect() { # label wanted-status wanted-text got-status output
   if [ "$2" = "$4" ] && grep -qF -- "$3" <<<"$5"; then
-    passed=$((passed + 1)); echo "  pass  $1"
+    echo "  pass  $1"
   else
-    failed=$((failed + 1)); echo "  FAIL  $1: wanted exit $2 and '$3', got exit $4 and:"; echo "$5"
+    echo "  FAIL  $1: wanted exit $2 and '$3', got exit $4 and:"; echo "$5"
   fi
 }
 
@@ -70,35 +90,55 @@ reach counter_main step W_full
 mutant m1_noFloor step NonNegative
 mutant m2_noTop step Bounded'
 
-broken() { # label wanted-text shell-command-run-in-the-fixture [check.sh argument...]
-  local dir="$fixtures/case" out rc=0
-  rm -rf "$dir"; write_good "$dir"
+defect() { # directory label wanted-text shell-command-run-in-the-fixture [check.sh argument...]
+  local dir=$1 out rc=0
+  shift
+  write_good "$dir"
   echo "$short_plan" >"$dir/counter.plan"
-  (cd "$dir" && eval "$3") || { echo "cannot prepare: $1" >&2; exit 1; }
+  (cd "$dir" && eval "$3") || { echo "  FAIL  cannot prepare: $1"; return; }
   out=$("$dir/check.sh" "${@:4}" 2>&1) || rc=$?
   expect "$1" 1 "$2" "$rc" "$out"
+}
+# Cases run side by side, each in its own directory; they are printed in
+# order at the end. A result starts as a FAIL, so a case that dies is not lost.
+result() { n=$((n + 1)); file=$(printf '%s/results/%03d' "$fixtures" "$n"); }
+section() { result; echo "== $1" >"$file"; }
+broken() { # as defect, without the directory
+  result
+  echo "  FAIL  no result from: $1" >"$file"
+  while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n; done
+  { defect "$fixtures/case.$n" "$@" >"$file.new"; mv "$file.new" "$file"; } &
 }
 line() { broken "$1" "$2" "echo '$3' >>counter.plan"; }              # adds a plan line
 swap() { broken "$1" "$2" "sed -i 's/$3/$4/' $5 && ! grep -q '$3' $5"; } # edits a file
 
-echo "== a sound model passes"
+section "a sound model passes"
 write_good "$fixtures/good"
 rc=0; out=$("$fixtures/good/check.sh" 2>&1) || rc=$?
-expect "every plan, by default" 0 "checks: 11 passed, 0 failed" "$rc" "$out"
+result; expect "every plan, by default" 0 "checks: 11 passed, 0 failed" "$rc" "$out" >"$file"
+result; expect "SAMPLES wins over the samples of a holds line" 0 "--invariant=Bounded --max-samples=20 --max-steps=5" 0 \
+  "$(cat "$CACHE/calls")" >"$file"
 write_good "$fixtures/short"
 echo "$short_plan" >"$fixtures/short/counter.plan"
 echo "never read" >"$fixtures/short/other.plan"
 rc=0; out=$("$fixtures/short/check.sh" counter 2>&1) || rc=$?
-expect "the shortest plan, by name" 0 "checks: 6 passed, 0 failed" "$rc" "$out"
+result; expect "the shortest plan, by name" 0 "checks: 6 passed, 0 failed" "$rc" "$out" >"$file"
+sed -i 1p "$fixtures/short/counter.plan"
+rc=0; out=$("$fixtures/short/check.sh" counter 2>&1) || rc=$?
+result; expect "all_properties held on adjacent lines" 0 "checks: 7 passed, 0 failed" "$rc" "$out" >"$file"
+sed -i 's/all_properties$/safety/' "$fixtures/short/counter.plan"
+sed -i 's/^  val W_full/  val floor = and { NonNegative }\n  val safety = and { floor, Bounded }\n&/' "$fixtures/short/counter.qnt"
+rc=0; out=$("$fixtures/short/check.sh" counter 2>&1) || rc=$?
+result; expect "an aggregate of aggregates, under another name" 0 "checks: 7 passed, 0 failed" "$rc" "$out" >"$file"
 
-echo "== a property, a scenario, a limit or a mutant with the wrong outcome"
+section "a property, a scenario, a limit or a mutant with the wrong outcome"
 line "a property that falls" "expected ok, got violation" "holds counter_main step Below2"
 line "a scenario never reached" "expected violation, got ok" "reach counter_main step W_full steps=1"
 line "a limit that holds" "expected violation, got ok" "limit counter_main step Bounded"
 line "a mutant that survives" "expected violation, got ok" "mutant m2_noTop step NonNegative"
 line "a step that is never enabled" "expected ok, got stuck" "holds counter_main stuck Bounded"
 
-echo "== an error of quint is neither ok nor a violation"
+section "an error of quint is neither ok nor a violation"
 line "holds, unknown instance" "got error" "holds nowhere step Bounded"
 line "holds, unknown invariant" "got error" "holds counter_main step Bouned"
 line "reach, unknown instance" "got error" "reach nowhere step W_full"
@@ -118,7 +158,7 @@ QUINT=/nonexistent broken "quint not installed" "quint not found" true
 QUINT=true broken "quint that says nothing" "got error" true
 QUINT=false broken "quint that only fails" "got error" true
 
-echo "== a plan that cannot be read"
+section "a plan that cannot be read"
 line "unknown keyword" "unreadable plan line" "hold counter_main step Bounded"
 line "missing field" "unreadable plan line" "holds counter_main Bounded"
 line "extra field" "unreadable plan line" "holds counter_main step Bounded Below2"
@@ -130,38 +170,52 @@ line "trace without seed or scenario" "unreadable plan line" "trace t counter_ma
 broken "two traces with one name" "duplicate trace" "for i in 1 2; do echo trace t counter_main step seed=1; done >>counter.plan"
 broken "bad last line, no newline" "unreadable plan line" "printf bogus >>counter.plan"
 
-echo "== a plan that checks nothing"
+section "a plan that checks nothing"
 broken "empty plan" "plan has no holds line" ": >counter.plan"
 broken "only comments" "plan has no holds line" "echo '# holds a b c' >counter.plan"
 for kind in holds reach mutant; do
   broken "no $kind line" "plan has no $kind line" "sed -i '/^$kind/d' counter.plan"
 done
 
-echo "== missing files"
+section "missing files"
 broken "no plan at all" "no plan found" "rm counter.plan"
 broken "unknown model" "missing file nowhere.plan" true nowhere
 broken "unknown option" "unknown option --verfy" true --verfy
 broken "no model" "missing file counter.qnt" "rm counter.qnt"
 broken "no mutants" "missing file counter_mutants.qnt" "rm counter_mutants.qnt"
 
-echo "== every invariant can fail"
+section "every invariant can fail"
 line "invariant without a mutant" "no mutant targets Below2" "holds counter_main step Below2"
 broken "member of all_properties without a mutant" "no mutant targets NonNegative" "sed -i /NonNegative/d counter.plan"
 broken "all_properties not defined" "cannot read the members of all_properties" \
   "sed -i '/val all_properties: bool/,/^  }/d' counter.qnt"
+broken "adjacent lines do not hide the aggregate" "checks: 7 passed, 1 failed" \
+  "sed -i '1p; /NonNegative/s/.*/limit counter_main step Below2/' counter.plan"
 swap "all_properties not a plain list" "cannot read the members of all_properties" "    Bounded," "    x <= MAX," counter.qnt
+aggregate() { # label wanted-text members: `holds` runs on `safety` instead of all_properties
+  broken "$1" "$2" "sed -i 's/all_properties\$/safety/' counter.plan &&
+    sed -i 's/^  val W_full/  val floor = and { NonNegative }\\n  val safety = $3\\n&/' counter.qnt"
+}
+aggregate "member of another aggregate without a mutant" "no mutant targets Below9" "and { floor, Bounded, Below9 }"
+aggregate "another aggregate, not a plain list" "cannot read the members of safety" "and { floor, x <= MAX }"
+aggregate "another aggregate, not a conjunction" "cannot read the members of safety" "NonNegative and Bounded"
 
-echo "== traces"
+section "traces"
 "$fixtures/good/gen_traces.sh" >/dev/null 2>&1; rc=$?
-expect "traces are written" "0" "full.itf.json walk.itf.json" "$rc" "$(cd "$fixtures/good/traces/counter" && echo *)"
+result; expect "traces are written" "0" "full.itf.json walk.itf.json" "$rc" "$(cd "$fixtures/good/traces/counter" && echo *)" >"$file"
 cp -R "$fixtures/good/traces" "$fixtures/first"
 touch "$fixtures/good/traces/counter/stale.itf.json"
 "$fixtures/good/gen_traces.sh" >/dev/null 2>&1
 diff -r "$fixtures/first" "$fixtures/good/traces" >"$fixtures/diff"; rc=$?
-expect "a second run writes the same bytes, and nothing stale" 0 "" "$rc" "$(cat "$fixtures/diff")"
+result; expect "a second run writes the same bytes, and nothing stale" 0 "" "$rc" "$(cat "$fixtures/diff")" >"$file"
 echo "trace never counter_main step W_full steps=1" >>"$fixtures/good/counter.plan"
 rc=0; out=$("$fixtures/good/gen_traces.sh" 2>&1) || rc=$?
-expect "a scenario never reached leaves no trace" 1 "FAIL  trace never" "$rc" "$out"
+result; expect "a scenario never reached leaves no trace" 1 "FAIL  trace never" "$rc" "$out" >"$file"
 
+wait
+cat "$fixtures"/results/*
+# Only the first line of a result counts: a failure quotes the checker's output.
+passed=$(head -qn 1 "$fixtures"/results/* | grep -c '^  pass  ')
+failed=$(head -qn 1 "$fixtures"/results/* | grep -c '^  FAIL  ')
 echo "self-test: $passed passed, $failed failed"
-[ "$failed" -eq 0 ]
+[ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]
