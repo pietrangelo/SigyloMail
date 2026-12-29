@@ -12,7 +12,7 @@ Se una riga nomina più crate, il primo è il proprietario; gli altri implementa
 | `ReplayTag` | Impronta di un frame per un solo hop | derivata dal segreto dell'hop, mai nel frame | `sigylowire-core` |
 | `ReplayGuard` | Memoria dei tag accettati | controllo e inserimento in un'unica operazione | porta in `sigylowire-core`, persistenza in `sigylowire-runtime` |
 | `FrameOpener` | Porta che autentica e apre uno strato | non restituisce nulla se il MAC è errato | porta in `sigylowire-core`, realizzata da `sigylowire-mix` tramite le porte crittografiche che `sigylowire-crypto` implementa |
-| `KeyDerivation` | Porta per derivare chiavi e impronte: HKDF e SHA-256 | stessi ingressi, stesso risultato | porta in `sigylowire-core`, implementata da `sigylowire-crypto` |
+| `KeyDerivation` | Porta per derivare chiavi e impronte: HKDF e SHA-256 | stessi ingressi, stesso risultato; etichette diverse danno risultati indipendenti | porta in `sigylowire-core`, implementata da `sigylowire-crypto` |
 | `Action` | Esito dell'apertura: `Forward` o `Deliver` | un nodo intermedio non vede padding né comando | `sigylowire-core` |
 | `SlotId` | Nome di un posto monouso in una casella | non collegabile ad altri slot dello stesso client | tipo in `sigylowire-core`, vita dello slot in `sigylowire-mailbox` |
 | `SlotChain` | Derivazione degli slot da un segreto condiviso | nessuno slot rivela il successivo | `sigylomail-client` |
