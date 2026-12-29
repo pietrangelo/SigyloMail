@@ -484,7 +484,8 @@ pub enum Refusal {
     Diverged,
 }
 /// `Suite`: a library failed. It is neither of the two refusals. The state is unchanged and,
-/// as when a save fails, no ACK_DELETE is queued.
+/// as when a save fails, no ACK_DELETE is queued. It cannot depend on the received bytes: only a derivation
+/// or a cipher of fixed length can fail. Any failure that depends on the input is `Diverged`.
 pub enum ReceiveError { Refused(Refusal), Suite(SuiteFailure) }
 /// `AwaitingReply`: the step is full, nothing was encrypted (SW-119).
 pub enum SendError { AwaitingReply, Suite(SuiteFailure) }

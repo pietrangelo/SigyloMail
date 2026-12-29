@@ -733,7 +733,7 @@ The maximum is 64 × 3936 = 251,904 bytes, about 246 KiB.
 
 - **Forward secrecy.** Used keys are deleted. A message that has not arrived yet, however, leaves its own key in memory for up to 16 days.
 - **Recovery after compromise.** It requires that **both** write. If the other never replies, there is no recovery. How many steps it takes depends on the side and on the adversary: the table is in [RFC 0003, §11](0003-e2e-session.md#11-claims). It holds against those who only listen after copying the state.
-- **Addresses.** Whoever copies the device obtains the roots of the days still readable and can recognise those slots. Until RESEED takes effect, up to about 10 days later, they can also read the headers of the envelopes.
+- **Addresses.** Whoever copies the device obtains the roots of the days still readable and can recognise those slots. Until a RESEED heals the flow they can also read the headers of the envelopes. A RESEED heals only if it is sent in a step that has already recovered (previous point): otherwise the copy of the state also reads `x`. With both writing, that takes about 10 days from the recovery of the step; if the other side never writes, it never happens.
 - **Authentication.** It comes from the invitation and is described in §7.2: `auth_hash` authenticates the inviter, the reply card authenticates the replier in person, the comparison of the safety code at a distance. The out-of-band secrets enter the handshake as `oob_secret`: `inv` for a remote invitation, `inv` and `conf` for an in-person one. They add to the hybrid secret: without them nobody completes the handshake, not even A9.
 
 **SW-074.** Skipped keys MUST have a limit, verified **before** deriving them, and MUST expire. The values are in SW-116, SW-126 and SW-127.
@@ -1032,6 +1032,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Messages of the same class: same number of frames | SW-072 |
 | Backup: no session state inside. Restore: the previous sessions no longer encrypt nor decrypt | SW-075 |
 | Check with a test allocator: no key in freed blocks | SW-076 |
+| Copy of session state and flow roots, then RESEED sent in a step that has not recovered: the copy derives the new root. Sent in the first recovered step: it does not. The other side never writes: no RESEED heals | §7.4, §9.4 |
 | 64 fragments queued for one contact: 32 slots the first day, 32 the second, and the simulated recipient collects them all | SW-086 |
 | 100,000 routes drawn: sum of the three delays never above 540 s, consistent mean | SW-084 |
 | Responses blocked at 50%: warning within 100 minutes, that is one hour of requests plus the 40 minutes of the last, sending rate unchanged. Loss or delay on one gateway or on one mailbox only: the warning names it. The same for 48 hours: gateways unchanged | SW-085, SW-011 |

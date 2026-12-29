@@ -45,6 +45,8 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | D17 | taking the first day of the flows from the slot of the reply | whoever has `inv` redeposits it on another day: different roots, equal safety codes | compute it from the expiry day of the invitation (SW-137) | reply redeposited on another day, same roots |
 | D18 | reply card with only the fingerprint of the replier's keys | whoever has `inv` and breaks X25519 computes the private keys from the reply and completes the handshake with the same public keys | also a secret `conf`, mixed into the handshake (SW-140, SW-141) | X25519 private keys known, `conf` unknown: reply refused |
 | D19 | reporting recovery from the day the step was completed | whoever copied the older `ek` seed still reads that step: the client says "recovered" too early | count from the day the KEM material was generated (SW-129) | recovery day equal to the generation day, for both roles |
+| D20 | sending the RESEED inside a compromised step | whoever copied the state reads the new secret, and keeps following the flow | count on a RESEED only if sent in a step already recovered (RFC 0003, §11) | copy of the state: RESEED in a compromised step followed, in a recovered one not |
+| D21 | expecting every fork of a session to be noticed | inside an open sending chain the two copies have the same digest: real messages become duplicates, in silence | look at the missing confirmations too; "diverged" comes only with a new step (RFC 0003, §10) | two copies in the same chain: duplicates without notice; after a new step: notice |
 
 ## Availability
 

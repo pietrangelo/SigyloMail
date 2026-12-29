@@ -1,5 +1,5 @@
-"""Rebuilds the end-to-end session vectors from the text of the design "E2E session: hybrid
-handshake and ratchet (design v3.1)", independently of the Rust code. "§" refers to that text.
+"""Rebuilds the end-to-end session vectors from the text of RFC 0003 (rfcs/0003-e2e-session.md),
+independently of the Rust code. "§" refers to that text, unless another is named.
 
 Run from this directory, in a virtual environment kept outside the repository:
     python3 -m venv /tmp/v && /tmp/v/bin/pip install kyber-py==1.2.0 cryptography==51.0.1
@@ -36,7 +36,7 @@ Other names:
                         first chain key
     step<s>.msg<n>.{pn,mk,fresh}
     step<s>.msg<n>.envelope_sha256  a test that injects the random inputs rebuilds all 5840 bytes
-    alice.recovery_day, bruno.recovery_day      after the whole script, §7
+    alice.recovery_day, bruno.recovery_day      after the whole script, SW-129
 
 Samples: one envelope each, for a receiver taken from the middle of the script. A sample works on a
 copy: it changes neither the script nor the other samples. The comment line above it says what it is.
@@ -213,7 +213,7 @@ def tagged(th, km, step, pn, n, fresh, R, kem, c):
 
 @dataclass
 class Envelope:
-    """§7, receive, point 1."""
+    """SW-116."""
     raw: bytes
 
     def __post_init__(self):
@@ -236,7 +236,7 @@ class Envelope:
         return chacha20(ke, self.raw[1712:SIGNED])
 
 
-# The session, §6 and §7. A transition works on a copy and returns it: the caller's state never changes.
+# The session, §7 to §10. A transition works on a copy and returns it: the caller's state never changes.
 
 @dataclass
 class Session:
@@ -388,7 +388,7 @@ class Session:
 
 
 def reply_due(session, raw, outcome):
-    """§7, "Reply due": `session` is the state after the envelope, which a refusal does not change."""
+    """SW-124, "reply due": `session` is the state after the envelope, which a refusal does not change."""
     envelope = Envelope(raw)
     at_cap = envelope.step == session.recv_step and envelope.n == session.limits.chain - 1
     if session.owes_reply or (outcome == ACCEPTED and at_cap):
@@ -619,7 +619,7 @@ def samples(values, envelopes, moments):
 
 
 def render(values, examples):
-    lines = ["# E2E session, design v3.1: a scripted conversation, steps 0 to 5, then single samples",
+    lines = ["# E2E session, RFC 0003: a scripted conversation, steps 0 to 5, then single samples",
              "# Written by generate_session.py, which documents the format. Do not edit."]
     lines += [f"{k} = {v.hex()}" for k, v in values.items()]
     for i, (comment, fields) in enumerate(examples):

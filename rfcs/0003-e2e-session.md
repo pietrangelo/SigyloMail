@@ -13,7 +13,7 @@ This document defines how two SigyloMail clients turn an invitation into a sessi
 
 **MUST**, **MUST NOT** and **SHOULD** have the meaning given in RFC 2119 and RFC 8174. The requirements of this document are SW-110 to SW-129: each one has a test in [§15](#15-tests). The other `SW-nnn` requirements are in RFC 0001.
 
-The state machine is modelled in Quint, in `models/ratchet.qnt`. The model treats the cryptography as ideal: it checks the transitions, not the key schedule.
+A Quint model of the state machine arrives in a separate change. It treats the cryptography as ideal: it concerns the transitions, not the key schedule.
 
 ## Contents
 
@@ -206,27 +206,28 @@ If the condition is not met, or the skipped key does not exist, it MUST refuse w
 
 Moreover, the session MUST tell the client that a **reply is due** in two cases:
 
-- it accepts a message of the current step with `n = 1999`: the peer is at the cap. The client sends a new message, with only confirmations if there is no mail. The request is saved in the state, in the transaction of SW-122, until our next step is open;
-- it refuses as duplicate a message of the **current** receiving step while our own next step is open: perhaps the peer has not seen it. The client deposits our last envelope again, at most once a day.
+- it accepts a message of the current step with `n = 1999`: the peer is at the cap. The client sends a new message, with only confirmations if there is no mail. The request is saved in the state, in the transaction of SW-122, until our next step is open. If it is already open nothing is saved: the repeated deposits of the peer fall under the next case;
+- it refuses as duplicate a message of the **current** receiving step while our own next step is open: perhaps the peer has not seen it. The client deposits our last envelope again, at most once a day. If our sending step is full, the daily deposit of SW-119 is already this reply.
 
 Both use an ordinary deposit turn: the traffic does not change (SW-080).
 
-A message that arrives before a session exists, or when the invitation no longer does, is not judged by these rules but by RFC 0001, §7.2.
+These rules judge only the messages of the definitive flows. Those found in `inv/B` after a reply has been accepted, or when the invitation no longer exists, go only to SW-146 and never to the session.
 
 **SW-125.** Alice MUST NOT store a session before the tag of its first message has been verified. On success the private keys of the invitation are deleted in the same transaction (SW-138). On refusal they stay (SW-132).
 
 ## 10. Skipped keys, new day, restore
 
-**SW-126.** Skipping derives every position, but MUST store only the last 512 below `pn` and the last 512 below `n`. In total a session keeps at most 2048 skipped keys: beyond that, those with the lowest `(step, n)` are deleted first. A key MUST be deleted when it is used. A session remembers at most 1024 closed steps: beyond that, the lowest are deleted first.
+**SW-126.** Skipping derives every position, but MUST store only the last 512 below `pn` and the last 512 below `n`. The two windows limit what a single skip stores: the keys stored before it stay. In total a session keeps at most 2048 skipped keys: beyond that, those with the lowest `(step, n)` are deleted first. A key MUST be deleted when it is used. A session remembers at most 1024 closed steps: beyond that, the lowest are deleted first.
 
-With 32 messages a day and blobs that live 15 days, only the last 480 positions can still arrive. 512 corresponds to 16 days. This holds because an old envelope does not travel again in a new slot (SW-119). For the same reason at most 512 steps close in 16 days.
+With 32 messages a day and blobs that live 15 days, only the last 480 positions can still arrive. 512 corresponds to 16 days. Repeated envelopes (SW-119) do not break the bound: when it is deposited again, an envelope is always the highest position of its step, or position 0 of step 0 for a peer that has no session yet, and the repeats stop before we open our next step. With one new message per step at least, at most 512 steps close in 16 days.
 
 **SW-127.** Whenever `today` advances, and before anything else, the client MUST delete the skipped keys with `today ≥ day stored + 16` and the closed steps with `today ≥ day closed + 16`, and save. No message is needed for this to happen. The 16 days are the 15 of a blob plus the early deposit of SW-023.
 
 **Restore.** Session state never enters a backup, and after a restore every session is closed (SW-075, SW-135). A disk image taken back to an earlier moment cannot be recognised locally:
 
 - the keys stay unique, thanks to `fresh`;
-- a fork of the session appears as "diverged" at the first message that gets through, at whichever side reads it;
+- a fork inside an open sending chain is **silent**. Both copies use the same `R_s` and `kem_s`, so the digest is the same: the recipient accepts the first message of each position and refuses the other as a duplicate. Only the missing confirmations of RFC 0001, §9.3 reveal it;
+- a fork becomes "diverged" only once a copy opens a new step, with keys of its own. The notice appears at whichever side reads a message of the other version;
 - a rollback in the middle of a chain loses messages as duplicates. Only the missing confirmations of RFC 0001, §9.3 reveal it, and lead to encrypting the content again.
 
 **SW-129.** The **recovery day** is the day on which this device last created KEM material that has entered the root. For Alice it is the day she generated the `ek` used by the last even step she accepted; for Bruno, the day he opened his last even step. The client MUST show it when it is more than 7 days old. It MUST NOT use the day on which the step was completed: whoever copied the older `ek` seed can still read that step.
@@ -263,7 +264,7 @@ With X25519 broken Alice recovers one step later than Bruno: the KEM secret that
 - The replier is authenticated only as RFC 0001, §7.2 says.
 - Recovery needs both to write.
 - Whoever holds a live copy of the state and is active can keep impersonating. The ratchet recovers only against those who listen.
-- Whoever holds the roots of the flows reads the headers of the envelopes until RESEED (RFC 0001, §7.4).
+- Whoever holds the roots of the flows reads the headers of the envelopes until a RESEED heals the flow (RFC 0001, §7.4). It heals only if it is sent in a step that has already recovered (§11): in an earlier one the copy of the state reads the new secret too. If the other side never writes, it never heals.
 - Skipped keys weaken forward secrecy for up to 16 days.
 - A leaked root key exposes the classical and the PQ part together. In Signal's parallel ratchets it would expose only one.
 
@@ -315,7 +316,7 @@ They are written **before** the code. Clock and random generator are injected.
 | Everything lost in one direction until both are at 2000 messages: nothing new encrypted, one deposit a day of the same 5840 bytes, after a restart too; when the link heals the session goes on. A peer that has the last envelope refuses it as a duplicate | SW-119, SW-124 |
 | At the cap and with a reply due on the same day, before and after a restart: a single repeated deposit | SW-119, SW-124 |
 | Content without confirmation: new envelope, new position, same `msg_id`. No old envelope in a new slot outside the three exceptions. Envelope 0 of step 0 available until step 1 is accepted, then absent | SW-119 |
-| `n` 1998 accepted: no reply due; 1999: due, after a crash and restart too. Duplicate of the current step with our next step open: due, one deposit a day; with it not yet open, or duplicate of a closed step: not due. Same number and instants of frames in all cases | SW-080, SW-124 |
+| `n` 1998 accepted: no reply due; 1999: due, after a crash and restart too; 1999 with our next step already open: nothing saved. Our step full and a duplicate received: one deposit a day, not two. Duplicate of the current step with our next step open: due, one deposit a day; with it not yet open, or duplicate of a closed step: not due. Same number and instants of frames in all cases | SW-080, SW-124 |
 | Loss, reordering and duplication at random, over many steps, compared with the model: every delivered plaintext is right and delivered once | SW-120, SW-122 |
 | Every subset of the messages of a step lost except one: the step opens, PQ part included | SW-113, SW-120 |
 | Steps `r-1`, `r+1`, `r+3`, maximum; `r+2` with `r+1` not opened; `pn` below the position; Bruno without a receiving chain: refused as diverged with zero derivations | SW-120, SW-124 |
@@ -324,9 +325,12 @@ They are written **before** the code. Clock and random generator are injected.
 | Simulated crash at every step of receiving: state, plaintext and pending ACK_DELETE all saved or none | SW-122 |
 | Non-canonical `ek_s` under a valid tag: refused, state unchanged | SW-123 |
 | Same deletions seen by the mailbox for a good message, a duplicate and a diverged one | SW-124 |
-| Every cause of refusal in the list of SW-124: the right kind. Fork after a rollback: "diverged" with a notice at the first message that gets through, on either side, never silence; the next good message is accepted | SW-124 |
+| Every cause of refusal in the list of SW-124: the right kind. The next good message is accepted | SW-124 |
+| Two copies of a state with the sending chain open: for each position the first message is accepted and the other is a duplicate, without notice, and the content that did not get through is never confirmed. Then a copy opens a new step: the first message of the other version is "diverged", with a notice | SW-124 |
 | First message with a wrong tag: no session saved, keys of the block still present, the good one is then accepted. Crash at every step: session and deletion together | SW-125 |
 | Jump from 0 to 1999 in both chains: at most 512 keys below `pn` and 512 below `n`; at 2049 keys the lowest `(step, n)` is deleted. Key used twice: the second time duplicate | SW-126 |
+| Message found in `inv/B` after acceptance, even a valid one of the session: SW-146 alone sees it, session unchanged | SW-124 |
+| Two skips in a row of 600 positions: 512 keys from each, the first ones still there | SW-126 |
 | Key stored and step closed on day `d`: still there on `d + 15`, absent on `d + 16`, without messages and after a restart too. A day equal or earlier changes nothing. 512 steps closed in 16 days: all listed; at the 1025th the lowest goes | SW-126, SW-127 |
 | Negative compilation: two operations at once on one session | SW-128 |
 | Recovery day for both roles over a long exchange: equal to the generation day of the material, not to the day of the step. Recovery stalled because one side does not write: shown after 7 days, not before | SW-129 |
