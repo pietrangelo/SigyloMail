@@ -12,7 +12,7 @@ Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Chi re
 1. **Scegli l'avversario** e scrivi cosa vede e cosa controlla.
 2. **Confronta due mondi.** Con posta e senza, contatto A o contatto B, frame valido o falso: cosa cambia in dimensione, numero, ordine, tempo o errore? Ogni differenza è un candidato.
 3. **Passa le [trappole](../sigylowire/references/traps.md)** una per una sul testo o sul diff.
-4. **Fai verificare** ogni finding. Sul codice è confermato solo con un test che fallisce. Su un documento, con la frase che lo permette e la sequenza di passi dell'attacco. Il resto si chiama «ipotesi».
+4. **Verifica.** Chi revisiona consegna i finding come «ipotesi». Chi coordina affida la verifica a un altro agente. Sul codice è confermato solo con un test che fallisce. Su un documento, con la frase che lo permette e la sequenza di passi dell'attacco. Il resto si chiama «ipotesi».
 5. **Consegna** nel formato qui sotto e proponi le trappole nuove. La correzione segue il ciclo di [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 
 Per una modifica grande o prima di un rilascio servono più revisori, ognuno su un'area.

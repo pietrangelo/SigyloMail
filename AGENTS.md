@@ -24,7 +24,7 @@ SigyloWire è un protocollo di messaggistica asincrona a caselle cieche con over
 Regola permanente di Pietrangelo: «sempre agenti isolati per qualsiasi operazione». La applichiamo così:
 
 - **Un'operazione, un agente.** Cercare, scrivere un test, implementare, revisionare, verificare: ognuna ha un agente con contesto proprio.
-- **Chi coordina** divide il lavoro, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito dice obiettivo, file da leggere, limiti e forma del risultato.
+- **Chi coordina** sceglie regola e termini, divide il lavoro, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito dice obiettivo, file da leggere, limiti e forma del risultato.
 - **Chi è incaricato** svolge il proprio compito senza ridelegarlo.
 - **Chi modifica file** lavora su una copia sua: worktree, clone o container. Se non si può, scrive un solo agente alla volta, e lo si dichiara.
 - **Chi revisiona** non è l'autore. Riceve il diff e la specifica, non le motivazioni né le conclusioni.
@@ -39,7 +39,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Argomento | Proprietario |
 |---|---|
 | Threat model, formato, dimensioni, epoche, comandi, suite, requisiti `SW-nnn` | Specifica: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
-| Librerie, versioni, firme dei trait | [Design del workspace](https://claude.ai/artifact/XwZJ5uX2TVCVrtqSS7PMv8) |
+| Librerie, versioni, firme dei trait | Design del workspace, non ancora nel repository: chiedilo a chi coordina |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |
 | Anelli, ruoli dei crate, porte | `references/rosette.md` |

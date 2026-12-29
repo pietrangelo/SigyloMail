@@ -9,7 +9,7 @@ Uno slice è un comportamento osservabile, dal tipo di dominio al test che lo di
 
 ## Ciclo
 
-Chi coordina fa il passo 1, il cancello finale e la pull request. Rosso va a un agente, Verde e Bello insieme a un altro, Attacca a un terzo, secondo la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
+Chi coordina fa il passo 1, il cancello finale e la pull request. Rosso va a un agente, Verde e Bello insieme a un altro, Attacca a un terzo, la verifica dei finding a un quarto, secondo la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
 
 1. **Nomina.** Trova la regola nella specifica e i termini nel [glossario](../sigylowire/references/domain.md). Se la regola manca, chiedi: non inventarla nel codice.
 2. **Rosso.** Scrivi un test che descrive il comportamento e, nel modulo `adversary` accanto, uno per chi prova ad abusarne. Aggiungi solo le firme che servono a compilare: un test che non compila non è ancora rosso. Guardali fallire per il motivo previsto.
