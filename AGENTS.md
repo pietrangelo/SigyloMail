@@ -23,12 +23,14 @@ SigyloWire è un protocollo di messaggistica asincrona a caselle cieche con over
 
 Regola permanente di Pietrangelo: «sempre agenti isolati per qualsiasi operazione». La applichiamo così:
 
-- **Un'operazione, un agente.** Scrivere un test, implementare, revisionare, verificare, cercare: ognuna ha un agente separato, con contesto proprio.
-- **Chi modifica file** lavora su una copia sua: worktree, clone o container. Se l'ambiente non lo permette, scrive un solo agente alla volta, e lo si dichiara.
-- **Chi revisiona** non è chi ha scritto. Riceve il diff e la specifica, non le motivazioni né le conclusioni dell'autore.
+- **Un'operazione, un agente.** Cercare, scrivere un test, implementare, revisionare, verificare: ognuna ha un agente con contesto proprio.
+- **Chi coordina** divide il lavoro, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito dice obiettivo, file da leggere, limiti e forma del risultato.
+- **Chi è incaricato** svolge il proprio compito senza ridelegarlo.
+- **Chi modifica file** lavora su una copia sua: worktree, clone o container. Se non si può, scrive un solo agente alla volta, e lo si dichiara.
+- **Chi revisiona** non è l'autore. Riceve il diff e la specifica, non le motivazioni né le conclusioni.
 - **Chi verifica un finding** non è chi l'ha trovato.
-- **Chi coordina** assegna, controlla ogni risultato prima di integrarlo e lancia i controlli finali. Ogni compito contiene obiettivo, file da leggere, limiti e forma del risultato.
-- **Permessi minimi.** Un agente non riceve segreti o permessi che non gli servono. Un permesso negato non si aggira.
+- **Chi non può avviare agenti** lo dichiara e segna i propri finding come «ipotesi».
+- **Permessi minimi.** Un agente riceve solo i segreti e i permessi che gli servono. Un permesso negato non si aggira.
 
 ## Un solo proprietario per ogni regola
 
@@ -37,7 +39,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Argomento | Proprietario |
 |---|---|
 | Threat model, formato, dimensioni, epoche, comandi, suite, requisiti `SW-nnn` | Specifica: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
-| Crate, dipendenze, trait | Design del workspace |
+| Librerie, versioni, firme dei trait | [Design del workspace](https://claude.ai/artifact/XwZJ5uX2TVCVrtqSS7PMv8) |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |
 | Anelli, ruoli dei crate, porte | `references/rosette.md` |

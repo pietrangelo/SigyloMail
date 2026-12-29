@@ -5,7 +5,7 @@ description: Attaccare una specifica, un design o un diff di SigyloWire e Sigylo
 
 # Revisione avversaria
 
-Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Autore, revisore e verificatore sono tre agenti diversi: vale la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
+Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Chi revisiona e chi verifica lo decide la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
 
 ## Procedura
 
@@ -13,10 +13,9 @@ Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Autore
 2. **Confronta due mondi.** Con posta e senza, contatto A o contatto B, frame valido o falso: cosa cambia in dimensione, numero, ordine, tempo o errore? Ogni differenza è un candidato.
 3. **Passa le [trappole](../sigylowire/references/traps.md)** una per una sul testo o sul diff.
 4. **Fai verificare** ogni finding. Sul codice è confermato solo con un test che fallisce. Su un documento, con la frase che lo permette e la sequenza di passi dell'attacco. Il resto si chiama «ipotesi».
-5. **Fissa.** Un finding confermato diventa un test in `mod adversary`, che resta dopo la correzione.
-6. **Consegna** nel formato qui sotto e proponi le trappole nuove.
+5. **Consegna** nel formato qui sotto e proponi le trappole nuove. La correzione segue il ciclo di [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 
-Per una modifica grande o prima di un rilascio servono più revisori, ognuno su un'area. Le correzioni si fanno a gruppi: prima il test che fallisce, poi la patch, poi un'altra revisione.
+Per una modifica grande o prima di un rilascio servono più revisori, ognuno su un'area.
 
 ## Avversari
 

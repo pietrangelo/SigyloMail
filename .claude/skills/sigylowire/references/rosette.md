@@ -39,12 +39,23 @@ role = "domain" # oppure "adapters", "shell", "tool"
 
 In Sigylo il dominio ammette solo `zeroize`. Le altre tre librerie sono un'estensione di questo progetto: non fanno I/O e non contengono primitive.
 
+`#![forbid(unsafe_code)]` vale in ogni crate. Nei domini non ha eccezioni; in un altro crate un'eccezione va isolata e motivata nel design.
+
 ## Porte
 
 - La porta sta nel dominio che ne ha bisogno e parla con i suoi tipi. Non nomina la libreria.
-- L'adattatore la implementa. Il guscio sceglie quale adattatore usare.
+- L'adattatore la implementa. Fa eccezione `FrameOpener`, che `mix` realizza usando le proprie porte crittografiche. Il guscio sceglie quale adattatore usare.
 - Il commento della porta dice cosa deve garantire chi la implementa, per esempio «non restituisce mai testo non autenticato».
 - Un dominio si prova con doppi deterministici, senza librerie crittografiche. Le librerie vere si provano nei test dell'adattatore.
+
+`sigylowire-crypto` implementa le porte crittografiche e non ne definisce:
+
+| Dominio | Porte crittografiche |
+|---|---|
+| `sigylowire-core` | derivazione delle chiavi (`KeyDerivation`) |
+| `sigylowire-mix` | KEM, cifratura di header e payload, firme |
+| `sigylowire-mailbox` | verifica di token e prova di lavoro |
+| `sigylomail-client` | ritiro dei token, calcolo della prova di lavoro, ratchet, cifratura del blob |
 
 ## Stato
 
