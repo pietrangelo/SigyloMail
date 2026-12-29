@@ -3,13 +3,17 @@
 use std::fmt::{self, Write};
 
 use crate::{
-    adversary::{Advantage, Level, Linking, RankedUnit, play, rank_contacts, rivals},
-    attack::{Attack, Plan, Strangers},
+    adversary::{
+        Advantage, Both, Level, Linking, RankedUnit, play, rank_contacts, rivals, student_interval,
+    },
+    attack::{Attack, CANDIDATES, Plan, STRANGERS, Strangers},
     clients::{Population, World},
     known::KnownAnswer,
+    parallel,
     profile::Profile,
     random::derive,
-    world::{ConfigError, Gateway, MailboxId, Online, WorldConfig, latencies},
+    shapes::Learned,
+    world::{ConfigError, DAY_S, Gateway, MailboxId, Message, Online, WorldConfig},
 };
 
 /// A run asked for on the command line.
@@ -36,8 +40,11 @@ pub struct Study {
     pub split: Option<Profile>,
     /// Independent worlds. The trials in one world are correlated.
     pub worlds: u32,
-    /// Trials of each metric in each world.
+    /// Trials of each metric in each world, but at most half of its pairs of contacts.
     pub trials: u32,
+    /// Worlds to run at the same time; if not given, as many as the memory allows.
+    /// It does not change the output.
+    pub jobs: Option<usize>,
     /// Days after which the adversary guesses. Those after the end are ignored.
     pub after_days: Vec<u32>,
     /// Who watches.
@@ -63,8 +70,9 @@ impl From<Run> for Study {
                 online: Online::Always,
             },
             split: None,
-            worlds: 1,
+            worlds: 6,
             trials: run.trials,
+            jobs: None,
             after_days: vec![1, 7, 30],
             levels: vec![Level::LinksAndMailboxes, Level::AllEdges, ONE_PAIR],
             linkings: vec![Linking::Slot, Linking::FlowDay],
@@ -83,14 +91,55 @@ pub fn run(run: &Run) -> Result<String, ConfigError> {
     study(&Study::from(*run))
 }
 
+/// How long real messages take, with those that never arrive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Latency {
+    /// Messages counted.
+    pub messages: usize,
+    /// Share of them that arrived.
+    pub delivered: f64,
+    /// Median, in seconds; infinite if half never arrived.
+    pub median_s: f64,
+    /// 90th percentile, in seconds; infinite if a tenth never arrived.
+    pub p90_s: f64,
+}
+
+impl Latency {
+    /// Of the messages written in the first half of a run of `days`, or until 3 days
+    /// before its end if that is later: the others may not have had the time.
+    pub fn of(messages: &[Message], days: u32) -> Self {
+        let days = f64::from(days);
+        let until = (days / 2.0).max(days - 3.0) * DAY_S;
+        let mut seconds: Vec<f64> = messages
+            .iter()
+            .filter(|message| message.written < until)
+            .map(|m| m.delivered.map_or(f64::INFINITY, |time| time - m.written))
+            .collect();
+        seconds.sort_by(f64::total_cmp);
+        let arrived = seconds.iter().filter(|time| time.is_finite()).count();
+        Self {
+            messages: seconds.len(),
+            delivered: arrived as f64 / seconds.len().max(1) as f64,
+            median_s: quantile(&seconds, 0.5),
+            p90_s: quantile(&seconds, 0.9),
+        }
+    }
+}
+
+/// What one adversary finds in one world.
+pub(crate) struct Found {
+    units: Vec<RankedUnit>,
+    /// For each checkpoint.
+    pub advantages: Vec<Both<Advantage>>,
+    pub contact_ranks: Both<Vec<f64>>,
+    messages: Vec<Message>,
+}
+
 /// What one adversary finds in all the worlds.
 struct Outcome {
     level: Level,
     linking: Linking,
-    units: Vec<RankedUnit>,
-    /// For each checkpoint.
-    advantages: Vec<Advantage>,
-    contact_ranks: Vec<f64>,
+    worlds: Vec<Found>,
 }
 
 /// Runs a scenario with all its options. It keeps in memory only the days whose
@@ -107,83 +156,120 @@ pub fn study(study: &Study) -> Result<String, ConfigError> {
     after_days.sort_unstable();
     after_days.dedup();
 
-    let mut latency = Vec::new();
-    let mut outcomes = Vec::new();
-    for &level in &study.levels {
-        for &linking in &study.linkings {
-            let mut outcome = Outcome {
-                level,
-                linking,
-                units: Vec::new(),
-                advantages: Vec::new(),
-                contact_ranks: Vec::new(),
-            };
-            // The same worlds for all: they cost much less than the attack.
-            for world in 0..study.worlds {
-                let seen = outcome.add_world(study, &after_days, u64::from(world))?;
-                if outcomes.is_empty() {
-                    latency.extend(seen);
-                }
-            }
-            outcomes.push(outcome);
+    let adversaries: Vec<(Level, Linking)> = study
+        .levels
+        .iter()
+        .flat_map(|level| study.linkings.iter().map(|linking| (*level, *linking)))
+        .collect();
+    let population = Population { config: study.config, other: study.split };
+    // Every adversary meets the same worlds: they cost much less than the attack.
+    let worlds = study.worlds as usize;
+    let jobs = study.jobs.unwrap_or_else(|| jobs_in_memory(&population));
+    let mut found = parallel::map_at_most(jobs, adversaries.len() * worlds, |index| {
+        let ((level, linking), world) = (adversaries[index / worlds], (index % worlds) as u64);
+        let plan = Plan {
+            level,
+            linking,
+            days,
+            after_days: after_days.clone(),
+            pairs: Vec::new(),
+            ranked_units: study.trials as usize,
+            // Learned again for each world, so that the worlds are independent.
+            shapes: Learned::new(&population, level, linking, derive(study.seed, 2, world))?,
+            seed: derive(study.seed, 1, world),
+        };
+        let mut found =
+            attack_world(&population, derive(study.seed, 0, world), plan, study.trials)?;
+        if index >= worlds {
+            // The same as those of the first adversary.
+            found.messages = Vec::new();
         }
+        Ok(found)
+    })
+    .into_iter();
+    let mut outcomes = Vec::new();
+    for (level, linking) in adversaries {
+        let worlds = found.by_ref().take(worlds).collect::<Result<_, _>>()?;
+        outcomes.push(Outcome { level, linking, worlds });
     }
-    latency.sort_by(f64::total_cmp);
+
+    let messages: Vec<Message> = outcomes
+        .first()
+        .map(|outcome| outcome.worlds.iter().flat_map(|world| world.messages.clone()).collect())
+        .unwrap_or_default();
     let mut text = String::new();
     // Writing to a String does not fail.
-    let _ = write_study(&mut text, study, &latency, &outcomes);
+    let _ = write_study(&mut text, study, &Latency::of(&messages, days), &outcomes);
     Ok(text)
 }
 
-impl Outcome {
-    /// Attacks one world and gives its latencies.
-    fn add_world(
-        &mut self,
-        study: &Study,
-        after_days: &[u32],
-        index: u64,
-    ) -> Result<Vec<f64>, ConfigError> {
-        let population = Population { config: study.config, other: study.split };
-        let (world_seed, seed) = (derive(study.seed, 0, index), derive(study.seed, 1, index));
-        let mut world = World::new(&population, world_seed)?;
-        let flows = world.flows().to_vec();
-        let strangers = Strangers::new(study.config.clients, &flows, seed);
-        let trials = strangers.trials(study.trials, false, seed);
-        let compared = trials.iter().map(|trial| (trial.writer, trial.stranger));
-        let plan = Plan {
-            level: self.level,
-            linking: self.linking,
-            days: study.config.days,
-            profiles: 1 + usize::from(study.split.is_some()),
-            after_days: after_days.to_vec(),
-            pairs: trials
-                .iter()
-                .flat_map(|trial| rivals(&strangers, trial))
-                .chain(compared)
-                .collect(),
-            ranked_units: study.trials as usize,
-            seed,
-        };
-        let mut attack = Attack::new(plan, population.laws(), &flows);
-        while world.next_day() {
-            attack.watch(world.requests());
-            attack.settle(world.known_until(), world.oldest_open_day());
-        }
-        let findings = attack.finish();
+/// Runs a world and attacks it, on at most `trials` pairs that it adds to the plan.
+pub(crate) fn attack_world(
+    population: &Population,
+    world_seed: u64,
+    plan: Plan,
+    trials: u32,
+) -> Result<Found, ConfigError> {
+    let mut world = World::new(population, world_seed)?;
+    let flows = world.flows().to_vec();
+    let strangers = Strangers::new(population.config.clients, &flows, plan.seed);
+    let trials = strangers.trials(trials, false, plan.seed);
+    let pairs = trials.iter().flat_map(|trial| rivals(&strangers, trial)).collect();
+    let (after_days, seed) = (plan.after_days.clone(), plan.seed);
+    let mut attack = Attack::new(Plan { pairs, ..plan }, population.laws(), &flows);
+    while world.next_day() {
+        attack.watch(world.requests());
+        attack.settle(world.known_until(), world.oldest_open_day());
+    }
+    let findings = attack.finish();
+    let last = after_days.len().saturating_sub(1);
+    Ok(Found {
+        advantages: play(&findings, &trials, &after_days, seed),
+        contact_ranks: rank_contacts(&findings, &strangers, &trials, last),
+        units: findings.ranked,
+        messages: world.into_truth().messages,
+    })
+}
 
-        let last = after_days.len().saturating_sub(1);
-        self.contact_ranks.extend(rank_contacts(&findings, &strangers, &trials, last));
-        let advantages = play(&findings, &trials, after_days, seed);
-        if self.advantages.is_empty() {
-            self.advantages = advantages;
-        } else {
-            for (sum, more) in self.advantages.iter_mut().zip(advantages) {
-                sum.trials += more.trials;
-                sum.right += more.right;
-            }
-        }
-        self.units.extend(findings.ranked);
-        Ok(latencies(world.messages()))
+/// How many worlds fit in the memory that is free now, with some margin.
+fn jobs_in_memory(population: &Population) -> usize {
+    /// Measured: requests of about three days, in all the forms they take.
+    const BYTES_PER_DAILY_FRAME: f64 = 400.0;
+    const BYTES_PER_WORLD: f64 = 1e8;
+    let clients = population.config.clients;
+    let frames: f64 = (0..clients.min(2))
+        .map(|client| population.profile(client))
+        .map(|profile| profile.deposits_per_day + profile.reads_per_day)
+        .fold(0.0, f64::max);
+    let world = BYTES_PER_WORLD + frames * clients as f64 * BYTES_PER_DAILY_FRAME;
+    let free = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+        let line = text.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+        line.split_whitespace().next()?.parse::<f64>().ok()
+    });
+    // In kB; one world at a time where nobody says.
+    let fit = free.unwrap_or_default() * 1024.0 * 0.8 / world;
+    (fit as usize).clamp(1, parallel::cores())
+}
+
+impl Outcome {
+    /// Both advantages in all the worlds at a checkpoint, and the interval of the
+    /// larger across the worlds.
+    fn advantage(&self, checkpoint: usize) -> (Both<Advantage>, Option<(f64, f64)>) {
+        let of = |statistic: fn(&Both<Advantage>) -> Advantage| {
+            let worlds: Vec<Advantage> =
+                self.worlds.iter().map(|world| statistic(&world.advantages[checkpoint])).collect();
+            let total = Advantage {
+                days: worlds.first().map_or(0, |world| world.days),
+                trials: worlds.iter().map(|world| world.trials).sum(),
+                right: worlds.iter().map(|world| world.right).sum(),
+            };
+            let values: Vec<f64> = worlds.iter().map(Advantage::value).collect();
+            (total, student_interval(&values))
+        };
+        let (score, ratio) = (of(|both| both.log_score), of(|both| both.likelihood_ratio));
+        let both = Both { log_score: score.0, likelihood_ratio: ratio.0 };
+        let interval = if both.headline() == score.0 { score.1 } else { ratio.1 };
+        (both, interval)
     }
 
     fn label(&self) -> String {
@@ -214,13 +300,13 @@ fn describe(mut ranks: Vec<f64>) -> String {
     if ranks.is_empty() {
         return "0 | - | - |".to_owned();
     }
-    format!("{} | {} | {share:.3} |", ranks.len(), quantile(&ranks, 0.5))
+    format!("{} | {:.0} | {share:.3} |", ranks.len(), quantile(&ranks, 0.5))
 }
 
 fn write_study(
     text: &mut String,
     study: &Study,
-    latency: &[f64],
+    latency: &Latency,
     outcomes: &[Outcome],
 ) -> fmt::Result {
     let config = &study.config;
@@ -239,18 +325,34 @@ fn write_study(
         )?,
     }
     writeln!(text, "| worlds | {} |", study.worlds)?;
-    writeln!(text, "| trials per world, correlated | {} |", study.trials)?;
+    writeln!(text, "| trials per world, correlated, at most | {} |", study.trials)?;
     write_profile(text, config, &config.profile)?;
     if let Some(other) = &study.split {
         write_profile(text, config, other)?;
     }
 
     writeln!(text, "\n## Latency\n")?;
-    writeln!(text, "| Messages received | Median, s | p90, s |\n|---|---|---|")?;
-    let (median, p90) = (quantile(latency, 0.5), quantile(latency, 0.9));
-    writeln!(text, "| {} | {median:.0} | {p90:.0} |", latency.len())?;
+    writeln!(text, "Messages written early enough to arrive before the end.\n")?;
+    writeln!(text, "| Messages | Delivered | Median, s | p90, s |\n|---|---|---|---|")?;
+    let seconds = |time: f64| match time {
+        _ if time.is_infinite() => "never".to_owned(),
+        _ if time.is_nan() => "-".to_owned(),
+        _ => format!("{time:.0}"),
+    };
+    let Latency { messages, delivered, median_s, p90_s } = *latency;
+    let (median, p90) = (seconds(median_s), seconds(p90_s));
+    writeln!(text, "| {messages} | {delivered:.4} | {median} | {p90} |")?;
 
     writeln!(text, "\n## M1: rank of the reader of a unit among all clients\n")?;
+    if config.clients > CANDIDATES {
+        writeln!(
+            text,
+            "On a sample of units, each against {CANDIDATES} clients, with the rank scaled to all."
+        )?;
+        writeln!(text, "First: among those {CANDIDATES}.\n")?;
+    } else {
+        writeln!(text, "On a sample of units.\n")?;
+    }
     writeln!(text, "| Adversary | Linking | Reads | Units | Median rank | First |")?;
     writeln!(text, "|---|---|---|---|---|---|")?;
     for outcome in outcomes {
@@ -263,7 +365,11 @@ fn write_study(
             ("20-49", 20, 49),
             ("50 or more", 50, usize::MAX),
         ] {
-            let units = outcome.units.iter().filter(|unit| (from..=to).contains(&unit.reads));
+            let units = outcome
+                .worlds
+                .iter()
+                .flat_map(|world| &world.units)
+                .filter(|unit| (from..=to).contains(&unit.reads));
             let ranks: Vec<f64> = units.map(|unit| unit.rank).collect();
             if name == "all" || !ranks.is_empty() {
                 writeln!(text, "{} {name} | {}", outcome.label(), describe(ranks))?;
@@ -272,27 +378,46 @@ fn write_study(
     }
 
     writeln!(text, "\n## M2: telling a contact from a stranger\n")?;
-    writeln!(text, "| Adversary | Linking | Days | Trials | Advantage | 95% interval |")?;
-    writeln!(text, "|---|---|---|---|---|---|")?;
+    writeln!(text, "The headline is the larger of the two; its interval is across worlds.\n")?;
+    writeln!(
+        text,
+        "| Adversary | Linking | Days | Trials | Log score | Likelihood ratio | Headline \
+         | 95% interval |"
+    )?;
+    writeln!(text, "|---|---|---|---|---|---|---|---|")?;
     for outcome in outcomes {
-        for advantage in &outcome.advantages {
-            let (low, high) = advantage.interval();
+        let checkpoints = outcome.worlds.first().map_or(0, |world| world.advantages.len());
+        for (both, interval) in (0..checkpoints).map(|checkpoint| outcome.advantage(checkpoint)) {
+            let headline = both.headline();
+            let interval = interval
+                .map_or_else(|| "-".to_owned(), |(low, high)| format!("{low:.3} to {high:.3}"));
             writeln!(
                 text,
-                "{} {} | {} | {:.3} | {low:.3} to {high:.3} |",
+                "{} {} | {} | {:.3} | {:.3} | {:.3} | {interval} |",
                 outcome.label(),
-                advantage.days,
-                advantage.trials,
-                advantage.value()
+                headline.days,
+                headline.trials,
+                both.log_score.value(),
+                both.likelihood_ratio.value(),
+                headline.value()
             )?;
         }
     }
 
-    writeln!(text, "\n## M3: rank of a contact among at most 200 strangers\n")?;
-    writeln!(text, "| Adversary | Linking | Trials | Median rank | First |")?;
-    writeln!(text, "|---|---|---|---|---|")?;
+    writeln!(text, "\n## M3: rank of a contact among at most {STRANGERS} strangers\n")?;
+    writeln!(text, "| Adversary | Linking | Statistic | Trials | Median rank | First |")?;
+    writeln!(text, "|---|---|---|---|---|---|")?;
     for outcome in outcomes {
-        writeln!(text, "{} {}", outcome.label(), describe(outcome.contact_ranks.clone()))?;
+        let ranks = |statistic: fn(&Both<Vec<f64>>) -> &Vec<f64>| -> Vec<f64> {
+            let worlds = outcome.worlds.iter();
+            worlds.flat_map(|world| statistic(&world.contact_ranks)).copied().collect()
+        };
+        for (name, ranks) in [
+            ("log score", ranks(|both| &both.log_score)),
+            ("likelihood ratio", ranks(|both| &both.likelihood_ratio)),
+        ] {
+            writeln!(text, "{} {name} | {}", outcome.label(), describe(ranks))?;
+        }
     }
     Ok(())
 }
@@ -355,8 +480,9 @@ mod tests {
     fn summary(findings: &Findings, plan: &Plan) -> (Vec<f64>, Vec<RankedUnit>) {
         let checkpoints = 0..plan.after_days.len();
         let totals = checkpoints
-            .flat_map(|day| plan.pairs.iter().map(move |pair| findings.total(day, *pair)));
-        (totals.collect(), findings.ranked.clone())
+            .flat_map(|day| plan.pairs.iter().map(move |pair| findings.statistics(day, *pair)));
+        let both = totals.flat_map(|both| [both.log_score, both.likelihood_ratio]);
+        (both.collect(), findings.ranked.clone())
     }
 
     #[test]
@@ -384,7 +510,7 @@ mod tests {
                         level,
                         linking,
                         days: 4,
-                        profiles: 1,
+                        shapes: Learned::new(&population, level, linking, 8)?,
                         after_days: vec![1, 3, 4],
                         pairs: trials.iter().map(|t| (t.writer, t.candidate)).collect(),
                         ranked_units: 40,

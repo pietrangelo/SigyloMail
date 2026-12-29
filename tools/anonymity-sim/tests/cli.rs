@@ -1,9 +1,18 @@
 //! The command line and its tables.
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
 use std::process::{Command, Output};
 
-use anonymity_sim::{known::KnownAnswer, report::validation};
+use anonymity_sim::{
+    known::KnownAnswer,
+    report::{Latency, validation},
+    world::{DAY_S, FlowId, Message},
+};
 
 fn simulator(arguments: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_anonymity-sim"))
@@ -86,7 +95,8 @@ fn every_scenario_of_the_model_runs() {
         ("tor-like", "480, 2160", "32", "0.1 s, 0.9 s"),
         ("no-protection", "480, 2160", "32", "1 s, 9 s"),
     ] {
-        let options = "--seed 1 --users 10 --days 1 --trials 5 --level links --linkage slot";
+        let options =
+            "--seed 1 --users 10 --days 1 --trials 5 --worlds 1 --level links --linkage slot";
         let text = printed(&format!("run --scenario {name} {options}"));
         let of = |what: &str| parameter(&text, &format!("{name}: {what}"));
         assert_eq!(of("deposits, reads per day"), traffic);
@@ -131,4 +141,111 @@ fn a_split_population_shows_both_profiles_and_changes_the_world() {
     assert_eq!(parameter(&split, "quarter-slow: flows"), "16");
     let latency = |text: &str| text.split("## ").nth(1).unwrap_or_default().to_owned();
     assert_ne!(latency(&whole), latency(&split));
+}
+
+/// The cells of the rows of a section, by the name of their column.
+fn cells(text: &str, section: &str, column: &str) -> Vec<String> {
+    let body = text.split("\n## ").find(|part| part.starts_with(section)).unwrap_or_default();
+    let split = |line: &str| -> Vec<String> {
+        line.trim_matches('|').split('|').map(|cell| cell.trim().to_owned()).collect()
+    };
+    let mut rows = body.lines().filter(|line| line.starts_with('|')).map(split);
+    let header = rows.next().unwrap_or_default();
+    let place = header.iter().position(|name| name == column);
+    let place = place.unwrap_or_else(|| panic!("no column {column} in {body}"));
+    rows.skip(1).map(|row| row[place].clone()).collect()
+}
+
+const FAST: &str = "run --scenario no-protection --users 20 --days 2 --seed 1 --trials 20 \
+                    --level links --linkage slot";
+
+#[test]
+fn the_headline_is_the_larger_of_the_two_statistics_and_both_are_printed() {
+    let text = printed(&format!("{FAST} --worlds 3"));
+    let numbers = |column| -> Vec<f64> {
+        cells(&text, "M2", column).iter().map(|cell| cell.parse().unwrap()).collect()
+    };
+    let (score, ratio) = (numbers("Log score"), numbers("Likelihood ratio"));
+    assert_eq!(score.len(), 2, "one row after each of 1 and 2 days");
+    let larger: Vec<f64> = score.iter().zip(&ratio).map(|(a, b)| a.max(*b)).collect();
+    assert_eq!(numbers("Headline"), larger);
+    assert_ne!(score, ratio);
+    assert_eq!(cells(&text, "M3", "Statistic"), ["log score", "likelihood ratio"]);
+}
+
+#[test]
+fn an_interval_needs_more_than_one_world() {
+    let one = printed(&format!("{FAST} --worlds 1"));
+    assert_eq!(cells(&one, "M2", "95% interval"), ["-", "-"]);
+    let three = printed(&format!("{FAST} --worlds 3"));
+    for (interval, headline) in
+        cells(&three, "M2", "95% interval").iter().zip(cells(&three, "M2", "Headline"))
+    {
+        let (low, high) = interval.split_once(" to ").unwrap();
+        let [low, high, middle] = [low, high, &headline].map(|x| x.parse::<f64>().unwrap());
+        assert!(low <= middle && middle <= high, "{middle} is not in {interval}");
+    }
+}
+
+#[test]
+fn a_run_has_six_worlds_unless_told_otherwise() {
+    assert_eq!(parameter(&printed(FAST), "worlds"), "6");
+}
+
+#[test]
+fn a_world_gives_at_most_half_as_many_trials_as_it_has_pairs_of_contacts() {
+    // 20 clients write to 5 contacts each: 100 pairs.
+    let text = printed(&format!("{FAST} --worlds 2 --trials 1000"));
+    assert_eq!(cells(&text, "M2", "Trials"), ["100", "100"]);
+    assert_eq!(cells(&text, "M3", "Trials"), ["100", "100"]);
+}
+
+#[test]
+fn clients_almost_never_online_do_not_stop_the_simulator() {
+    let text = printed(
+        "run --scenario current --users 40 --days 10 --trials 5 --level links --linkage slot \
+         --seed 1 --online-fraction 0.1 --worlds 1",
+    );
+    let delivered: f64 = cells(&text, "Latency", "Delivered")[0].parse().unwrap();
+    assert!(delivered > 0.0 && delivered < 1.0, "{delivered}");
+}
+
+/// `count` messages written on a day, of which the first `delivered` arrive after 100 s.
+fn messages(day: f64, count: usize, delivered: usize) -> Vec<Message> {
+    let written = day * DAY_S;
+    let message = |index| Message {
+        flow: FlowId(0),
+        written,
+        delivered: (index < delivered).then_some(written + 100.0),
+        deliveries: u32::from(index < delivered),
+    };
+    (0..count).map(message).collect()
+}
+
+#[test]
+fn a_message_never_delivered_has_an_infinite_latency() {
+    for (delivered, median, p90) in [
+        (100, 100.0, 100.0),
+        (95, 100.0, 100.0),
+        (80, 100.0, f64::INFINITY),
+        (40, f64::INFINITY, f64::INFINITY),
+    ] {
+        let latency = Latency::of(&messages(0.5, 100, delivered), 10);
+        assert_eq!(latency.messages, 100);
+        assert!((latency.delivered - delivered as f64 / 100.0).abs() < 1e-12);
+        assert!((latency.median_s - median).abs() < 1e-6 || latency.median_s == median);
+        assert!((latency.p90_s - p90).abs() < 1e-6 || latency.p90_s == p90);
+    }
+}
+
+#[test]
+fn messages_written_too_late_to_arrive_do_not_count_in_the_latency() {
+    // Half of a short run; all but three days of a long one.
+    for (days, counted, ignored) in [(4, 1.9, 2.1), (10, 6.9, 7.1)] {
+        let mut all = messages(counted, 10, 10);
+        all.extend(messages(ignored, 30, 0));
+        let latency = Latency::of(&all, days);
+        assert_eq!((latency.messages, latency.delivered), (10, 1.0), "{days} days");
+    }
+    assert_eq!(Latency::of(&[], 4).messages, 0);
 }

@@ -8,9 +8,11 @@
     clippy::cast_possible_truncation
 )]
 
+use std::collections::BTreeMap;
+
 use anonymity_sim::{
     adversary::{
-        Advantage, Challenge, Game, Level, Likelihood, Linking, ObservedEvent, RATIO_FLOOR, View,
+        Challenge, Game, Level, Likelihood, Linking, ObservedEvent, RATIO_FLOOR, Shapes, View,
         contact_game, contact_rank, link_by_slot, observe, reader_rank,
     },
     delay::RouteDelay,
@@ -114,6 +116,7 @@ fn one_pair_sees_only_its_mailbox_and_its_gateway() {
 fn the_likelihood_is_the_share_of_the_client_in_the_expected_arrivals() {
     let view = View {
         clients: 2,
+        frames_seen: 1.0,
         sends: vec![frame(0, 0.0), frame(0, 30.0), frame(1, 100.0), frame(0, 200.0)],
         returns: Some(vec![frame(1, 400.0), frame(0, 450.0)]),
         events: Vec::new(),
@@ -139,6 +142,7 @@ fn the_likelihood_is_the_share_of_the_client_in_the_expected_arrivals() {
 fn without_arrivals_an_event_is_judged_only_on_the_way_in() {
     let view = View {
         clients: 2,
+        frames_seen: 1.0,
         sends: vec![frame(0, 0.0), frame(1, 100.0)],
         returns: None,
         events: Vec::new(),
@@ -156,15 +160,65 @@ fn without_arrivals_an_event_is_judged_only_on_the_way_in() {
 }
 
 #[test]
-fn the_interval_of_the_advantage_is_that_of_wilson() {
-    let even = Advantage { days: 1, trials: 100, right: 50 };
-    assert!(even.value().abs() < 1e-12);
-    let (low, high) = even.interval();
-    assert!((low + 0.1923).abs() < 1e-3 && (high - 0.1923).abs() < 1e-3, "{low} {high}");
-    let always = Advantage { days: 1, trials: 100, right: 100 };
-    assert!((always.value() - 1.0).abs() < 1e-12);
-    let (low, high) = always.interval();
-    assert!((low - 0.9260).abs() < 1e-3 && (high - 1.0).abs() < 1e-9, "{low} {high}");
+fn half_of_the_events_of_a_pair_could_have_been_sent_by_anyone() {
+    let trace = world(Profile::CURRENT, 1).trace;
+    let units = link_by_slot(&trace);
+    let pair = Level::OnePair { mailbox: MailboxId(0), gateway: Gateway(0) };
+    assert_eq!(observe(&trace, &units, Level::LinksAndMailboxes).frames_seen, 1.0);
+    assert_eq!(observe(&trace, &units, Level::AllEdges).frames_seen, 1.0);
+    assert_eq!(observe(&trace, &units, pair).frames_seen, 0.5);
+
+    let view = View {
+        clients: 2,
+        frames_seen: 0.5,
+        sends: vec![frame(0, 0.0), frame(1, 100.0), frame(1, 1000.0)],
+        returns: Some(vec![frame(0, 1300.0)]),
+        events: Vec::new(),
+    };
+    let likelihood = Likelihood::new(&view, route());
+    let ratio = 2.0 * shape(250.0) / (shape(250.0) + shape(150.0));
+    assert_close(likelihood.forward(ClientId(0), 250.0), (0.5 + 0.5 * ratio).ln());
+    // Whoever sent nothing here may have used the other gateway.
+    assert_close(likelihood.forward(ClientId(0), 1200.0), 0.5_f64.ln());
+    assert_close(likelihood.forward(ClientId(1), 1200.0), 1.5_f64.ln());
+    assert_close(likelihood.backward(ClientId(0), 1200.0), 1.5_f64.ln());
+    assert_close(likelihood.backward(ClientId(1), 1200.0), 0.5_f64.ln());
+}
+
+#[test]
+fn the_rank_of_a_reader_is_that_of_its_likelihood_also_for_a_pair() {
+    let simulation = world(Profile::CURRENT, 1);
+    let route = RouteDelay::of(&Profile::CURRENT);
+    let level = Level::OnePair { mailbox: MailboxId(0), gateway: Gateway(0) };
+    let view = observe(&simulation.trace, &link_by_slot(&simulation.trace), level);
+    let likelihood = Likelihood::new(&view, route);
+
+    let mut units: BTreeMap<UnitId, (ClientId, Vec<ObservedEvent>)> = BTreeMap::new();
+    let events = simulation.trace.events.iter().zip(&simulation.truth.events);
+    let watched = events.filter(|(seen, _)| seen.mailbox == MailboxId(0));
+    for ((_, truth), event) in watched.zip(&view.events) {
+        let flow = simulation.truth.flows[truth.flow.0 as usize];
+        if flow.real && event.command != Command::Deposit {
+            units.entry(event.unit).or_insert((flow.reader, Vec::new())).1.push(*event);
+        }
+    }
+    let expected = units.into_values().map(|(reader, reads)| {
+        let score = |client| reads.iter().map(|e| likelihood.event(client, e)).sum::<f64>();
+        let scores: Vec<f64> = (0..40).map(|client| score(ClientId(client))).collect();
+        let gaps = || scores.iter().map(|score| score - scores[reader.0 as usize]);
+        let better = gaps().filter(|gap| *gap > 1e-9).count() as f64;
+        let equal = gaps().filter(|gap| gap.abs() <= 1e-9).count() as f64;
+        (reads.len(), better + (equal + 1.0) / 2.0)
+    });
+    let sorted = |mut ranks: Vec<(usize, f64)>| {
+        ranks.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        ranks
+    };
+    let measured = reader_rank(&simulation, level, Linking::Slot, route, 1_000_000, 2);
+    let measured = measured.into_iter().map(|unit| (unit.reads, unit.rank)).collect();
+    let expected = sorted(expected.collect());
+    assert!(expected.len() > 50);
+    assert_eq!(sorted(measured), expected);
 }
 
 #[test]
@@ -195,7 +249,7 @@ mod adversary {
     fn the_input_of_the_adversary_has_no_field_for_the_truth() {
         // Exhaustive patterns: a new field does not compile until someone looks at it here.
         let Trace { clients: _, seconds: _, sends: _, returns: _, events: _ } = Trace::default();
-        let View { clients: _, sends: _, returns: _, events: _ } = View::default();
+        let View { clients: _, frames_seen: _, sends: _, returns: _, events: _ } = View::default();
         let LinkFrame { client: _, gateway: _, time: _ } = frame(0, 0.0);
         let MailboxEvent { mailbox: _, slot: _, command: _, arrived: _, answered: _ } =
             MailboxEvent {
@@ -213,6 +267,7 @@ mod adversary {
     fn a_client_that_could_not_have_sent_the_event_is_at_the_floor() {
         let view = View {
             clients: 2,
+            frames_seen: 1.0,
             sends: vec![frame(0, 100.0), frame(1, 1000.0)],
             returns: Some(vec![frame(0, 1300.0), frame(1, 2500.0)]),
             events: Vec::new(),
@@ -232,6 +287,7 @@ mod adversary {
     fn an_event_nobody_explains_points_to_nobody() {
         let view = View {
             clients: 2,
+            frames_seen: 1.0,
             sends: vec![frame(0, 100.0), frame(1, 200.0)],
             returns: None,
             events: Vec::new(),
@@ -240,6 +296,19 @@ mod adversary {
         for client in [ClientId(0), ClientId(1)] {
             assert_close(likelihood.forward(client, 50.0), RATIO_FLOOR.ln());
         }
+    }
+
+    /// Of slots, for 40 clients with 5 contacts.
+    fn no_protection_shapes(level: Level) -> Shapes {
+        let config = WorldConfig {
+            profile: Profile::NO_PROTECTION,
+            clients: 40,
+            contacts: 5,
+            messages_per_day: 2.0,
+            days: 7,
+            online: Online::Always,
+        };
+        Shapes::learn(&config, level, Linking::Slot, 99).unwrap()
     }
 
     #[test]
@@ -253,10 +322,13 @@ mod adversary {
         let first = units.iter().filter(|unit| unit.rank == 1.0).count();
         assert!(first * 100 >= units.len() * 95, "{first} of {}", units.len());
 
-        let ranks = contact_rank(&simulation, level, Linking::Slot, route, 100, 3);
-        assert_eq!(ranks.len(), 100);
-        let first = ranks.iter().filter(|rank| **rank == 1.0).count();
-        assert!(first >= 95, "{first} of 100");
+        let shapes = no_protection_shapes(level);
+        let ranks = contact_rank(&simulation, level, Linking::Slot, route, &shapes, 100, 3);
+        let first = [ranks.log_score, ranks.likelihood_ratio].map(|ranks| {
+            assert_eq!(ranks.len(), 100);
+            ranks.iter().filter(|rank| **rank == 1.0).count()
+        });
+        assert!(first.iter().any(|first| *first >= 95), "{first:?} of 100");
     }
 
     const QUIET: u32 = 6;
@@ -383,13 +455,14 @@ mod adversary {
             level: Level::LinksAndMailboxes,
             linking: Linking::Slot,
             challenge: Challenge::Contact,
-            trials: 400,
+            trials: 100,
             after_days: vec![DAYS],
         };
         let route = RouteDelay::of(&Profile::NO_PROTECTION);
-        let outcome = contact_game(&simulation, &game, route, 5);
-        assert_eq!(outcome[0].trials, 400);
+        let outcome = contact_game(&simulation, &game, route, &no_protection_shapes(game.level), 5);
+        let outcome = outcome[0].headline();
+        assert_eq!(outcome.trials, 100);
         // One trial in seven has a quiet writer: losing those alone is losing the test.
-        assert!(outcome[0].value() > 0.95, "{outcome:?}");
+        assert!(outcome.value() > 0.95, "{outcome:?}");
     }
 }

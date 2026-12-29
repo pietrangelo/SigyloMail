@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rand::{RngExt, seq::SliceRandom};
+use rand::seq::SliceRandom;
 
 use crate::{
-    adversary::{Level, Linking, RATIO_FLOOR, RankedUnit},
+    adversary::{Both, Level, Linking, RATIO_FLOOR, RankedUnit},
     delay::RouteDelay,
     parallel,
     random::stream,
+    shapes::{Learned, shape, unit},
     sums::{Curve, Moment, Paths, Way},
     world::{ClientId, Command, DAY_S, Flow, FlowId, Request},
 };
@@ -22,8 +23,10 @@ const BLOCK: usize = 256;
 const GROUP: usize = 32;
 /// Parts in which the units of a day are summed, whatever the number of threads.
 const PARTS: usize = 32;
+/// Clients among which M1 ranks a reader, at most.
+pub const CANDIDATES: usize = 500;
 /// The logarithm of a likelihood ratio stops here, far from the end of `f64`.
-const LN_LIMIT: f32 = 300.0;
+const LN_LIMIT: f64 = 300.0;
 
 /// What to measure.
 #[derive(Debug, Clone)]
@@ -34,15 +37,14 @@ pub struct Plan {
     pub linking: Linking,
     /// Days of the world.
     pub days: u32,
-    /// Profiles in the population: client `k` has the one of number `k % profiles`.
-    /// It is public, because it shows in the traffic.
-    pub profiles: usize,
     /// Days after which to give the totals, increasing.
     pub after_days: Vec<u32>,
     /// Writer and reader of each flow whose existence to score. Repetitions cost nothing.
     pub pairs: Vec<(ClientId, ClientId)>,
     /// Units for the rank of the reader.
     pub ranked_units: usize,
+    /// What units look like: learned elsewhere, one for each profile.
+    pub shapes: Learned,
     /// Chooses the units.
     pub seed: u64,
 }
@@ -67,8 +69,35 @@ pub struct Attack<'a> {
     open: BTreeMap<u32, Vec<Linked>>,
     pairs: Pairs,
     /// For each of `after_days` and each of `pairs`.
-    totals: Vec<Vec<f64>>,
+    totals: Vec<Vec<Evidence>>,
     ranked: Vec<RankedUnit>,
+}
+
+/// The sums over the units, for one pair of a writer A and a reader X.
+#[derive(Debug, Clone, Copy, Default)]
+struct Evidence {
+    /// Of `P_X (ln W_A - n m_A)`.
+    score: f64,
+    /// Of `P_X² n`.
+    variance: f64,
+    /// T.
+    likelihood_ratio: f64,
+}
+
+impl Evidence {
+    fn add(&mut self, other: &Self) {
+        self.score += other.score;
+        self.variance += other.variance;
+        self.likelihood_ratio += other.likelihood_ratio;
+    }
+
+    fn statistics(&self) -> Both<f64> {
+        let deviation = self.variance.sqrt();
+        Both {
+            log_score: if deviation > 0.0 { self.score / deviation } else { 0.0 },
+            likelihood_ratio: self.likelihood_ratio,
+        }
+    }
 }
 
 /// The distinct pairs, with their clients numbered.
@@ -96,10 +125,10 @@ impl<'a> Attack<'a> {
         let pairs = Pairs::new(&plan.pairs);
         Self {
             cap_s: laws.iter().map(RouteDelay::cap_s).fold(0.0, f64::max),
-            paths: Paths::new(laws, plan.level.sees_returns()),
+            paths: Paths::new(laws, plan.level.sees_returns(), plan.level.frames_seen()),
             flows,
             open: BTreeMap::new(),
-            totals: vec![vec![0.0; pairs.keys.len()]; plan.after_days.len()],
+            totals: vec![vec![Evidence::default(); pairs.keys.len()]; plan.after_days.len()],
             pairs,
             ranked: Vec::new(),
             plan,
@@ -108,15 +137,12 @@ impl<'a> Attack<'a> {
 
     /// Records what the level sees of these requests.
     pub fn watch(&mut self, requests: impl Iterator<Item = Request>) {
-        for Request { seen, truth } in requests {
-            self.paths.watch(&truth, self.plan.level);
+        for request in requests {
+            let Request { seen, truth } = &request;
+            self.paths.watch(truth, self.plan.level);
             if self.plan.level.sees_mailbox(seen.mailbox) {
-                let unit = match self.plan.linking {
-                    Linking::Slot => seen.slot.0,
-                    Linking::FlowDay => u64::from(truth.flow.0),
-                };
                 self.open.entry(truth.day).or_default().push(Linked {
-                    unit,
+                    unit: unit(&request, self.plan.linking),
                     arrived: seen.arrived,
                     answered: seen.answered,
                     command: seen.command,
@@ -158,19 +184,21 @@ impl<'a> Attack<'a> {
         events.sort_unstable_by(|a, b| a.unit.cmp(&b.unit).then(a.arrived.total_cmp(&b.arrived)));
         self.rank_readers(day, &events);
 
-        // Checkpoints after the last event all see the same.
-        let last = events.iter().map(|event| event.arrived).fold(0.0, f64::max);
-        let mut seen: Option<(f64, Vec<f64>)> = None;
+        // Checkpoints after the last event all see the same. The last one, at the end
+        // of the world, sees also what arrives later.
+        let last = events.iter().map(|event| event.arrived).fold(0.0, f64::max).next_up();
+        let mut seen: Option<(f64, Vec<Evidence>)> = None;
         for (index, after) in self.plan.after_days.iter().enumerate() {
-            let until = (f64::from(*after) * DAY_S).min(last.next_up());
             if *after <= day {
                 continue;
             }
+            let end = *after >= self.plan.days;
+            let until = if end { last } else { last.min(f64::from(*after) * DAY_S) };
             if seen.as_ref().is_none_or(|(other, _)| *other != until) {
                 seen = Some((until, self.score_pairs(&events, until)));
             }
             if let Some((_, scores)) = &seen {
-                self.totals[index].iter_mut().zip(scores).for_each(|(total, s)| *total += s);
+                self.totals[index].iter_mut().zip(scores).for_each(|(total, s)| total.add(s));
             }
         }
     }
@@ -186,12 +214,23 @@ impl<'a> Attack<'a> {
         let mut rng = stream(self.plan.seed, u64::from(day), 0);
         let (chosen, _) = units.partial_shuffle(&mut rng, sample);
         let chosen: &[&[Linked]] = chosen;
+        let clients = self.paths.clients();
+        let mut others: Vec<usize> = (0..clients).collect();
+        if clients > CANDIDATES {
+            others.shuffle(&mut rng);
+        }
         self.ranked.extend(parallel::map(sample, |index| {
             let unit = chosen[index];
             let reads = || unit.iter().filter(|event| event.is_read());
-            let scores = self.paths.scores(reads().map(|event| (event.arrived, event.answered)));
             let reader = self.flow(&unit[0]).reader.0 as usize;
-            RankedUnit { reads: reads().count(), rank: rank(&scores, reader) }
+            let rivals = others.iter().copied().filter(|other| *other != reader);
+            let candidates: Vec<usize> =
+                std::iter::once(reader).chain(rivals).take(CANDIDATES).collect();
+            let times = reads().map(|event| (event.arrived, event.answered));
+            let place = rank(&self.paths.scores(&candidates, times), 0);
+            // Each candidate stands for as many clients.
+            let scale = (clients - 1) as f64 / (candidates.len() - 1).max(1) as f64;
+            RankedUnit { reads: reads().count(), rank: 1.0 + (place - 1.0) * scale }
         }));
     }
 
@@ -199,60 +238,70 @@ impl<'a> Attack<'a> {
         &self.flows[event.flow.0 as usize]
     }
 
-    /// The part of `T_X` that comes from the units of one day, for each pair, with
-    /// the events that arrived before `until`.
-    fn score_pairs(&self, events: &[Linked], until: f64) -> Vec<f64> {
-        let mut units = Moments::default();
-        let mut reads = Moments::default();
+    /// What the units of one day say of each pair, with the events that arrived
+    /// before `until`.
+    fn score_pairs(&self, events: &[Linked], until: f64) -> Vec<Evidence> {
+        let profiles = self.plan.shapes.of_readers.len();
+        let mut units = Units::default();
         let mut real = 0;
-        let mut dummies = vec![0; self.plan.profiles];
+        let mut dummies = vec![0; profiles];
         // In the order of time, the units of a block read the same part of a curve.
         let mut by_time: Vec<&[Linked]> = events.chunk_by(|a, b| a.unit == b.unit).collect();
         by_time.sort_by(|a, b| a[0].arrived.total_cmp(&b[0].arrived));
         for unit in by_time {
             let seen = || unit.iter().filter(|event| event.arrived < until);
-            if seen().any(|event| !event.is_read()) {
-                units.push(seen().filter(|event| !event.is_read()));
-                reads.push(seen().filter(|event| event.is_read()));
+            let deposits = seen().filter(|event| !event.is_read()).count();
+            if deposits > 0 {
+                units.events.push(seen());
+                units.deposits.push(deposits as f64);
+                units.shapes.push(shape(deposits, seen().count() - deposits));
                 let flow = self.flow(&unit[0]);
                 if flow.real {
                     real += 1;
                 } else {
-                    dummies[flow.reader.0 as usize % self.plan.profiles] += 1;
+                    dummies[flow.reader.0 as usize % profiles] += 1;
                 }
             }
         }
+        let count = units.deposits.len();
         if real == 0 {
-            return vec![0.0; self.pairs.keys.len()];
+            return vec![Evidence::default(); self.pairs.keys.len()];
         }
-        let count = units.ends.len();
         let shares = Shares::new(self.flows, self.paths.clients(), count, real, &dummies);
 
         let clients = &self.pairs.clients;
-        let writing = units.curves(&self.paths, clients);
-        let reading = reads.curves(&self.paths, clients);
+        let curves = units.events.curves(&self.paths, clients);
         let parts = parallel::map(PARTS, |part| {
-            let mut sums = vec![0.0; self.pairs.keys.len()];
+            let mut sums = Sums::new(clients.len(), self.pairs.keys.len());
             let range = count * part / PARTS..count * (part + 1) / PARTS;
             for from in range.clone().step_by(BLOCK) {
                 let block = from..(from + BLOCK).min(range.end);
                 let score = |(place, client): (usize, &usize)| {
-                    let written = writing.ratios(place, &units, block.clone());
-                    let read = reading.ratios(place, &reads, block.clone());
-                    Scores::new(&shares, *client, written, read)
+                    let (written, read) = curves.ln_ratios(place, &units.events, block.clone());
+                    let own = Client {
+                        dummies: shares.dummies[client % profiles],
+                        shares: &shares,
+                        shapes: &self.plan.shapes,
+                        profile: client % profiles,
+                    };
+                    own.scores(&units, block.clone(), written, &read)
                 };
                 let scores: Vec<Scores> = clients.iter().enumerate().map(score).collect();
-                for (sum, &(writer, reader)) in sums.iter_mut().zip(&self.pairs.places) {
-                    *sum += sum_ln_ratios(shares.flow, &scores[writer], &scores[reader]);
-                }
+                sums.add_block(&scores, &units.deposits[block], &self.pairs.places);
             }
             sums
         });
-        let mut totals = vec![0.0; self.pairs.keys.len()];
-        for part in parts {
-            totals.iter_mut().zip(part).for_each(|(total, sum)| *total += sum);
-        }
-        totals
+        let mut total = Sums::new(clients.len(), self.pairs.keys.len());
+        parts.iter().for_each(|part| total.add(part));
+
+        let deposits: f64 = units.deposits.iter().sum();
+        let evidence = |(&(writer, reader), &[score, likelihood_ratio]): (&(_, _), &[f64; 2])| {
+            let [written, ..]: [f64; 3] = total.clients[writer];
+            let [_, weight, variance]: [f64; 3] = total.clients[reader];
+            let usual = written / deposits;
+            Evidence { score: score - usual * weight, variance, likelihood_ratio }
+        };
+        self.pairs.places.iter().zip(&total.pairs).map(evidence).collect()
     }
 }
 
@@ -262,13 +311,21 @@ impl Linked {
     }
 }
 
+/// The units of a day that have a deposit.
+#[derive(Default)]
+struct Units {
+    events: Moments,
+    deposits: Vec<f64>,
+    shapes: Vec<usize>,
+}
+
 /// The events of many units, on both ways.
 #[derive(Default)]
 struct Moments {
     forward: Vec<Moment>,
     backward: Vec<Moment>,
-    /// Where each unit ends in the lists.
-    ends: Vec<usize>,
+    /// Where the reads of each unit start and end in the lists, after its deposits.
+    reads: Vec<(usize, usize)>,
 }
 
 /// The curves of some clients, on both ways.
@@ -278,12 +335,16 @@ struct Curves<'a> {
 }
 
 impl Moments {
-    fn push<'a>(&mut self, unit: impl Iterator<Item = &'a Linked>) {
-        for event in unit {
-            self.forward.push(Moment::at(Way::Forward.moment(event.arrived)));
-            self.backward.push(Moment::at(Way::Backward.moment(event.answered)));
-        }
-        self.ends.push(self.forward.len());
+    fn push<'a>(&mut self, unit: impl Iterator<Item = &'a Linked> + Clone) {
+        let mut add = |reads: bool| {
+            for event in unit.clone().filter(|event| event.is_read() == reads) {
+                self.forward.push(Moment::at(Way::Forward.moment(event.arrived)));
+                self.backward.push(Moment::at(Way::Backward.moment(event.answered)));
+            }
+            self.forward.len()
+        };
+        let reads = (add(false), add(true));
+        self.reads.push(reads);
     }
 
     fn curves<'a>(&mut self, paths: &'a Paths, clients: &[usize]) -> Curves<'a> {
@@ -295,22 +356,26 @@ impl Moments {
 }
 
 impl Curves<'_> {
-    /// The likelihood ratio of each unit of a block for the client at `place`, with
-    /// ones, which say nothing, up to a multiple of [`GROUP`].
-    fn ratios(&self, place: usize, moments: &Moments, units: std::ops::Range<usize>) -> Vec<f64> {
-        let start = |unit: usize| if unit == 0 { 0 } else { moments.ends[unit - 1] };
-        let sum = |curve: Option<&Curve<'_>>, moments: &[Moment]| {
-            curve.map_or(0.0, |curve| curve.ln_ratios(moments))
+    /// `ln W` and `ln V` of each unit of a block for the client at `place`.
+    fn ln_ratios(
+        &self,
+        place: usize,
+        moments: &Moments,
+        units: std::ops::Range<usize>,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let sum = |curves: &[Curve<'_>], moments: &[Moment]| {
+            curves.get(place).map_or(0.0, |curve| f64::from(curve.ln_ratios(moments)))
         };
-        let (forward, backward) = (self.forward.get(place), self.backward.get(place));
+        let of = |events: std::ops::Range<usize>| {
+            sum(&self.forward, &moments.forward[events.clone()])
+                + sum(&self.backward, &moments.backward[events])
+        };
         let of_unit = |unit: usize| {
-            let events = start(unit)..moments.ends[unit];
-            let ln = sum(forward, &moments.forward[events.clone()])
-                + sum(backward, &moments.backward[events]);
-            f64::from(ln.clamp(-LN_LIMIT, LN_LIMIT)).exp()
+            let start = if unit == 0 { 0 } else { moments.reads[unit - 1].1 };
+            let (reads, end) = moments.reads[unit];
+            (of(start..reads), of(reads..end))
         };
-        let padding = units.len().next_multiple_of(GROUP) - units.len();
-        units.map(of_unit).chain(std::iter::repeat_n(1.0, padding)).collect()
+        units.map(of_unit).unzip()
     }
 }
 
@@ -318,83 +383,181 @@ impl Curves<'_> {
 struct Shares {
     /// One real flow: rho.
     flow: f64,
-    /// The other real flows into a client, or out of it.
-    others: f64,
+    /// The real flows into a client, or out of it.
+    contacts: f64,
+    /// All the dummies.
+    all_dummies: f64,
     /// The dummies of one client, for each profile.
     dummies: Vec<f64>,
+    /// All the real flows.
+    real: f64,
 }
+
+/// No hypothesis is impossible.
+const SMALLEST_SHARE: f64 = 1e-9;
 
 impl Shares {
     fn new(flows: &[Flow], clients: usize, count: usize, real: usize, dummies: &[usize]) -> Self {
         let real_flows = flows.iter().filter(|flow| flow.real).count() as f64;
-        let contacts = real_flows / clients as f64;
-        let flow = real as f64 / real_flows / count as f64;
+        let share = |units: usize| units as f64 / count as f64;
         let of_profile = |(profile, units): (usize, &usize)| {
             let alike = (profile..clients).step_by(dummies.len()).count().max(1);
-            *units as f64 / alike as f64 / count as f64
+            share(*units) / alike as f64
         };
-        let dummies = dummies.iter().enumerate().map(of_profile).collect();
-        Self { flow, others: (contacts - 1.0) * flow, dummies }
+        Self {
+            flow: share(real) / real_flows,
+            contacts: share(real) / clients as f64,
+            all_dummies: share(dummies.iter().sum()),
+            dummies: dummies.iter().enumerate().map(of_profile).collect(),
+            real: share(real),
+        }
     }
+}
+
+/// What the adversary knows of one client.
+struct Client<'a> {
+    shares: &'a Shares,
+    shapes: &'a Learned,
+    profile: usize,
+    dummies: f64,
 }
 
 /// What the units of a block say of one client, as the writer A or the reader X.
 ///
-/// Without the flow A->X a unit has the likelihood ratio
-/// `p0 + p_in V_X + p_out W_A + p_dum (W_X V_X + W_A V_A)`, where `p0` is what the
-/// other shares leave of 1: a part that depends only on A and one only on X.
+/// Without the flow A->X a unit has the likelihood `D`: a part that depends only on
+/// A and one only on X. The lists are filled up to a multiple of [`GROUP`] with units
+/// that say nothing.
 struct Scores {
+    /// `ln W_A`.
+    ln_written: Vec<f64>,
+    /// `W_A - 1`.
     written: Vec<f64>,
-    read: Vec<f64>,
+    /// The part of `D` of A.
     as_writer: Vec<f64>,
+    /// `P_X`: the probability that X reads the unit from a contact.
+    reads: Vec<f64>,
+    /// `rho L_R (V_X - 1)`.
+    read: Vec<f64>,
+    /// The part of `D` of X.
     as_reader: Vec<f64>,
 }
 
-impl Scores {
-    fn new(shares: &Shares, client: usize, written: Vec<f64>, read: Vec<f64>) -> Self {
-        let dummies = shares.dummies[client % shares.dummies.len()];
-        // Each of the two brings half of the 1 from which `p0` is taken.
-        let rest = 0.5 - shares.others - dummies;
-        let part = |(own, other): (&f64, &f64)| rest + own * (shares.others + dummies * other);
-        Self {
-            as_writer: written.iter().zip(&read).map(part).collect(),
-            as_reader: read.iter().zip(&written).map(part).collect(),
-            written,
-            read,
+impl Client<'_> {
+    fn scores(
+        &self,
+        units: &Units,
+        block: std::ops::Range<usize>,
+        ln_written: Vec<f64>,
+        ln_read: &[f64],
+    ) -> Scores {
+        let Self { shares, shapes: Learned { all, of_readers }, profile, dummies } = self;
+        let rest_real = (shares.real - 2.0 * shares.contacts).max(SMALLEST_SHARE);
+        let rest_dummy = (shares.all_dummies - 2.0 * dummies).max(SMALLEST_SHARE);
+        let own = &of_readers[*profile];
+        let size = block.len().next_multiple_of(GROUP);
+        let mut scores = Scores {
+            written: Vec::with_capacity(size),
+            as_writer: Vec::with_capacity(size),
+            reads: Vec::with_capacity(size),
+            read: Vec::with_capacity(size),
+            as_reader: Vec::with_capacity(size),
+            ln_written,
+        };
+        for ((shape, ln_w), ln_v) in units.shapes[block].iter().zip(&scores.ln_written).zip(ln_read)
+        {
+            let w = ln_w.clamp(-LN_LIMIT, LN_LIMIT).exp();
+            let v = ln_v.clamp(-LN_LIMIT, LN_LIMIT).exp();
+            let real = own.share(true, *shape);
+            // Somebody else's unit; half of it goes to each part of D.
+            let rest = all.share(true, *shape) * rest_real + all.share(false, *shape) * rest_dummy;
+            let from_contact = real * shares.contacts * v;
+            let dummy = own.share(false, *shape) * dummies * w * v;
+            scores.reads.push(from_contact / (rest + from_contact + dummy));
+            scores.as_reader.push(rest / 2.0 + from_contact + dummy);
+            scores.read.push(shares.flow * real * (v - 1.0));
+            let to_contact = all.share(true, *shape) * shares.contacts * w;
+            scores.as_writer.push(rest / 2.0 + to_contact + dummy);
+            scores.written.push(w - 1.0);
         }
+        for list in
+            [&mut scores.ln_written, &mut scores.written, &mut scores.reads, &mut scores.read]
+        {
+            list.resize(size, 0.0);
+        }
+        scores.as_writer.resize(size, 1.0);
+        scores.as_reader.resize(size, 1.0);
+        scores
     }
 }
 
-/// The sum over the units of a block of the logarithm of the likelihood ratio
-/// between "the flow A->X exists" and "it does not".
-fn sum_ln_ratios(flow: f64, writer: &Scores, reader: &Scores) -> f64 {
+/// Sums over some units of a day.
+struct Sums {
+    /// For each client those of `ln W`, `P n` and `P² n`.
+    clients: Vec<[f64; 3]>,
+    /// For each pair those of `P_X ln W_A` and of T.
+    pairs: Vec<[f64; 2]>,
+}
+
+impl Sums {
+    fn new(clients: usize, pairs: usize) -> Self {
+        Self { clients: vec![[0.0; 3]; clients], pairs: vec![[0.0; 2]; pairs] }
+    }
+
+    fn add_block(&mut self, scores: &[Scores], deposits: &[f64], places: &[(usize, usize)]) {
+        for (sums, client) in self.clients.iter_mut().zip(scores) {
+            sums[0] += client.ln_written.iter().sum::<f64>();
+            for (reads, deposits) in client.reads.iter().zip(deposits) {
+                sums[1] += reads * deposits;
+                sums[2] += reads * reads * deposits;
+            }
+        }
+        for (sums, &(writer, reader)) in self.pairs.iter_mut().zip(places) {
+            let [score, ratio] = compare(&scores[writer], &scores[reader]);
+            sums[0] += score;
+            sums[1] += ratio;
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        let clients = self.clients.as_flattened_mut().iter_mut();
+        clients.zip(other.clients.as_flattened()).for_each(|(sum, more)| *sum += more);
+        let pairs = self.pairs.as_flattened_mut().iter_mut();
+        pairs.zip(other.pairs.as_flattened()).for_each(|(sum, more)| *sum += more);
+    }
+}
+
+/// The sums over the units of a block of `P_X ln W_A`, and of the logarithm of the
+/// likelihood ratio between "the flow A->X exists" and "it does not".
+fn compare(writer: &Scores, reader: &Scores) -> [f64; 2] {
     /// Up to here two terms of the series give seven digits.
     const SMALL: f64 = 1e-3;
     const LANES: usize = 4;
-    let (written, _) = writer.written.as_chunks::<LANES>();
-    let (read, _) = reader.read.as_chunks::<LANES>();
-    let (as_writer, _) = writer.as_writer.as_chunks::<LANES>();
-    let (as_reader, _) = reader.as_reader.as_chunks::<LANES>();
-    let mut total = 0.0;
-    for from in (0..written.len()).step_by(GROUP / LANES) {
-        let group = from..from + GROUP / LANES;
-        let lanes = written[group.clone()]
-            .iter()
-            .zip(&read[group.clone()])
-            .zip(as_writer[group.clone()].iter().zip(&as_reader[group]));
+    let lanes = |list: &'_ [f64], from: usize| -> [[f64; LANES]; GROUP / LANES] {
+        let mut lanes = [[0.0; LANES]; GROUP / LANES];
+        lanes.as_flattened_mut().copy_from_slice(&list[from..from + GROUP]);
+        lanes
+    };
+    let mut total = [0.0; 2];
+    for from in (0..writer.written.len()).step_by(GROUP) {
+        let (ln_w, p) = (lanes(&writer.ln_written, from), lanes(&reader.reads, from));
+        let (w, v) = (lanes(&writer.written, from), lanes(&reader.read, from));
+        let (a, x) = (lanes(&writer.as_writer, from), lanes(&reader.as_reader, from));
         // Independent sums and no branch: the compiler does several units at a time.
-        let (mut sums, mut squares) = ([0.0; LANES], [0.0; LANES]);
+        let (mut scores, mut sums, mut squares) = ([0.0; LANES], [0.0; LANES], [0.0; LANES]);
         let mut gains = [[0.0; LANES]; GROUP / LANES];
-        for (gain, ((w, v), (a, x))) in gains.iter_mut().zip(lanes) {
+        for row in 0..GROUP / LANES {
             for lane in 0..LANES {
-                gain[lane] = flow * (w[lane] * v[lane] - 1.0) / (a[lane] + x[lane]);
-                sums[lane] += gain[lane];
-                squares[lane] += gain[lane] * gain[lane];
+                let gain = w[row][lane] * v[row][lane] / (a[row][lane] + x[row][lane]);
+                gains[row][lane] = gain;
+                scores[lane] += ln_w[row][lane] * p[row][lane];
+                sums[lane] += gain;
+                squares[lane] += gain * gain;
             }
         }
+        total[0] += scores.iter().sum::<f64>();
         // The sum of the squares is above that of the largest unit.
         let square = squares.iter().sum::<f64>();
-        total += if square <= SMALL * SMALL {
+        total[1] += if square <= SMALL * SMALL {
             sums.iter().sum::<f64>() - square / 2.0
         } else {
             gains.as_flattened().iter().map(|gain| (1.0 + gain).max(RATIO_FLOOR).ln()).sum()
@@ -414,15 +577,16 @@ pub fn rank(scores: &[f64], who: usize) -> f64 {
 /// What the attack gives.
 pub struct Findings {
     pairs: Vec<(ClientId, ClientId)>,
-    totals: Vec<Vec<f64>>,
+    totals: Vec<Vec<Evidence>>,
     /// M1.
     pub ranked: Vec<RankedUnit>,
 }
 
 impl Findings {
-    /// `T_X` of a pair of the plan at the checkpoint of this index.
-    pub fn total(&self, checkpoint: usize, pair: (ClientId, ClientId)) -> f64 {
-        self.pairs.binary_search(&pair).map_or(0.0, |index| self.totals[checkpoint][index])
+    /// The statistics of a pair of the plan at the checkpoint of this index.
+    pub fn statistics(&self, checkpoint: usize, pair: (ClientId, ClientId)) -> Both<f64> {
+        let index = self.pairs.binary_search(&pair).ok();
+        index.map_or_else(Both::default, |index| self.totals[checkpoint][index].statistics())
     }
 }
 
@@ -437,8 +601,11 @@ pub struct Trial {
     pub stranger: ClientId,
 }
 
-/// The strangers of each client, in an order common to all: those chosen for two
-/// writers are nearly the same, and their likelihood is computed once.
+/// Strangers for each writer, at most.
+pub const STRANGERS: usize = 50;
+
+/// The strangers of each client, in an order common to all: those of two writers are
+/// nearly the same, and their likelihood is computed once.
 pub struct Strangers {
     order: Vec<ClientId>,
     contacts: BTreeSet<(ClientId, ClientId)>,
@@ -453,25 +620,26 @@ impl Strangers {
         Self { order, contacts: real.map(|flow| (flow.writer, flow.reader)).collect() }
     }
 
-    /// Clients that `writer` does not write to, except itself.
+    /// At most [`STRANGERS`] clients that `writer` does not write to, except itself.
     pub fn of(&self, writer: ClientId) -> impl Iterator<Item = ClientId> {
         let stranger =
             move |other: &ClientId| *other != writer && !self.contacts.contains(&(writer, *other));
-        self.order.iter().copied().filter(stranger)
+        self.order.iter().copied().filter(stranger).take(STRANGERS)
     }
 
-    /// `count` trials; none if the world has no contacts or not enough strangers.
+    /// At most `count` trials, on different pairs of a writer and its contact, but no
+    /// more than half of those pairs. None if a writer has not enough strangers.
     pub fn trials(&self, count: u32, null: bool, seed: u64) -> Vec<Trial> {
         let mut rng = stream(seed, 0, 2);
-        let contacts: Vec<_> = self.contacts.iter().copied().collect();
-        let trial = |_| {
-            // All clients have as many contacts: a uniform contact has a uniform writer.
-            let &(writer, contact) = contacts.get(rng.random_range(0..contacts.len().max(1)))?;
+        let mut contacts: Vec<_> = self.contacts.iter().copied().collect();
+        contacts.shuffle(&mut rng);
+        contacts.truncate((contacts.len() / 2).min(count as usize));
+        let trial = |(writer, contact)| {
             let mut strangers: Vec<ClientId> = self.of(writer).collect();
             let (chosen, _) = strangers.partial_shuffle(&mut rng, 2);
             let candidate = if null { *chosen.get(1)? } else { contact };
             Some(Trial { writer, candidate, stranger: *chosen.first()? })
         };
-        (0..count).map_while(trial).collect()
+        contacts.into_iter().map_while(trial).collect()
     }
 }

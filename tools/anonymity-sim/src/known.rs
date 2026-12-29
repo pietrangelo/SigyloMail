@@ -3,16 +3,19 @@
 use rand::{RngExt, rngs::ChaCha8Rng, seq::SliceRandom};
 
 use crate::{
-    adversary::{Challenge, Game, Level, Linking, contact_game},
-    attack::rank,
-    clients::hold,
+    adversary::{
+        Advantage, Both, Challenge, Game, Level, Linking, Shapes, contact_game, student_quantile,
+    },
+    attack::{Plan, rank},
+    clients::{Population, hold},
     delay::RouteDelay,
     parallel,
     profile::Profile,
-    random::{exponential, poisson, stream},
-    report::{Run, run},
+    random::{derive, exponential, poisson, stream},
+    report::{Run, attack_world, run},
+    shapes::Learned,
     sums::{Paths, sum_at},
-    world::{ClientId, DAY_S, Gateway, LinkFrame, Online, WorldConfig, simulate},
+    world::{ClientId, ConfigError, DAY_S, Gateway, LinkFrame, Online, WorldConfig, simulate},
 };
 
 /// The increasing times of a Poisson process, from zero to `end`.
@@ -266,9 +269,10 @@ pub fn one_pair_ranks(clients: usize, reads: usize, repeats: usize, seed: u64) -
     let gateway = Gateway(0);
     // Half of the frames go through the watched gateway.
     let per_s = (profile.deposits_per_day + profile.reads_per_day) / 2.0 / DAY_S;
+    let everyone: Vec<usize> = (0..clients).collect();
     parallel::map(repeats, |repeat| {
         let mut rng = stream(seed, 0, repeat as u64);
-        let mut paths = Paths::new(vec![law; clients], true);
+        let mut paths = Paths::new(vec![law; clients], true, 1.0);
         // The reader is the first client.
         let mut of_reader = Vec::new();
         for client in (0..clients as u32).map(ClientId) {
@@ -285,7 +289,7 @@ pub fn one_pair_ranks(clients: usize, reads: usize, repeats: usize, seed: u64) -
         }
         paths.sort();
         let (linked, _) = of_reader.partial_shuffle(&mut rng, reads);
-        rank(&paths.scores(linked.iter().copied()), 0)
+        rank(&paths.scores(&everyone, linked.iter().copied()), 0)
     })
 }
 
@@ -302,9 +306,9 @@ pub struct KnownAnswer {
     pub pass: bool,
 }
 
-/// Checks all nine known answers.
+/// Checks all the known answers.
 pub fn validate(seed: u64) -> Vec<KnownAnswer> {
-    let checks: [fn(u64) -> Vec<KnownAnswer>; 9] = [
+    let checks: [fn(u64) -> Vec<KnownAnswer>; 10] = [
         check_occupancy,
         check_entropy,
         check_route,
@@ -314,16 +318,19 @@ pub fn validate(seed: u64) -> Vec<KnownAnswer> {
         check_extremes,
         check_one_pair,
         check_repeatable,
+        check_reference,
     ];
-    let numbered = (1..).zip(checks);
-    numbered
-        .flat_map(|(number, check)| {
-            check(seed).into_iter().map(move |answer| KnownAnswer {
-                name: format!("{number}. {}", answer.name),
-                ..answer
-            })
-        })
-        .collect()
+    // The last ones are the longest: they start first.
+    let mut answers = parallel::map(checks.len(), |index| {
+        let number = checks.len() - index;
+        let numbered = |answer: KnownAnswer| KnownAnswer {
+            name: format!("{number}. {}", answer.name),
+            ..answer
+        };
+        checks[number - 1](seed).into_iter().map(numbered).collect::<Vec<_>>()
+    });
+    answers.reverse();
+    answers.into_iter().flatten().collect()
 }
 
 /// `measured` within `tolerance` of `expected`.
@@ -407,42 +414,154 @@ fn check_separation(seed: u64) -> Vec<KnownAnswer> {
 }
 
 fn check_extremes(seed: u64) -> Vec<KnownAnswer> {
-    let play = |profile: Profile, level, challenge, days| {
-        let config = WorldConfig {
-            profile,
-            clients: 40,
-            contacts: 5,
-            messages_per_day: 2.0,
-            days,
-            online: Online::Always,
-        };
+    const WORLDS: u64 = 6;
+    let play = |profile: Profile, level, challenge, days| -> Vec<Both<Advantage>> {
+        let config = small_world(profile, 40, days);
         let game =
-            Game { level, linking: Linking::Slot, challenge, trials: 200, after_days: vec![days] };
-        let simulation = simulate(&config, seed).ok()?;
-        contact_game(&simulation, &game, RouteDelay::of(&profile), seed).pop()
+            Game { level, linking: Linking::Slot, challenge, trials: 100, after_days: vec![days] };
+        let route = RouteDelay::of(&profile);
+        let Ok(shapes) = Shapes::learn(&config, level, game.linking, derive(seed, 1, 0)) else {
+            return Vec::new();
+        };
+        let world = |world: usize| {
+            let seed = derive(seed, 0, world as u64);
+            let simulation = simulate(&config, seed).ok()?;
+            contact_game(&simulation, &game, route, &shapes, seed).pop()
+        };
+        parallel::map(WORLDS as usize, world).into_iter().flatten().collect()
     };
     let null = play(Profile::CURRENT, Level::AllEdges, Challenge::Stranger, 1);
     let bare = play(Profile::NO_PROTECTION, Level::LinksAndMailboxes, Challenge::Contact, 7);
-    let shown = |outcome: Option<crate::adversary::Advantage>| {
-        outcome.map_or_else(String::new, |outcome| {
-            let (low, high) = outcome.interval();
-            format!("{:.3} [{low:.3}, {high:.3}]", outcome.value())
-        })
-    };
-    vec![
+    let coin = |name: &str, statistic: fn(&Both<Advantage>) -> Advantage| {
+        let worlds: Vec<f64> = null.iter().map(|world| statistic(world).value()).collect();
+        let (mean, reach) = mean_and_reach(&worlds, 0.999);
         KnownAnswer {
-            name: "Advantage between two strangers, 1 day".to_owned(),
-            expected: "95% interval contains 0 (19 seeds in 20)".to_owned(),
-            measured: shown(null),
-            pass: null.is_some_and(|o| o.interval().0 <= 0.0 && o.interval().1 >= 0.0),
-        },
+            name: format!("Advantage between two strangers, 1 day, {name}"),
+            expected: "99.9% interval contains 0".to_owned(),
+            measured: format!("{mean:.3} ± {reach:.3}"),
+            pass: mean.abs() <= reach,
+        }
+    };
+    let bare: Vec<f64> = bare.iter().map(|world| world.headline().value()).collect();
+    let (mean, _) = mean_and_reach(&bare, 0.95);
+    vec![
+        coin("log score", |both| both.log_score),
+        coin("likelihood ratio", |both| both.likelihood_ratio),
         KnownAnswer {
             name: "Advantage without mixing or cover, 7 days".to_owned(),
             expected: "above 0.95".to_owned(),
-            measured: shown(bare),
-            pass: bare.is_some_and(|o| o.value() > 0.95),
+            measured: format!("{mean:.3}"),
+            pass: mean > 0.95,
         },
     ]
+}
+
+/// The usual world, always online.
+fn small_world(profile: Profile, clients: usize, days: u32) -> WorldConfig {
+    WorldConfig {
+        profile,
+        clients,
+        contacts: 5,
+        messages_per_day: 2.0,
+        days,
+        online: Online::Always,
+    }
+}
+
+/// The mean of independent worlds, and half of its Student interval.
+fn mean_and_reach(worlds: &[f64], inside: f64) -> (f64, f64) {
+    let (mean, variance) = spread(worlds);
+    let freedom = worlds.len().saturating_sub(1).max(1);
+    // `spread` divides by the number of worlds, the estimate by the freedom.
+    (mean, student_quantile(inside, freedom) * (variance / freedom as f64).sqrt())
+}
+
+/// The advantages an independent NumPy program finds on 50 clients in 30 days, for
+/// whoever sees all the edges, with half of their 95% interval over 6 worlds.
+///
+/// Those without cover came without an interval: theirs is that of the standard
+/// deviation from world to world, 0.031 and 0.003, that the same program has in 7 days.
+fn check_reference(seed: u64) -> Vec<KnownAnswer> {
+    const WORLDS: usize = 12;
+    let no_cover = Profile { cover: false, ..Profile::CURRENT };
+    type Case = (&'static str, Profile, Linking, Both<Option<(f64, f64)>>);
+    let cases: [Case; 4] = [
+        (
+            "current, flow day",
+            Profile::CURRENT,
+            Linking::FlowDay,
+            Both { log_score: Some((0.261, 0.012)), likelihood_ratio: Some((0.156, 0.012)) },
+        ),
+        (
+            "no cover, flow day",
+            no_cover,
+            Linking::FlowDay,
+            Both { log_score: Some((0.934, 0.033)), likelihood_ratio: Some((1.0, 0.003)) },
+        ),
+        (
+            "current, slot",
+            Profile::CURRENT,
+            Linking::Slot,
+            Both { log_score: Some((0.074, 0.0385)), likelihood_ratio: None },
+        ),
+        (
+            "no cover, slot",
+            no_cover,
+            Linking::Slot,
+            Both { log_score: Some((0.781, 0.033)), likelihood_ratio: None },
+        ),
+    ];
+    let worlds = parallel::map(cases.len() * WORLDS, |index| {
+        let (_, profile, linking, _) = cases[index / WORLDS];
+        reference_world(profile, linking, seed, (index % WORLDS) as u64).ok()
+    });
+    let mut answers = Vec::new();
+    for ((name, _, _, expected), worlds) in cases.iter().zip(worlds.chunks(WORLDS)) {
+        let mut check =
+            |statistic: &str, expected: Option<(f64, f64)>, of: fn(&Both<f64>) -> f64| {
+                let Some((expected, reach)) = expected else { return };
+                let values: Vec<f64> = worlds.iter().flatten().map(of).collect();
+                let (mean, own_reach) = mean_and_reach(&values, 0.95);
+                answers.push(KnownAnswer {
+                    name: format!("NumPy program, {name}, 30 days, {statistic}"),
+                    expected: format!("{expected:.3} ± {reach:.3}, and that of the measure"),
+                    measured: format!("{mean:.3} ± {own_reach:.3}"),
+                    pass: (mean - expected).abs() <= reach.hypot(own_reach),
+                });
+            };
+        check("log score", expected.log_score, |both| both.log_score);
+        check("likelihood ratio", expected.likelihood_ratio, |both| both.likelihood_ratio);
+    }
+    answers
+}
+
+/// How often a contact beats a stranger of the same writer, over all the strangers of
+/// half of the pairs of contacts, as an advantage.
+fn reference_world(
+    profile: Profile,
+    linking: Linking,
+    seed: u64,
+    world: u64,
+) -> Result<Both<f64>, ConfigError> {
+    let config = small_world(profile, 50, 30);
+    let population = Population { config, other: None };
+    let level = Level::AllEdges;
+    let plan = Plan {
+        level,
+        linking,
+        days: config.days,
+        after_days: vec![config.days],
+        pairs: Vec::new(),
+        ranked_units: 0,
+        shapes: Learned::new(&population, level, linking, derive(seed, 3, world))?,
+        seed: derive(seed, 1, world),
+    };
+    let found = attack_world(&population, derive(seed, 0, world), plan, u32::MAX)?;
+    let strangers = (config.clients - 1 - config.contacts) as f64;
+    Ok(found.contact_ranks.map(|ranks| {
+        let mean = ranks.iter().sum::<f64>() / ranks.len() as f64;
+        1.0 - 2.0 * (mean - 1.0) / strangers
+    }))
 }
 
 fn check_one_pair(seed: u64) -> Vec<KnownAnswer> {

@@ -14,9 +14,11 @@ const STEPS_PER_HOP: f64 = 12.0;
 /// Below this share of the peak a sum is only what rounding left behind.
 const ROUNDING: f64 = 1e-12;
 
-/// ln(F_k / F), floored; the floor also if no client explains the moment.
-pub fn ln_ratio(own: f64, mean: f64) -> f64 {
-    if mean > 0.0 { (own / mean).max(RATIO_FLOOR).ln() } else { RATIO_FLOOR.ln() }
+/// ln(F_k / F), floored; the floor also if no client explains the moment. The part
+/// of the frames that is not `seen` could come from anyone: its ratio is 1.
+fn ln_ratio(own: f64, mean: f64, seen: f64) -> f64 {
+    let ratio = if mean > 0.0 { (own / mean).max(RATIO_FLOOR) } else { RATIO_FLOOR };
+    (1.0 - seen + seen * ratio).ln()
 }
 
 /// The times at which the frames of each client leave, and those at which the
@@ -27,6 +29,8 @@ pub struct Paths {
     sends: Vec<Vec<f64>>,
     /// Minus the arrival times, if the adversary sees them.
     returns: Option<Vec<Vec<f64>>>,
+    /// Share of the frames of a client that is here.
+    seen: f64,
 }
 
 /// One of the two ways of a frame.
@@ -40,9 +44,9 @@ pub enum Way {
 
 impl Paths {
     /// No frames yet, for one client per law.
-    pub fn new(laws: Vec<RouteDelay>, returns: bool) -> Self {
+    pub fn new(laws: Vec<RouteDelay>, returns: bool, seen: f64) -> Self {
         let none = vec![Vec::new(); laws.len()];
-        Self { laws, returns: returns.then(|| none.clone()), sends: none }
+        Self { laws, returns: returns.then(|| none.clone()), sends: none, seen }
     }
 
     /// Number of clients.
@@ -97,24 +101,27 @@ impl Paths {
         }
     }
 
-    /// For each client ln(F_k(t) / F(t)), without a grid; zero for a way unseen.
-    pub fn ln_ratios(&self, way: Way, time: f64) -> Vec<f64> {
-        let Some(paths) = self.way(way) else { return vec![0.0; self.laws.len()] };
+    /// For each of `clients` ln(F_k(t) / F(t)), without a grid, with F their mean;
+    /// zero for a way unseen.
+    pub fn ln_ratios(&self, way: Way, clients: &[usize], time: f64) -> Vec<f64> {
+        let Some(paths) = self.way(way) else { return vec![0.0; clients.len()] };
         let time = way.moment(time);
-        let sums: Vec<f64> =
-            paths.iter().zip(&self.laws).map(|(path, law)| sum_at(path, law, time)).collect();
+        let sums: Vec<f64> = clients
+            .iter()
+            .map(|client| sum_at(&paths[*client], &self.laws[*client], time))
+            .collect();
         let mean = sums.iter().sum::<f64>() / sums.len() as f64;
-        sums.into_iter().map(|own| ln_ratio(own, mean)).collect()
+        sums.into_iter().map(|own| ln_ratio(own, mean, self.seen)).collect()
     }
 
-    /// The score of every client for events that `(arrived, answered)`.
-    pub fn scores(&self, events: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
-        let mut scores = vec![0.0; self.laws.len()];
+    /// The score of each of `clients` for events that `(arrived, answered)`.
+    pub fn scores(&self, clients: &[usize], events: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
+        let mut scores = vec![0.0; clients.len()];
         for (arrived, answered) in events {
-            for ratios in
-                [self.ln_ratios(Way::Forward, arrived), self.ln_ratios(Way::Backward, answered)]
-            {
-                scores.iter_mut().zip(ratios).for_each(|(score, ratio)| *score += ratio);
+            let forward = self.ln_ratios(Way::Forward, clients, arrived);
+            let backward = self.ln_ratios(Way::Backward, clients, answered);
+            for (score, ratios) in scores.iter_mut().zip(forward.iter().zip(backward)) {
+                *score += ratios.0 + ratios.1;
             }
         }
         scores
@@ -127,20 +134,17 @@ impl Paths {
         let grid = Grid::over(moments, &self.laws);
         self.explain(paths, &grid, moments);
         let sparse = moments.len() < grid.cells;
+        let seen = self.seen;
         parallel::map(clients.len(), |index| {
             let (path, law) = (&paths[clients[index]], &self.laws[clients[index]]);
             if sparse {
-                return Curve::Exact { path, law };
+                return Curve { seen, values: Values::Exact { path, law } };
             }
             let sums = grid.sums(law, [path.as_slice()]);
             // A cell without explanation is far below any floor, but finite: its
             // neighbours are read together with it.
-            Curve::Sampled {
-                ln: sums
-                    .iter()
-                    .map(|sum| sum.max(f64::from(f32::MIN_POSITIVE)).ln() as f32)
-                    .collect(),
-            }
+            let ln = |sum: f64| sum.max(f64::from(f32::MIN_POSITIVE)).ln() as f32;
+            Curve { seen, values: Values::Sampled { ln: sums.into_iter().map(ln).collect() } }
         })
     }
 
@@ -226,38 +230,41 @@ impl Moment {
 }
 
 /// F_k of one client, ready for many moments.
-pub enum Curve<'a> {
-    /// Term by term: for few moments.
-    Exact {
-        /// When the frames left.
-        path: &'a [f64],
-        /// The law of the delay.
-        law: &'a RouteDelay,
-    },
+pub struct Curve<'a> {
+    /// Share of the frames that it is made of.
+    seen: f64,
+    values: Values<'a>,
+}
+
+enum Values<'a> {
+    /// Term by term, from the times at which the frames left: for few moments.
+    Exact { path: &'a [f64], law: &'a RouteDelay },
     /// The logarithm on a grid: for many moments.
-    Sampled {
-        /// The samples.
-        ln: Vec<f32>,
-    },
+    Sampled { ln: Vec<f32> },
 }
 
 impl Curve<'_> {
     /// The sum over the moments of ln(F_k(t) / F(t)), each floored.
     pub fn ln_ratios(&self, moments: &[Moment]) -> f32 {
-        let floor = RATIO_FLOOR.ln() as f32;
-        match self {
-            Self::Exact { path, law } => moments
-                .iter()
-                .map(|m| (sum_at(path, law, m.time).ln() as f32 - m.ln_mean).max(floor))
-                .sum(),
-            Self::Sampled { ln } => moments
-                .iter()
-                .map(|m| {
-                    let (before, after) = (ln[m.cell as usize], ln[m.cell as usize + 1]);
-                    (before + (after - before) * m.share - m.ln_mean).max(floor)
-                })
-                .sum(),
+        match &self.values {
+            Values::Exact { path, law } => {
+                self.sum(moments, |m| sum_at(path, law, m.time).ln() as f32)
+            }
+            Values::Sampled { ln } => self.sum(moments, |m| {
+                let (before, after) = (ln[m.cell as usize], ln[m.cell as usize + 1]);
+                before + (after - before) * m.share
+            }),
         }
+    }
+
+    fn sum(&self, moments: &[Moment], ln: impl Fn(&Moment) -> f32) -> f32 {
+        let floor = RATIO_FLOOR.ln() as f32;
+        let ratios = moments.iter().map(|m| (ln(m) - m.ln_mean).max(floor));
+        if self.seen == 1.0 {
+            return ratios.sum();
+        }
+        let seen = self.seen as f32;
+        ratios.map(|ratio| (1.0 - seen + seen * ratio.exp()).ln()).sum()
     }
 }
 
@@ -352,7 +359,7 @@ mod tests {
     fn the_grid_agrees_with_the_sum_term_by_term() {
         for hop in [1.0, 60.0, 240.0] {
             let laws = vec![RouteDelay::new(hop, 9.0 * hop); 3];
-            let mut paths = Paths::new(laws, true);
+            let mut paths = Paths::new(laws, true, 1.0);
             let mut rng = stream(1, 0, 0);
             for path in paths.sends.iter_mut().chain(paths.returns.iter_mut().flatten()) {
                 let mut time = -4000.0;
@@ -366,9 +373,9 @@ mod tests {
                 let mut moments: Vec<Moment> =
                     times.iter().map(|time| Moment::at(way.moment(*time))).collect();
                 let curves = paths.curves(way, &[0, 1, 2], &mut moments);
-                assert!(matches!(curves[0], Curve::Sampled { .. }));
+                assert!(matches!(curves[0].values, Values::Sampled { .. }));
                 for (moment, time) in moments.iter().zip(&times).step_by(997) {
-                    let exact = paths.ln_ratios(way, *time);
+                    let exact = paths.ln_ratios(way, &[0, 1, 2], *time);
                     for (curve, exact) in curves.iter().zip(exact) {
                         let sampled = f64::from(curve.ln_ratios(&[*moment]));
                         let gap = (sampled.exp() - exact.exp()).abs();

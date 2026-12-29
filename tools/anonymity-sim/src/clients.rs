@@ -69,6 +69,11 @@ impl Population {
         }
     }
 
+    /// How many profiles there are: client `k` has the one of number `k % profiles`.
+    pub fn profiles(&self) -> usize {
+        1 + usize::from(self.other.is_some())
+    }
+
     /// The delay law of each client.
     pub fn laws(&self) -> Vec<RouteDelay> {
         (0..self.config.clients).map(|client| RouteDelay::of(self.profile(client))).collect()
@@ -652,12 +657,16 @@ impl World {
         let lead = until + self.lead_s;
         parallel::for_each_mut(&mut self.writers, |w| w.advance(lead, of(&w.road)));
         for placed in self.writers.iter_mut().flat_map(|writer| writer.placed.drain(..)) {
-            let day = self.shelves[placed.flow.0 as usize].entry(placed.at.day).or_default();
+            let shelf = &mut self.shelves[placed.flow.0 as usize];
             if placed.replica == 0 {
                 // The writer numbers the messages of a day from zero, without gaps.
-                day.push(Stored { arrived: [f64::INFINITY; 2], message: placed.message });
+                let stored =
+                    Stored { arrived: [placed.arrived, f64::INFINITY], message: placed.message };
+                shelf.entry(placed.at.day).or_default().push(stored);
+            } else if let Some(day) = shelf.get_mut(&placed.at.day) {
+                // After long offline the reader may have closed the day: nobody reads it.
+                day[placed.at.number as usize].arrived[1] = placed.arrived;
             }
-            day[placed.at.number as usize].arrived[usize::from(placed.replica)] = placed.arrived;
         }
 
         let shelves = &self.shelves;
@@ -700,11 +709,6 @@ impl World {
     /// All flows, real and dummy.
     pub fn flows(&self) -> &[Flow] {
         &self.flows
-    }
-
-    /// Real messages.
-    pub fn messages(&self) -> &[Message] {
-        &self.messages
     }
 
     /// The truth, without the events.

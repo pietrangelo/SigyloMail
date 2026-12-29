@@ -30,8 +30,10 @@ world:
   --mean-online <s>       mean length of a period online (7200)
   --split <name>          profile of half of the clients
 attack:
-  --trials <n>            trials of each metric in each world (200)
-  --worlds <n>            independent worlds (1)
+  --trials <n>            trials of each metric in each world (100), at most half
+                          of its pairs of contacts
+  --worlds <n>            independent worlds (6)
+  --jobs <n>              worlds at the same time (as many as fit in memory)
   --after <d,d,...>       days after which to guess, besides the last (1,7,30)
   --level <l,l,...>       links, edges, pair (all)
   --linkage <l,l,...>     slot, flow-day (both)
@@ -116,7 +118,7 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
         profile: scenario(required("--scenario")?)?,
         clients: 500,
         days: 7,
-        trials: 200,
+        trials: 100,
         seed: parse("--seed", required("--seed")?)?,
     });
     let (mut online_fraction, mut mean_online_s) = (1.0, 7200.0);
@@ -134,6 +136,7 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
             "--split" => study.split = Some(scenario(value)?),
             "--trials" => study.trials = parse(name, value)?,
             "--worlds" => study.worlds = parse(name, value)?,
+            "--jobs" => study.jobs = Some(parse(name, value)?),
             "--after" => study.after_days = list(name, value, |day| day.parse().ok())?,
             "--level" => study.levels = list(name, value, level)?,
             "--linkage" => study.linkings = list(name, value, linking)?,

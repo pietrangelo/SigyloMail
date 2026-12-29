@@ -21,5 +21,6 @@ mod parallel;
 pub mod profile;
 mod random;
 pub mod report;
+mod shapes;
 mod sums;
 pub mod world;

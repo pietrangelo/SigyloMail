@@ -9,7 +9,7 @@
 )]
 
 use anonymity_sim::{
-    adversary::{Challenge, Game, Level, Linking, contact_game},
+    adversary::{Both, Challenge, Game, Level, Linking, Shapes, contact_game, student_interval},
     delay::RouteDelay,
     known::{
         Disclosure, dummy_error_ratio, event_separation, mix_entropy, mix_occupancy, one_pair_ranks,
@@ -187,21 +187,28 @@ mod adversary {
             level: Level::AllEdges,
             linking: Linking::Slot,
             challenge: Challenge::Stranger,
-            trials: 200,
+            trials: 100,
             after_days: vec![1],
         };
-        let around_zero = |seed: &u64| {
-            let simulation = simulate(&config, *seed).unwrap();
-            let route = RouteDelay::of(&config.profile);
-            let outcome = contact_game(&simulation, &game, route, *seed);
+        let route = RouteDelay::of(&config.profile);
+        let shapes = Shapes::learn(&config, game.level, game.linking, 99).unwrap();
+        let worlds = (1..=6).map(|seed| {
+            let simulation = simulate(&config, seed).unwrap();
+            let outcome = contact_game(&simulation, &game, route, &shapes, seed);
             assert_eq!(outcome.len(), 1);
-            assert_eq!(outcome[0].trials, 200);
-            let (low, high) = outcome[0].interval();
+            assert_eq!(outcome[0].log_score.trials, 100);
+            [outcome[0].log_score.value(), outcome[0].likelihood_ratio.value()]
+        });
+        let worlds: Vec<[f64; 2]> = worlds.collect();
+        for statistic in [0, 1] {
+            let values: Vec<f64> = worlds.iter().map(|world| world[statistic]).collect();
+            let (low, high) = student_interval(&values).unwrap();
             assert!(low < high);
-            low <= 0.0 && 0.0 <= high
-        };
-        // One 95% interval in twenty misses zero by chance: two misses in three do not happen.
-        assert!([1, 2, 3].iter().filter(|seed| around_zero(seed)).count() >= 2);
+            // From 95% to 99.9%, with 5 degrees of freedom: a fair coin must not fail here.
+            let reach = (high - low) / 2.0 * 6.869 / 2.571;
+            let middle = (low + high) / 2.0;
+            assert!(middle.abs() <= reach, "statistic {statistic}: {values:?}");
+        }
     }
 
     #[test]
@@ -218,11 +225,14 @@ mod adversary {
             level: Level::LinksAndMailboxes,
             linking: Linking::Slot,
             challenge: Challenge::Contact,
-            trials: 200,
+            trials: 100,
             after_days: vec![1, 7],
         };
         let simulation = simulate(&config, 4).unwrap();
-        let outcome = contact_game(&simulation, &game, RouteDelay::of(&config.profile), 4);
+        let shapes = Shapes::learn(&config, game.level, game.linking, 99).unwrap();
+        let route = RouteDelay::of(&config.profile);
+        let outcome = contact_game(&simulation, &game, route, &shapes, 4);
+        let outcome: Vec<_> = outcome.iter().map(Both::headline).collect();
         assert_eq!(outcome.iter().map(|o| o.days).collect::<Vec<_>>(), [1, 7]);
         assert!(outcome[1].value() > 0.95, "{outcome:?}");
     }

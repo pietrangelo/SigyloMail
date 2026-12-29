@@ -4,10 +4,13 @@
 
 use rand::RngExt;
 
+pub use crate::shapes::{SHAPES, Shapes, shape};
+
 use crate::{
     attack::{Attack, Findings, Plan, Strangers, Trial, rank},
     delay::RouteDelay,
     random::stream,
+    shapes::Learned,
     sums::{Paths, Way},
     world::{
         ClientId, Command, DAY_S, Gateway, LinkFrame, MailboxId, Simulation, Trace, UnitId, Units,
@@ -45,6 +48,11 @@ impl Level {
     pub(crate) fn sees_returns(self) -> bool {
         self != Self::LinksAndMailboxes
     }
+
+    /// The share of the frames of a client that pass by its gateways.
+    pub(crate) fn frames_seen(self) -> f64 {
+        if matches!(self, Self::OnePair { .. }) { 0.5 } else { 1.0 }
+    }
 }
 
 /// Which events the adversary knows to belong together.
@@ -74,6 +82,9 @@ pub struct ObservedEvent {
 pub struct View {
     /// Number of clients.
     pub clients: usize,
+    /// Expected share of the frames of a client among those it sees: 1, or one
+    /// half with one gateway of two. The rest could have been sent by anyone.
+    pub frames_seen: f64,
     /// Send times it sees.
     pub sends: Vec<LinkFrame>,
     /// Arrivals of responses, if it sees them.
@@ -96,6 +107,7 @@ pub fn observe(trace: &Trace, units: &Units, level: Level) -> View {
     let events = trace.events.iter().zip(&units.0);
     View {
         clients: trace.clients,
+        frames_seen: level.frames_seen(),
         sends: seen(&trace.sends),
         returns: level.sees_returns().then(|| seen(&trace.returns)),
         events: events
@@ -114,29 +126,33 @@ pub fn observe(trace: &Trace, units: &Units, level: Level) -> View {
 #[derive(Debug, Clone)]
 pub struct Likelihood {
     paths: Paths,
+    /// All of them.
+    clients: Vec<usize>,
 }
 
 impl Likelihood {
     /// Prepares the scores of every client.
     pub fn new(view: &View, delay: RouteDelay) -> Self {
-        let mut paths = Paths::new(vec![delay; view.clients], view.returns.is_some());
+        let mut paths =
+            Paths::new(vec![delay; view.clients], view.returns.is_some(), view.frames_seen);
         view.sends.iter().for_each(|frame| paths.sent(frame));
         view.returns.iter().flatten().for_each(|frame| paths.returned(frame));
         paths.sort();
-        Self { paths }
+        Self { paths, clients: (0..view.clients).collect() }
     }
 
     /// ln of F_k(t) over its mean on all clients, floored at [`RATIO_FLOOR`]:
     /// how well the frames `client` sent explain an arrival at `time`. If no
-    /// client explains it, it is the floor for all.
+    /// client explains it, it is the floor for all. If the view has only a share `s`
+    /// of the frames, a ratio `r` becomes `1 - s + s * r`.
     pub fn forward(&self, client: ClientId, time: f64) -> f64 {
-        self.paths.ln_ratios(Way::Forward, time)[client.0 as usize]
+        self.paths.ln_ratios(Way::Forward, &self.clients, time)[client.0 as usize]
     }
 
     /// The same for a response that left at `time` and the arrivals of `client`.
     /// Zero if the view has no arrivals.
     pub fn backward(&self, client: ClientId, time: f64) -> f64 {
-        self.paths.ln_ratios(Way::Backward, time)[client.0 as usize]
+        self.paths.ln_ratios(Way::Backward, &self.clients, time)[client.0 as usize]
     }
 
     /// Both directions of one event.
@@ -167,7 +183,8 @@ fn days(simulation: &Simulation) -> u32 {
 }
 
 /// M1: ranks the true reader among all clients, for at most `sample` units of
-/// real flows with at least one read in the view.
+/// real flows with at least one read in the view. With more than 500 clients it
+/// ranks it among 500 of them, and scales the place to all.
 pub fn reader_rank(
     simulation: &Simulation,
     level: Level,
@@ -180,7 +197,8 @@ pub fn reader_rank(
         level,
         linking,
         days: days(simulation),
-        profiles: 1,
+        // Nobody is compared.
+        shapes: Learned::uniform(&Shapes::unknown()),
         after_days: Vec::new(),
         pairs: Vec::new(),
         ranked_units: sample,
@@ -229,20 +247,95 @@ impl Advantage {
     pub fn value(&self) -> f64 {
         2.0 * f64::from(self.right) / f64::from(self.trials.max(1)) - 1.0
     }
+}
 
-    /// Its 95% Wilson interval.
-    pub fn interval(&self) -> (f64, f64) {
-        const Z: f64 = 1.959_963_985;
-        if self.trials == 0 {
-            return (-1.0, 1.0);
-        }
-        let n = f64::from(self.trials);
-        let share = f64::from(self.right) / n;
-        let middle = share + Z * Z / (2.0 * n);
-        let half = Z * (share * (1.0 - share) / n + Z * Z / (4.0 * n * n)).sqrt();
-        let advantage = |x: f64| 2.0 * x / (1.0 + Z * Z / n) - 1.0;
-        (advantage(middle - half), advantage(middle + half))
+/// One value for each of the two statistics on "A writes to X".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Both<T> {
+    /// S: how much better than usual A explains the deposits of the units that X
+    /// seems to read, in standard deviations.
+    pub log_score: T,
+    /// T: the logarithm of the likelihood ratio of "the flow A->X exists".
+    pub likelihood_ratio: T,
+}
+
+impl<T> Both<T> {
+    /// The same function of both.
+    pub(crate) fn map<U>(self, f: impl Fn(T) -> U) -> Both<U> {
+        Both { log_score: f(self.log_score), likelihood_ratio: f(self.likelihood_ratio) }
     }
+}
+
+impl Both<Advantage> {
+    /// That of the better statistic.
+    pub fn headline(&self) -> Advantage {
+        if self.likelihood_ratio.value() > self.log_score.value() {
+            self.likelihood_ratio
+        } else {
+            self.log_score
+        }
+    }
+}
+
+/// The 95% Student interval of the mean of independent worlds; none for fewer than two.
+pub fn student_interval(worlds: &[f64]) -> Option<(f64, f64)> {
+    let freedom = worlds.len().checked_sub(1).filter(|freedom| *freedom > 0)?;
+    let count = worlds.len() as f64;
+    let mean = worlds.iter().sum::<f64>() / count;
+    let variance = worlds.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / freedom as f64;
+    let reach = student_quantile(0.95, freedom) * (variance / count).sqrt();
+    Some((mean - reach, mean + reach))
+}
+
+/// The `t` that a Student variable exceeds, in absolute value, with probability
+/// `1 - inside`.
+pub(crate) fn student_quantile(inside: f64, freedom: usize) -> f64 {
+    let (mut low, mut high) = (0.0, std::f64::consts::FRAC_PI_2);
+    // On the angle of `t`, which is bounded.
+    for _ in 0..60 {
+        let middle = (low + high) / 2.0;
+        if student_inside(middle, freedom) < inside { low = middle } else { high = middle }
+    }
+    low.tan() * (freedom as f64).sqrt()
+}
+
+/// The probability of being within `tan(angle) * sqrt(freedom)` of zero: a finite sum
+/// for whole degrees of freedom (Abramowitz and Stegun, 26.7.3 and 26.7.4).
+fn student_inside(angle: f64, freedom: usize) -> f64 {
+    let (sine, cosine) = angle.sin_cos();
+    let odd = freedom % 2 == 1;
+    let mut term = if odd { sine * cosine } else { sine };
+    let mut sum = 0.0;
+    for power in (2 + usize::from(odd)..=freedom).step_by(2) {
+        sum += term;
+        term *= cosine * cosine * (power - 1) as f64 / power as f64;
+    }
+    if odd { (angle + sum) * std::f64::consts::FRAC_2_PI } else { sum }
+}
+
+/// Both statistics of each pair of a writer A and a reader X, on the whole
+/// simulation. These are the totals that [`contact_game`] and [`contact_rank`] compare.
+pub fn contact_totals(
+    simulation: &Simulation,
+    level: Level,
+    linking: Linking,
+    delay: RouteDelay,
+    shapes: &Shapes,
+    pairs: &[(ClientId, ClientId)],
+) -> Vec<Both<f64>> {
+    let days = days(simulation);
+    let plan = Plan {
+        level,
+        linking,
+        days,
+        shapes: Learned::uniform(shapes),
+        after_days: vec![days],
+        pairs: pairs.to_vec(),
+        ranked_units: 0,
+        seed: 0,
+    };
+    let findings = attack(simulation, delay, plan);
+    pairs.iter().map(|pair| findings.statistics(0, *pair)).collect()
 }
 
 /// Counts the guesses of B at each checkpoint of `after_days`.
@@ -251,36 +344,43 @@ pub(crate) fn play(
     trials: &[Trial],
     after_days: &[u32],
     seed: u64,
-) -> Vec<Advantage> {
+) -> Vec<Both<Advantage>> {
     let mut coin = stream(seed, 0, 3);
-    let mut right = |checkpoint: usize, trial: &Trial| {
-        let candidate = findings.total(checkpoint, (trial.writer, trial.candidate));
-        let stranger = findings.total(checkpoint, (trial.writer, trial.stranger));
-        if candidate == stranger { coin.random() } else { candidate > stranger }
+    let mut outcome = |checkpoint: usize, days: u32, statistic: fn(Both<f64>) -> f64| {
+        let total = |writer, other| statistic(findings.statistics(checkpoint, (writer, other)));
+        let right = trials.iter().filter(|trial| {
+            let candidate = total(trial.writer, trial.candidate);
+            let stranger = total(trial.writer, trial.stranger);
+            if candidate == stranger { coin.random() } else { candidate > stranger }
+        });
+        Advantage { days, trials: trials.len() as u32, right: right.count() as u32 }
     };
-    let outcome = |(checkpoint, days): (usize, &u32)| Advantage {
-        days: *days,
-        trials: trials.len() as u32,
-        right: trials.iter().filter(|trial| right(checkpoint, trial)).count() as u32,
-    };
-    after_days.iter().enumerate().map(outcome).collect()
+    let checkpoints = after_days.iter().enumerate();
+    checkpoints
+        .map(|(checkpoint, days)| Both {
+            log_score: outcome(checkpoint, *days, |both| both.log_score),
+            likelihood_ratio: outcome(checkpoint, *days, |both| both.likelihood_ratio),
+        })
+        .collect()
 }
 
-/// M2: tells the contact B of A from the stranger C. The adversary is given the
-/// expected share of units with a deposit that belong to one real flow.
+/// M2: tells the contact B of A from the stranger C, with each statistic. The
+/// adversary is given the shares of units with a deposit of real and dummy flows.
+/// The trials are at most half of the pairs of a writer and its contact.
 pub fn contact_game(
     simulation: &Simulation,
     game: &Game,
     delay: RouteDelay,
+    shapes: &Shapes,
     seed: u64,
-) -> Vec<Advantage> {
+) -> Vec<Both<Advantage>> {
     let strangers = Strangers::new(simulation.trace.clients, &simulation.truth.flows, seed);
     let trials = strangers.trials(game.trials, game.challenge == Challenge::Stranger, seed);
     let plan = Plan {
         level: game.level,
         linking: game.linking,
         days: days(simulation),
-        profiles: 1,
+        shapes: Learned::uniform(shapes),
         after_days: game.after_days.clone(),
         pairs: trials
             .iter()
@@ -292,12 +392,10 @@ pub fn contact_game(
     play(&attack(simulation, delay, plan), &trials, &game.after_days, seed)
 }
 
-/// Strangers among which M3 ranks a contact, at most.
-const RANKED_STRANGERS: usize = 200;
-
-/// The pairs M3 needs for one trial: first the contact, then the strangers.
+/// The pairs M3 needs for one trial: first the contact, then the strangers. Those of
+/// M2 are among them.
 pub(crate) fn rivals(strangers: &Strangers, trial: &Trial) -> Vec<(ClientId, ClientId)> {
-    let others = strangers.of(trial.writer).take(RANKED_STRANGERS);
+    let others = strangers.of(trial.writer);
     std::iter::once(trial.candidate).chain(others).map(|other| (trial.writer, other)).collect()
 }
 
@@ -307,25 +405,30 @@ pub(crate) fn rank_contacts(
     strangers: &Strangers,
     trials: &[Trial],
     checkpoint: usize,
-) -> Vec<f64> {
-    let place = |trial: &Trial| {
+) -> Both<Vec<f64>> {
+    let place = |trial: &Trial, statistic: fn(Both<f64>) -> f64| {
         let pairs = rivals(strangers, trial).into_iter();
-        let totals: Vec<f64> = pairs.map(|pair| findings.total(checkpoint, pair)).collect();
-        rank(&totals, 0)
+        let totals = pairs.map(|pair| statistic(findings.statistics(checkpoint, pair)));
+        rank(&totals.collect::<Vec<f64>>(), 0)
     };
-    trials.iter().map(place).collect()
+    Both {
+        log_score: trials.iter().map(|t| place(t, |both| both.log_score)).collect(),
+        likelihood_ratio: trials.iter().map(|t| place(t, |both| both.likelihood_ratio)).collect(),
+    }
 }
 
-/// M3: rank of a contact B of A among at most 200 strangers of A, for `trials`
-/// pairs. Ties share the mean of their places.
+/// M3: rank of a contact B of A among at most 50 strangers of A, for `trials`
+/// pairs but at most half of them, with each statistic. Ties share the mean of
+/// their places.
 pub fn contact_rank(
     simulation: &Simulation,
     level: Level,
     linking: Linking,
     delay: RouteDelay,
+    shapes: &Shapes,
     trials: u32,
     seed: u64,
-) -> Vec<f64> {
+) -> Both<Vec<f64>> {
     let strangers = Strangers::new(simulation.trace.clients, &simulation.truth.flows, seed);
     let trials = strangers.trials(trials, false, seed);
     let days = days(simulation);
@@ -333,7 +436,7 @@ pub fn contact_rank(
         level,
         linking,
         days,
-        profiles: 1,
+        shapes: Learned::uniform(shapes),
         after_days: vec![days],
         pairs: trials.iter().flat_map(|trial| rivals(&strangers, trial)).collect(),
         ranked_units: 0,

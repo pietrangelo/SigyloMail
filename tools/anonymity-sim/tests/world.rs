@@ -204,6 +204,29 @@ fn messages_written_offline_are_queued_and_sent_later() {
 }
 
 #[test]
+fn a_replica_for_a_day_already_closed_is_stored_and_never_read() {
+    let online = Online::Sessions { online_fraction: 0.1, mean_online_s: 2.0 * HOUR_S };
+    let simulation = run(&WorldConfig { clients: 40, days: 10, online, ..config() }, 24);
+    // When each reader leaves each day of each flow behind.
+    let mut closed: BTreeMap<_, f64> = BTreeMap::new();
+    let events = || simulation.trace.events.iter().zip(&simulation.truth.events);
+    for (_, truth) in events().filter(|(seen, _)| seen.command == Command::Fetch) {
+        for day in 0..truth.day {
+            let first = closed.entry((truth.flow, day)).or_insert(f64::INFINITY);
+            *first = first.min(truth.sent);
+        }
+    }
+    let close = |truth: &EventTruth| closed.get(&(truth.flow, truth.day)).copied();
+    let late = events().filter(|(seen, truth)| {
+        seen.command == Command::Deposit && close(truth).is_some_and(|time| seen.arrived > time)
+    });
+    assert!(late.count() > 0, "no replica came late: the test says nothing");
+    for (_, truth) in events().filter(|(seen, _)| seen.command == Command::Fetch) {
+        assert!(close(truth).is_none_or(|time| truth.sent < time), "{truth:?} reads a closed day");
+    }
+}
+
+#[test]
 fn the_two_replicas_of_a_message_are_in_distinct_mailboxes_and_slots() {
     let simulation = run(&config(), 10);
     let mut replicas: BTreeMap<_, Vec<_>> = BTreeMap::new();
