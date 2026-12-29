@@ -1,6 +1,4 @@
-use thiserror::Error;
-
-use crate::layout::{EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, SENDER_LEAD_SECONDS};
+use super::layout::{EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, SENDER_LEAD_SECONDS};
 
 /// Seconds since the Unix epoch, as told by the caller's clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,7 +77,7 @@ impl EpochWindow {
     }
 
     /// A window for a node that restarted, lost its replay tags and kept its
-    /// keys. `last_opened` is what its [`EpochLog`] holds: without it, the node
+    /// keys. `last_opened` is what its [`EpochLog`](crate::EpochLog) holds: without it, the node
     /// must generate new keys and use [`starting_at`](Self::starting_at).
     ///
     /// It refuses that epoch, those open according to `now`, and all before. The
@@ -114,19 +112,3 @@ impl EpochWindow {
         self.oldest
     }
 }
-
-/// Port: remembers on disk the last epoch a node opened, across restarts.
-pub trait EpochLog {
-    /// Records that every epoch up to `newest` has been open. Success means that
-    /// it would survive a crash.
-    ///
-    /// # Errors
-    ///
-    /// [`EpochLogUnavailable`]: no frame is accepted until it works again.
-    fn record_opened(&mut self, newest: Epoch) -> Result<(), EpochLogUnavailable>;
-}
-
-/// The epoch log could not be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error("epoch log unavailable")]
-pub struct EpochLogUnavailable;

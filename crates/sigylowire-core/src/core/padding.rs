@@ -3,7 +3,7 @@ use std::fmt;
 use subtle::{ConditionallySelectable, ConstantTimeEq, ConstantTimeGreater};
 use thiserror::Error;
 
-use crate::{layout::LENGTH_PREFIX_LEN, plaintext::Plaintext};
+use super::{layout::LENGTH_PREFIX_LEN, plaintext::Plaintext};
 
 /// Why padding failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]

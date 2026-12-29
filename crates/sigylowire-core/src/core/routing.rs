@@ -1,9 +1,9 @@
-use std::{fmt, time::Duration};
+use std::fmt;
 
+use ::core::time::Duration;
 use rand_core::CryptoRng;
-use thiserror::Error;
 
-use crate::{
+use super::{
     epoch::Epoch,
     frame::{Frame, Kind},
     layout::{
@@ -11,85 +11,7 @@ use crate::{
         PAYLOAD_LEN, REQUEST_LEN,
     },
     plaintext::Plaintext,
-    replay::{ReplayError, ReplayGuard, ReplayTag},
 };
-
-/// Port: removes this node's layer of encryption, in two steps.
-///
-/// The replay check sits between them, because the payload may be decrypted only
-/// for a frame that is new. Implementations uphold what the pipeline relies on:
-/// - [`open_header`](Self::open_header) succeeds only if this node's layer is
-///   authentic together with [`Frame::prefix`]. A KEM that decapsulates proves
-///   nothing by itself: only the layer's MAC does;
-/// - the replay tag is derived from the hop's KEM secret. It must not depend on
-///   the header's filler or on the payload, which anyone on the way can change;
-/// - `open_payload` returns [`Action::Deliver`] only if the payload opens with
-///   [`PAYLOAD_CHECK_LEN`](crate::PAYLOAD_CHECK_LEN) zeros. A forwarding hop
-///   cannot check the payload, so it does not have to.
-pub trait FrameOpener {
-    /// What the header yields: routing instructions and payload key. It should
-    /// wipe itself on drop.
-    type Instructions;
-
-    /// Authenticates and decrypts this node's header layer.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthenticationFailed`], without saying which check failed.
-    fn open_header(
-        &self,
-        frame: &Frame<'_>,
-    ) -> Result<Opened<Self::Instructions>, AuthenticationFailed>;
-
-    /// Decrypts one layer of the payload and carries out the instructions.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthenticationFailed`] if this is the last hop and the payload was
-    /// changed on the way.
-    fn open_payload(
-        &self,
-        instructions: Self::Instructions,
-        frame: &Frame<'_>,
-    ) -> Result<Action, AuthenticationFailed>;
-
-    /// Destroys the private keys of every epoch before `oldest`.
-    fn forget_before(&mut self, oldest: Epoch);
-}
-
-/// The frame is not authentic for this node and epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error("authentication failed")]
-pub struct AuthenticationFailed;
-
-/// An authentic header that may still belong to a replay.
-///
-/// Its instructions are out of reach until a [`ReplayGuard`] has registered the
-/// tag, so no caller can go on with a frame and forget the check.
-pub struct Opened<I> {
-    epoch: Epoch,
-    replay_tag: ReplayTag,
-    instructions: I,
-}
-
-impl<I> Opened<I> {
-    /// What a [`FrameOpener`] found. `epoch` is the one just authenticated: a
-    /// tag filed under another epoch would not stop a replay.
-    #[must_use]
-    pub const fn new(epoch: Epoch, replay_tag: ReplayTag, instructions: I) -> Self {
-        Self { epoch, replay_tag, instructions }
-    }
-
-    /// Registers the frame and, if it is new, releases its instructions.
-    ///
-    /// # Errors
-    ///
-    /// The guard's [`ReplayError`]; the instructions are dropped.
-    pub fn accept(self, guard: &mut impl ReplayGuard) -> Result<I, ReplayError> {
-        guard.register(self.epoch, self.replay_tag)?;
-        Ok(self.instructions)
-    }
-}
 
 /// What the routing header asks a node to do.
 pub enum Action {
@@ -152,7 +74,7 @@ impl HopsLeft {
 /// What a forwarding hop found under its layer.
 ///
 /// It is not a frame yet. The pipeline builds the frame, so that no
-/// [`FrameOpener`] can address it to the wrong node or leave old filler in it.
+/// [`FrameOpener`](crate::FrameOpener) can address it to the wrong node or leave old filler in it.
 pub struct Relay {
     /// Where it goes.
     pub next: NodeId,
