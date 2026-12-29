@@ -14,7 +14,7 @@ module slot_mutant_spends_twice {
 /// the day before.
 /// Must break tokenSpentOnce.
 module slot_mutant_spent_forgotten {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 2, MAX_N = 2, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "spent_forgotten_early").* from "./slot_lifecycle"
 }
 
@@ -32,7 +32,8 @@ module slot_mutant_token_first {
     MUTANT = "token_before_slot").* from "./slot_lifecycle"
 }
 
-/// A full archive refuses before looking at the slot.
+/// A full mailbox refuses before looking at the slot: the other reading of the
+/// 8.1 table.
 /// Must break retryIsOk.
 module slot_mutant_full_first {
   import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
@@ -101,14 +102,14 @@ module slot_mutant_pending_deleted {
 /// ACK_DELETE leaves a marker on a slot never written: free memory for anyone.
 /// Must break emptyAckStoresNothing.
 module slot_mutant_marks_empty {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "marks_empty_slot").* from "./slot_lifecycle"
 }
 
 /// The recipient trusts slots and ignores `msg_id`.
 /// Must break deliveredAtMostOnce.
 module slot_mutant_no_dedup {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "no_msg_id_check").* from "./slot_lifecycle"
 }
 
@@ -116,33 +117,33 @@ module slot_mutant_no_dedup {
 /// incomplete messages; a copy in a later slot is still readable.
 /// Must break deliveredAtMostOnce.
 module slot_mutant_forgets_msg_id {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "forgets_msg_id").* from "./slot_lifecycle"
 }
 
 /// The recipient advances the ratchet, crashes, and never stores the text.
 /// Must break openedIsDelivered.
 module slot_mutant_split_open {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "opens_then_stores").* from "./slot_lifecycle"
 }
 
 /// The sender goes 4 past the first unconfirmed slot.
-/// Must break senderWindow and lookAheadReachesAll.
+/// Must break lookAheadReachesAll.
 module slot_mutant_window_4 {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 5, MAX_N = 5, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "window_of_4").* from "./slot_lifecycle"
 }
 
 /// A blob expires at the start of `slot_day + 14`.
 /// Must break confirmedIsReadable.
 module slot_mutant_expires_early {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "expires_early").* from "./slot_lifecycle"
 }
 
 /// The mailbox accepts today and yesterday, but not tomorrow in the last 120 s.
-/// Must break honestDayAccepted.
+/// Must break acceptedWhenSent.
 module slot_mutant_no_tolerance {
   import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "no_day_tolerance").* from "./slot_lifecycle"
@@ -151,6 +152,34 @@ module slot_mutant_no_tolerance {
 /// The recipient goes on from the last slot it read: a blob that lands late in
 /// a hole is never fetched. Must break lookAheadReachesAll.
 module slot_mutant_skips_holes {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 5, MAX_N = 5, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "skips_holes").* from "./slot_lifecycle"
+}
+
+/// ACK_DELETE goes only to the replica that was read.
+/// Must break bothReplicasAcked.
+module slot_mutant_ack_one {
+  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "acks_one_replica").* from "./slot_lifecycle"
+}
+
+/// The scheduled ACKs are not on disk: a crash forgets them.
+/// Must break bothReplicasAcked.
+module slot_mutant_acks_in_memory {
+  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "acks_in_memory").* from "./slot_lifecycle"
+}
+
+/// The sender stops both DEPOSITs at the first OK.
+/// Must break bothReplicasDeposited.
+module slot_mutant_one_ok {
+  import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "stops_after_one_ok").* from "./slot_lifecycle"
+}
+
+/// A blob expires at the start of `slot_day + 16`.
+/// Must break expiredIsGone.
+module slot_mutant_expires_late {
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "expires_late").* from "./slot_lifecycle"
 }

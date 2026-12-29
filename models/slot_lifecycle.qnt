@@ -4,16 +4,29 @@
 // 5.2, 7.3, 8.1-8.3, 9.3, 10 and 14). No Rust exists yet: this checks the text.
 //
 // MODELLED. One flow. The sender's durable outbox and its window of 3, the two
-// replicas of every slot, tokens, the 8.1 table, deletion at midnight, markers,
+// replicas of every slot, tokens, the 8.1 table, deletion at midnight, marks,
 // expiry; the recipient's look-ahead of 3, its ACK queue and its memory of
 // `msg_id`. Requests and replies are frames in flight: they may never arrive,
-// arrive late (up to 1,200 s) or be repeated in a new frame. Mailboxes may be
-// down, full, or lie. The sender may crash. A contact who holds the
-// `WriteCap` probes the slot; an outsider knows only the `slot_id`.
+// arrive late (up to 1,200 s) or be repeated in a new frame until the first OK
+// or REFUSED (SW-088). Mailboxes may be down, full, or lie. Either client may
+// crash. The contact is a hostile sender: it deposits either replica when it
+// likes, and probes. An outsider knows only the `slot_id`.
 //
-// LEFT OUT. Fragments, RESEED, dummy flows, the invitation, SW-013 routing,
-// the 32 slots a day of SW-086, timings of the Poisson processes, a restart of
-// a mailbox, a `slot_day` field that disagrees with the `slot_id`.
+// READINGS CHOSEN where the text leaves a choice:
+// - 8.1 does not say whether a full mailbox answers OK to a blob it already
+//   holds. Here it does; the other reading is the mutant "full_before_slot".
+// - A slot that waits for midnight is not yet "deleted" for 8.1: otherwise see
+//   the mutant "pending_as_deleted".
+// - The mailbox trusts the `slot_day` of a DEPOSIT, which 7.3 does not bind to
+//   the `slot_id`, and ignores that of an ACK_DELETE.
+// - SW-088, "wiped at its first OK or REFUSED", holds for every request, not
+//   only for those of a closed contact.
+//
+// LEFT OUT. Fragments, RESEED, dummy flows, the invitation, SW-013 routing, the
+// 32 slots a day of SW-086, a restart of a mailbox, a restore from backup, the
+// closing of a contact. Held mail (SW-143): it is acknowledged like any other,
+// so `got` counts what is handed over, held or shown. The delays of SW-061 and
+// SW-088 are "at any later time", which includes the real ones.
 //
 // CANNOT SHOW. Nothing about cryptography (a capability is held or not, a blob
 // opens or not), nor about statistical anonymity. Exploration is bounded.
@@ -57,11 +70,13 @@ module slot_lifecycle {
   /// `step` is the ratchet step, `nonce` tells two encryptions apart.
   type Blob = { msg: int, step: int, nonce: int }
   /// A used slot at a mailbox. `gone`: day the deletion takes effect, 0 = none.
-  type Cell = { deleted: bool, blob: Blob, gone: int }
-  type Frame = { kind: str, who: str, at: Replica, blob: Blob, token: int, sent: int }
+  /// `day` is the `slot_day` its DEPOSIT declared.
+  type Cell = { deleted: bool, blob: Blob, gone: int, day: int }
+  type Frame = { kind: str, who: str, at: Replica, day: int, blob: Blob, token: int,
+    sent: int }
   type Reply = { kind: str, at: Replica, ans: str, blob: Blob, sent: int }
   type Entry = { msg: int, blob: Blob, ok: Set[int], saved: bool }
-  type Wrote = { blobs: Set[Blob], times: int, tokens: Set[int] }
+  type Wrote = { blobs: Set[Blob], times: int, tokens: Set[int], by: str, on: int }
   pure val NO_BLOB = { msg: -1, step: -1, nonce: -1 }
   pure val JUNK = { msg: -2, step: -2, nonce: -2 }
 
@@ -73,6 +88,7 @@ module slot_lifecycle {
   var frames: Set[Frame]
   var replies: Set[Reply]
   var outbox: Slot -> Entry           // sender's disk
+  var depQ: Set[Replica]              // DEPOSITs still without an answer (SW-088)
   var nonces: int                     // fresh randomness
   var opened: Set[Blob]               // recipient's disk, from here down
   var read: Set[Slot]
@@ -82,8 +98,11 @@ module slot_lifecycle {
   // Ghosts: history no participant holds.
   var got: int -> int                 // times each msg_id was shown to the user
   var wrote: Replica -> Wrote
-  var uploads: Set[(Slot, Blob)]
+  var uploads: Set[(Replica, Blob)]
+  var answered: Set[Replica]          // a mailbox answered a DEPOSIT
   var ackDay: Replica -> { day: int, hit: bool }  // first ACK; hit = it found a blob
+
+  def live(r: Replica): bool = r._1 + BLOB_DAYS > dayOf(now)
 
   // --- Mailbox rules -----------------------------------------------------
   def accepts(d: int, t: int): bool = or {
@@ -93,10 +112,10 @@ module slot_lifecycle {
   /// The table of 8.1: "WRITE" is the only outcome with an effect.
   def decide(f: Frame): str = {
     val isFree = not(f.at.in(cells.keys()))
-    val isSpent = (f.at._1, f.at._3, f.token).in(spent) and MUTANT != "no_spent_check"
+    val isSpent = (f.day, f.at._3, f.token).in(spent) and MUTANT != "no_spent_check"
     val isFull = health.get(f.at._3) == "full"
     if (f.who == "outsider" and MUTANT != "no_cap_check") "REFUSED"
-    else if (not(accepts(f.at._1, now))) "REFUSED"
+    else if (not(accepts(f.day, now))) "REFUSED"
     else if (MUTANT == "token_before_slot" and isSpent) "REFUSED"
     else if (MUTANT == "full_before_slot" and isFull) "REFUSED"
     else if (isFree) { if (isSpent or isFull) "REFUSED" else "WRITE" }
@@ -113,12 +132,13 @@ module slot_lifecycle {
 
   /// What a mailbox keeps at time t: midnight deletions, expiry (SW-062, SW-023).
   def sweep(t: int): Replica -> Cell = {
-    val life = if (MUTANT == "expires_early") BLOB_DAYS - 1 else BLOB_DAYS
+    val life = if (MUTANT == "expires_early") BLOB_DAYS - 1
+      else if (MUTANT == "expires_late") BLOB_DAYS + 1 else BLOB_DAYS
     def due(c) = c.gone != 0 and c.gone <= dayOf(t)
-    cells.keys().filter(r => r._1 + life > dayOf(t)
+    cells.keys().filter(r => cells.get(r).day + life > dayOf(t)
         and not(MUTANT == "no_marker" and due(cells.get(r))))
       .mapBy(r => { val c = cells.get(r)
-        if (due(c)) { deleted: true, blob: NO_BLOB, gone: c.gone } else c })
+        if (due(c)) { ...c, deleted: true, blob: NO_BLOB } else c })
   }
 
   // --- Client rules ------------------------------------------------------
@@ -132,8 +152,10 @@ module slot_lifecycle {
     val f = firstMissing(used(d).filter(n => confirmed(outbox.get((d, n)))))
     used(d).size() <= f + LOOK_AHEAD + (if (MUTANT == "window_of_4") 1 else 0)
   }
-  /// SW-053, section 14: a slot can be written until 12 h after its day ends.
+  /// SW-053, section 14: a slot is first written at most 12 h after its day; a
+  /// DEPOSIT already sent is repeated until the end of the day after (SW-088).
   def rootAlive(d: int): bool = now < (d + 1) * DAY + ROOT_GRACE
+  def dayOpen(d: int): bool = now < (d + 2) * DAY
   def readOf(d: int): Set[int] = read.filter(s => s._1 == d).map(s => s._2)
   /// SW-083, "the next expected counter": the first one not read yet, so that a
   /// hole is tried again. The mutant reads it as "one past the last read".
@@ -146,15 +168,16 @@ module slot_lifecycle {
     now' = DAY,
     health' = MAILBOXES.mapBy(_ => "up"),
     cells' = Map(), spent' = Set(), frames' = Set(), replies' = Set(),
-    outbox' = Map(), nonces' = 0,
+    outbox' = Map(), depQ' = Set(), nonces' = 0,
     opened' = Set(), read' = Set(), seen' = Map(), ackQ' = Set(), e2e' = Set(),
     got' = 0.to(MSGS - 1).mapBy(_ => 0),
-    wrote' = Map(), uploads' = Set(), ackDay' = Map(),
+    wrote' = Map(), uploads' = Set(), ackDay' = Map(), answered' = Set(),
   }
 
   action keepClock = all { now' = now, health' = health }
-  action keepMailbox = all { cells' = cells, spent' = spent, wrote' = wrote, ackDay' = ackDay }
-  action keepSender = all { outbox' = outbox, nonces' = nonces, uploads' = uploads, e2e' = e2e }
+  action keepMailbox = all { cells' = cells, spent' = spent, wrote' = wrote, ackDay' = ackDay,
+    answered' = answered }
+  action keepSender = all { outbox' = outbox, depQ' = depQ, nonces' = nonces, uploads' = uploads, e2e' = e2e }
   action keepRecipient = all {
     opened' = opened, read' = read, seen' = seen, ackQ' = ackQ, got' = got }
 
@@ -170,7 +193,7 @@ module slot_lifecycle {
         seen.keys().filter(m => seen.get(m) + BLOB_DAYS > dayOf(t)).mapBy(m => seen.get(m))
       else seen,
     opened' = opened, read' = read, ackQ' = ackQ, got' = got,
-    wrote' = wrote, ackDay' = ackDay, keepSender,
+    wrote' = wrote, ackDay' = ackDay, answered' = answered, keepSender,
   }
   action tick = moveTo(nextInstant(now))
   /// Everyone is quiet for days: to the edge of a blob's life.
@@ -202,6 +225,7 @@ module slot_lifecycle {
       old.size() < 2, not(m.in(e2e)), old.forall(s => not(rootAlive(s._1))),
       outbox' = outbox.put((d, n),
         { msg: m, blob: blob, ok: Set(), saved: MUTANT != "saves_after_sending" }),
+      depQ' = depQ.union(MAILBOXES.map(b => (d, n, b))),
       nonces' = nonces + 1, uploads' = uploads, e2e' = e2e,
       frames' = frames, replies' = replies, keepClock, keepMailbox, keepRecipient,
     }
@@ -210,32 +234,38 @@ module slot_lifecycle {
   action save = {
     nondet s = outbox.keys().oneOf()
     all { not(outbox.get(s).saved),
-      outbox' = outbox.setBy(s, e => e.with("saved", true)),
+      outbox' = outbox.setBy(s, e => e.with("saved", true)), depQ' = depQ,
       nonces' = nonces, uploads' = uploads, e2e' = e2e,
       frames' = frames, replies' = replies, keepClock, keepMailbox, keepRecipient }
   }
   /// First DEPOSIT or a retry: same blob, new frame. The RFC does not say
   /// whether a retry carries the same token, so both are explored.
   action deposit = {
-    nondet s = outbox.keys().oneOf()
-    nondet m = MAILBOXES.oneOf()
+    nondet r = depQ.oneOf()
     nondet k = Set(0, 1).oneOf()
-    val e = outbox.get(s)
+    val e = outbox.get((r._1, r._2))
     all {
-      not(m.in(e.ok)), rootAlive(s._1),
-      frames' = frames.union(Set({ kind: "DEPOSIT", who: "sender", at: (s._1, s._2, m),
-        blob: e.blob, token: 2 * s._2 + k, sent: now })),
-      uploads' = uploads.union(Set((s, e.blob))),
-      outbox' = outbox, nonces' = nonces, e2e' = e2e,
+      rootAlive(r._1) or ((r, e.blob).in(uploads) and dayOpen(r._1)),
+      frames' = frames.union(Set({ kind: "DEPOSIT", who: "sender", at: r, day: r._1,
+        blob: e.blob, token: 2 * r._2 + k, sent: now })),
+      uploads' = uploads.union(Set((r, e.blob))),
+      outbox' = outbox, depQ' = depQ, nonces' = nonces, e2e' = e2e,
       replies' = replies, keepClock, keepMailbox, keepRecipient,
     }
   }
-  /// Restart from disk. Reply keys lived in memory: replies in flight are lost.
-  action crash = all {
-    outbox' = outbox.keys().filter(s => outbox.get(s).saved).mapBy(s => outbox.get(s)),
-    nonces' = nonces, uploads' = uploads, e2e' = e2e,
-    frames' = frames, replies' = replies.filter(r => r.kind != "DEPOSIT"),
-    keepClock, keepMailbox, keepRecipient,
+  /// Either client restarts from disk. Reply keys lived in memory: its replies in
+  /// flight are lost.
+  action crash = {
+    nondet sender = Set(false, true).oneOf()
+    val kept = outbox.keys().filter(s => outbox.get(s).saved)
+    all {
+      outbox' = if (sender) kept.mapBy(s => outbox.get(s)) else outbox,
+      depQ' = if (sender) depQ.filter(r => (r._1, r._2).in(kept)) else depQ,
+      ackQ' = if (not(sender) and MUTANT == "acks_in_memory") Set() else ackQ,
+      replies' = replies.filter(r => (r.kind != "DEPOSIT") == sender),
+      nonces' = nonces, uploads' = uploads, e2e' = e2e, frames' = frames,
+      opened' = opened, read' = read, seen' = seen, got' = got, keepClock, keepMailbox,
+    }
   }
 
   /// A mailbox handles one request (8.1, 8.2, 8.3) and answers.
@@ -257,30 +287,32 @@ module slot_lifecycle {
           blob: if (f.kind == "FETCH" and answer == "OK") cells.get(r).blob else NO_BLOB,
           sent: now }))
         else replies,
-      cells' = if (writes) cells.put(r, { deleted: false, blob: f.blob, gone: 0 })
+      cells' = if (writes) cells.put(r, { deleted: false, blob: f.blob, gone: 0, day: f.day })
         else if (acks and hit and cells.get(r).gone == 0)
           cells.set(r, if (MUTANT == "deletes_at_once")
-              { deleted: true, blob: NO_BLOB, gone: dayOf(now) }
+              { ...cells.get(r), deleted: true, blob: NO_BLOB, gone: dayOf(now) }
             else { ...cells.get(r), gone: dayOf(now) + 1 })
         else if (acks and not(known) and MUTANT == "marks_empty_slot")
-          cells.put(r, { deleted: true, blob: NO_BLOB, gone: dayOf(now) })
+          cells.put(r, { deleted: true, blob: NO_BLOB, gone: dayOf(now), day: f.day })
         else cells,
       // The mutant charges a token for every OK, not only for a write.
       spent' = if (writes or (MUTANT == "retry_pays" and f.kind == "DEPOSIT" and answer == "OK"))
-        spent.union(Set((r._1, r._3, f.token))) else spent,
+        spent.union(Set((f.day, r._3, f.token))) else spent,
       wrote' = if (writes) {
-          val w = if (r.in(wrote.keys())) wrote.get(r) else { blobs: Set(), times: 0, tokens: Set() }
-          wrote.put(r, { blobs: w.blobs.union(Set(f.blob)), times: w.times + 1,
+          val w = if (r.in(wrote.keys())) wrote.get(r) 
+            else { blobs: Set(), times: 0, tokens: Set(), by: f.who, on: dayOf(now) }
+          wrote.put(r, { ...w, blobs: w.blobs.union(Set(f.blob)), times: w.times + 1,
             tokens: w.tokens.union(Set(f.token)) })
         } else wrote,
       ackDay' = if (acks and not(r.in(ackDay.keys())))
         ackDay.put(r, { day: dayOf(now), hit: hit }) else ackDay,
+      answered' = if (f.kind == "DEPOSIT") answered.union(Set(r)) else answered,
       keepClock, keepSender, keepRecipient,
     }
   }
 
-  /// The sender learns the outcome. REFUSED changes nothing: the RFC gives no
-  /// rule for it, so the sender just tries again.
+  /// The sender learns the outcome. OK or REFUSED ends the request; an OK that
+  /// comes after a REFUSED still counts, the opposite does not (SW-088).
   action hearDeposit = {
     nondet a = replies.filter(r => r.kind == "DEPOSIT").oneOf()
     val s = (a.at._1, a.at._2)
@@ -288,6 +320,8 @@ module slot_lifecycle {
       replies' = replies.exclude(Set(a)), frames' = frames,
       outbox' = if (a.ans == "OK" and s.in(outbox.keys()))
         outbox.setBy(s, e => { ...e, ok: e.ok.union(Set(a.at._3)) }) else outbox,
+      depQ' = depQ.filter(r => r != a.at and not(MUTANT == "stops_after_one_ok"
+        and a.ans == "OK" and (r._1, r._2) == s)),
       nonces' = nonces, uploads' = uploads, e2e' = e2e,
       keepClock, keepMailbox, keepRecipient,
     }
@@ -295,7 +329,7 @@ module slot_lifecycle {
   /// The recipient's confirmation (9.3) comes back through the other flow.
   action hearE2E = {
     nondet m = got.keys().filter(k => got.get(k) > 0 and not(k.in(e2e))).oneOf()
-    all { e2e' = e2e.union(Set(m)), outbox' = outbox, nonces' = nonces, uploads' = uploads,
+    all { e2e' = e2e.union(Set(m)), outbox' = outbox, depQ' = depQ, nonces' = nonces, uploads' = uploads,
       frames' = frames, replies' = replies, keepClock, keepMailbox, keepRecipient }
   }
 
@@ -309,12 +343,11 @@ module slot_lifecycle {
     all {
       d + BLOB_DAYS > dayOf(now), n < MAX_N, not((d, n).in(read)),
       frames' = frames.union(Set({ kind: "FETCH", who: "recipient", at: (d, n, m),
-        blob: NO_BLOB, token: 0, sent: now })),
+        day: d, blob: NO_BLOB, token: 0, sent: now })),
       replies' = replies, keepClock, keepMailbox, keepSender, keepRecipient,
     }
   }
-  /// Open, deliver, move on and queue both ACKs in one transaction. The RFC
-  /// does not ask for this; the mutant "opens_then_stores" shows why it must.
+  /// Open, deliver, move on and queue both ACKs in one transaction (SW-061).
   action hearFetch = {
     nondet a = replies.filter(r => r.kind == "FETCH").oneOf()
     nondet crashes = Set(false, true).oneOf()
@@ -327,7 +360,8 @@ module slot_lifecycle {
       replies' = replies.exclude(Set(a)), frames' = frames,
       opened' = if (opens) opened.union(Set(a.blob)) else opened,
       read' = if (opens) read.union(Set(s)) else read,
-      ackQ' = if (opens or MUTANT == "acks_after_miss") ackQ.union(both) else ackQ,
+      ackQ' = if (opens or MUTANT == "acks_after_miss") ackQ.union(
+          if (MUTANT == "acks_one_replica") Set(a.at) else both) else ackQ,
       seen' = if (isNew) seen.put(a.blob.msg, dayOf(now)) else seen,
       got' = if (isNew) got.setBy(a.blob.msg, c => c + 1) else got,
       keepClock, keepMailbox, keepSender,
@@ -335,8 +369,8 @@ module slot_lifecycle {
   }
   action ack = {
     nondet r = ackQ.oneOf()
-    all { frames' = frames.union(Set({ kind: "ACK_DELETE", who: "recipient", at: r,
-        blob: NO_BLOB, token: 0, sent: now })),
+    all { live(r), frames' = frames.union(Set({ kind: "ACK_DELETE", who: "recipient", at: r,
+        day: r._1, blob: NO_BLOB, token: 0, sent: now })),
       replies' = replies, keepClock, keepMailbox, keepSender, keepRecipient }
   }
   action hearAck = {
@@ -346,26 +380,33 @@ module slot_lifecycle {
       keepClock, keepMailbox, keepSender }
   }
 
-  /// The contact holds the `WriteCap`: it repeats the true blob or tries another
-  /// one, with a spent token or, where the slot was once written, a fresh one.
-  action contact = {
+  /// The contact runs its own client. It deposits the true blob in either
+  /// replica, or tries another one, with a fresh or a spent token, and declares
+  /// a `slot_day`. A fresh token on a slot never written always brings the true
+  /// blob: junk there would only spoil its own message.
+  action contactDeposits(claims: Set[int]): bool = {
     nondet s = outbox.keys().oneOf()
     nondet m = MAILBOXES.oneOf()
     nondet blob = Set(JUNK, outbox.get(s).blob).oneOf()
+    nondet day = claims.union(Set(s._1)).oneOf()
     val r = (s._1, s._2, m)
-    val old = spent.filter(k => k._1 == s._1 and k._2 == m).map(k => k._3)
-    nondet token = (if (r.in(wrote.keys())) old.union(Set(1000 + s._2)) else old).oneOf()
-    all { frames' = frames.union(Set({ kind: "DEPOSIT", who: "contact", at: r,
+    val old = spent.filter(k => k._1 == day and k._2 == m).map(k => k._3)
+    val fresh = if (r.in(wrote.keys()) or blob != JUNK) Set(1000 + s._2) else Set()
+    nondet token = old.union(fresh).oneOf()
+    all { frames' = frames.union(Set({ kind: "DEPOSIT", who: "contact", at: r, day: day,
         blob: blob, token: token, sent: now })),
-      replies' = replies, keepClock, keepMailbox, keepSender, keepRecipient }
+      uploads' = if (blob != JUNK) uploads.union(Set((r, blob))) else uploads,
+      outbox' = outbox, depQ' = depQ, nonces' = nonces, e2e' = e2e,
+      replies' = replies, keepClock, keepMailbox, keepRecipient }
   }
+  action contact = contactDeposits(Set())
   /// The outsider saw a `slot_id` and must invent the preimages.
   action outsider = {
     nondet s = outbox.keys().oneOf()
     nondet m = MAILBOXES.oneOf()
     nondet kind = Set("DEPOSIT", "ACK_DELETE").oneOf()
     all { frames' = frames.union(Set({ kind: kind, who: "outsider", at: (s._1, s._2, m),
-        blob: JUNK, token: 2000, sent: now })),
+        day: s._1, blob: JUNK, token: 2000, sent: now })),
       replies' = replies, keepClock, keepMailbox, keepSender, keepRecipient }
   }
 
@@ -381,9 +422,15 @@ module slot_lifecycle {
   action outages = any { calm, calm, calm, calm, calm, environment }
   /// Calm, plus long silences.
   action quiet = any { calm, calm, calm, calm, calm, calm, sleep }
+  /// The sender alone, with outages: fills the window quickly.
+  action sending = any { encrypt, encrypt, deposit, deposit, serve, serve, hearDeposit,
+    hearDeposit, tick, environment }
+  /// The contact is the only one to deposit, each replica when it likes.
+  action hostile = any { encrypt, contact, serve, serve, fetch, hearFetch, ack, tick }
+  /// The same contact, declaring today as the `slot_day` of any slot.
+  action forging = any { calm, calm, quiet, contactDeposits(Set(dayOf(now))) }
 
   // --- Properties --------------------------------------------------------
-  def live(r: Replica): bool = r._1 + BLOB_DAYS > dayOf(now)
   def honest(r: Replica): bool = not((r._2, r._3).in(LIARS))
   val today = dayOf(now)
   val slots = outbox.keys()
@@ -393,12 +440,12 @@ module slot_lifecycle {
     (cells.get(r).gone != 0 and r.in(wrote.keys())) implies wrote.get(r).blobs.subseteq(opened))
   /// SW-052: one blob per slot in every upload, one blob per ratchet step.
   val oneBlobPerSlot = uploads.forall(a => uploads.forall(b =>
-    (a._1 == b._1 or a._2.step == b._2.step) implies a._2 == b._2))
+    ((a._1._1 == b._1._1 and a._1._2 == b._1._2) or a._2.step == b._2.step) implies a._2 == b._2))
   /// 7.3, 8.1: a slot is written once, only with the sender's blob, and never
   /// revived after deletion or expiry (8.3).
   val writtenOnce = wrote.keys().forall(r => and {
     wrote.get(r).times == 1,
-    wrote.get(r).blobs.forall(b => ((r._1, r._2), b).in(uploads)),
+    wrote.get(r).blobs.forall(b => (r, b).in(uploads)),
   })
   /// 8.1, SW-090: a token pays for one slot, a slot costs one token.
   val tokenSpentOnce = and {
@@ -409,12 +456,12 @@ module slot_lifecycle {
   }
   /// 8.1: repeating a DEPOSIT that was written is always OK, in any later state.
   val retryIsOk = frames.forall(f => (f.kind == "DEPOSIT" and f.who != "outsider"
-      and accepts(f.at._1, now) and f.at.in(wrote.keys())
+      and accepts(f.day, now) and f.at.in(wrote.keys())
       and f.blob.in(wrote.get(f.at).blobs)) implies decide(f) == "OK")
   /// SW-062, M11: neither FETCH nor a DEPOSIT of another blob tells the contact
   /// that an ACK came today; from midnight both show the deletion.
   def hourHidden(r: Replica): bool = live(r) implies {
-    val probe = { kind: "DEPOSIT", who: "contact", at: r, blob: JUNK, token: 3000, sent: now }
+    val probe = { kind: "DEPOSIT", who: "contact", at: r, day: r._1, blob: JUNK, token: 3000, sent: now }
     val gone = ackDay.get(r).day < today
     and { fetchAnswer(r) == (if (gone) "MISS" else "OK"),
       accepts(r._1, now) implies decide(probe) == (if (gone) "OK" else "REFUSED") }
@@ -426,10 +473,15 @@ module slot_lifecycle {
   val deliveredAtMostOnce = got.keys().forall(m => got.get(m) <= 1)
   /// ...and a blob that was opened did reach the user.
   val openedIsDelivered = opened.forall(b => got.get(b.msg) >= 1)
-  /// Section 14: at most 3 past the first slot not confirmed.
-  val senderWindow = slots.map(s => s._1).forall(d =>
-    used(d).forall(n => n <= firstMissing(used(d).filter(k => confirmed(outbox.get((d, k)))))
-      + LOOK_AHEAD))
+  /// SW-051, SW-088: the sender gives up on a replica only when its mailbox has
+  /// answered or the day after `slot_day` is over: one OK does not end both.
+  val bothReplicasDeposited = outbox.keys().forall(s => dayOpen(s._1) implies
+    MAILBOXES.forall(m => (s._1, s._2, m).in(depQ.union(answered))))
+  /// SW-061: after a blob is opened, both replicas get an ACK_DELETE, repeated
+  /// until it arrives or the blob expires, also across a crash.
+  val bothReplicasAcked = read.forall(s => MAILBOXES.forall(m => {
+    val r = (s._1, s._2, m)
+    live(r) implies r.in(ackQ.union(ackDay.keys())) }))
   /// SW-083, bounded liveness, first half: reading alone, with no more help
   /// from the sender, the recipient gets to every blob an honest replica holds.
   def reachesAll(d: int): bool = {
@@ -444,34 +496,38 @@ module slot_lifecycle {
   val confirmedIsReadable = slots.forall(s => outbox.get(s).ok.forall(m => {
     val r = (s._1, s._2, m)
     (honest(r) and live(r)) implies (s.in(read) or fetchAnswer(r) == "OK") }))
-  /// SW-023: no DEPOSIT of an honest sender is refused because of its day.
-  val honestDayAccepted = frames.forall(f => f.who == "sender" implies accepts(f.at._1, now))
+  /// SW-023: nothing of a slot, blob or mark, outlives the start of day D+15.
+  val expiredIsGone = cells.keys().forall(r => live(r))
+  /// SW-023: no DEPOSIT of an honest sender is outside the days when it leaves.
+  val acceptedWhenSent = frames.forall(f =>
+    (f.who == "sender" and f.sent == now) implies accepts(f.day, now))
 
   val all_properties = and { deletedOnlyIfOpened, oneBlobPerSlot, writtenOnce, tokenSpentOnce,
     retryIsOk, withdrawalHourHidden, emptyAckStoresNothing, deliveredAtMostOnce,
-    openedIsDelivered, senderWindow, lookAheadReachesAll, confirmedIsReadable,
-    honestDayAccepted }
+    openedIsDelivered, bothReplicasDeposited, bothReplicasAcked, lookAheadReachesAll,
+    confirmedIsReadable, expiredIsGone, acceptedWhenSent }
 
   // --- Wider versions that fail (see the `limit` lines of the plan) -------
-  /// withdrawalHourHidden without "the ACK found a blob".
-  val hourHiddenInAnyOrder = ackDay.keys().forall(r => r.in(wrote.keys()) implies hourHidden(r))
-  /// The two replicas disappear on the same day.
-  val replicasVanishTogether = ackDay.keys().forall(a => ackDay.keys().forall(b =>
-    (a._1 == b._1 and a._2 == b._2 and ackDay.get(a).hit and ackDay.get(b).hit)
-      implies ackDay.get(a).day == ackDay.get(b).day))
-  /// lookAheadReachesAll when a replica lies, looking only at days the sender can
-  /// no longer write, so that no retry can still fill the hole.
-  val noBlobOutOfReach = slots.forall(s => reachesAll(s._1) or rootAlive(s._1)
+  /// withdrawalHourHidden also when the ACK came, on the same day, before the
+  /// blob: then the blob outlives midnight, and its writer knows when it wrote.
+  def hourHiddenFrom(writer: str): bool = ackDay.keys().forall(r =>
+    (r.in(wrote.keys()) and not(ackDay.get(r).hit) and wrote.get(r).by == writer
+      and wrote.get(r).on == ackDay.get(r).day) implies hourHidden(r))
+  val hourHiddenFromContact = hourHiddenFrom("contact")
+  val hourHiddenFromSender = hourHiddenFrom("sender")
+  /// SW-023 against the true day of the slot, whatever the DEPOSIT declares.
+  val writtenInItsDays = wrote.keys().forall(r =>
+    wrote.get(r).on >= r._1 - 1 and wrote.get(r).on <= r._1 + 1)
+  /// retryIsOk also for a frame that crosses the last accepted midnight.
+  val retryIsOkAnyDay = frames.forall(f => (f.kind == "DEPOSIT" and f.who == "sender"
+    and f.at.in(wrote.keys()) and f.blob.in(wrote.get(f.at).blobs)) implies decide(f) == "OK")
+  /// lookAheadReachesAll when a replica lies, once the sender owes no DEPOSIT, so that no retry can still fill the hole.
+  val noBlobOutOfReach = slots.forall(s => reachesAll(s._1)
+    or depQ.exists(r => r._1 == s._1 and dayOpen(s._1))
     or frames.exists(f => f.kind == "DEPOSIT" and f.at._1 == s._1))
   /// Section 14, "the other replica suffices": one OK per slot lets the sender go on.
   val oneReplicaSuffices = slots.map(s => s._1).forall(d =>
     used(d).forall(n => outbox.get((d, n)).ok != Set()) implies windowOpen(d))
-  /// Every deposited replica is freed once the message is read and acknowledged.
-  val readIsFreed = cells.keys().forall(r => and {
-    (r._1, r._2).in(read), not(r.in(ackQ)), not(cells.get(r).deleted),
-    not(frames.exists(f => f.kind == "ACK_DELETE" and f.at == r)),
-  } implies cells.get(r).gone != 0)
-
   // --- Witnesses: each is false when its scenario happens -----------------
   val W_AllDelivered = got.keys().exists(m => got.get(m) == 0)
   val W_DeliveredDespiteLiar = read.forall(s => not(LIARS.exists(l => l._1 == s._2)))
@@ -489,9 +545,8 @@ module slot_lifecycle {
   val W_MissThenWritten = replies.forall(a => not(a.kind == "FETCH" and a.ans == "MISS"
     and fetchAnswer(a.at) == "OK"))
   val W_AckBeforeDeposit = ackDay.keys().forall(r => ackDay.get(r).hit or not(r.in(wrote.keys())))
-  val W_BlobOutOfReach = noBlobOutOfReach
   val W_SpentTokenOnFreeSlot = frames.forall(f => not(f.who == "contact"
-    and not(f.at.in(wrote.keys())) and accepts(f.at._1, now)))
+    and f.token < 1000 and not(f.at.in(wrote.keys())) and accepts(f.at._1, now)))
   val W_DepositAfterExpiry = frames.forall(f => not(f.who == "contact" and f.at.in(wrote.keys())
     and not(live(f.at))))
   val W_ResentAndBothOpened = opened.forall(a => opened.forall(b => a.msg == b.msg implies a == b))
@@ -507,23 +562,54 @@ module slot_lifecycle_honest {
   import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "none").*
 }
-/// Six messages: enough slots to leave the window of 3.
+/// One message in one slot of the day, and copies of it on later days.
+module slot_lifecycle_one {
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "none").*
+}
+/// Five slots: enough to leave the window of 3.
 module slot_lifecycle_window {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+  import slot_lifecycle(MSGS = 5, MAX_N = 5, CONFIRM = "any", SKEW = 120, LIARS = Set(),
     MUTANT = "none").*
 }
 /// As above, and one replica of slot 0 lies; one OK confirms a slot.
 module slot_lifecycle_liar {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, CONFIRM = "any", SKEW = 120, LIARS = Set((0, 0)),
+  import slot_lifecycle(MSGS = 5, MAX_N = 5, CONFIRM = "any", SKEW = 120, LIARS = Set((0, 0)),
     MUTANT = "none").*
 }
 /// The same liar; both OKs are needed to confirm a slot.
 module slot_lifecycle_both {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, CONFIRM = "both", SKEW = 120, LIARS = Set((0, 0)),
+  import slot_lifecycle(MSGS = 5, MAX_N = 5, CONFIRM = "both", SKEW = 120, LIARS = Set((0, 0)),
     MUTANT = "none").*
 }
 /// Client 120 s ahead and mailbox 120 s behind: 240 s apart, both within SW-028.
 module slot_lifecycle_skew {
   import slot_lifecycle(MSGS = 2, MAX_N = 3, CONFIRM = "any", SKEW = 240, LIARS = Set(),
     MUTANT = "none").*
+}
+/// One message, for Apalache: fewer actions, so that the same depth goes
+/// further. It starts at 23:58, with the blob in mailbox 0 and still owed to
+/// mailbox 1: six steps are enough to open it and see it deleted at midnight.
+module slot_lifecycle_small {
+  import slot_lifecycle(MSGS = 1, MAX_N = 1, CONFIRM = "any", SKEW = 120, LIARS = Set(),
+    MUTANT = "none") as S
+  action init = {
+    val b = { msg: 0, step: 0, nonce: 0 }
+    val r = (1, 0, 0)
+    all {
+      S::now' = 2 * S::DAY - S::DAY_TOLERANCE, S::health' = S::MAILBOXES.mapBy(_ => "up"),
+      S::cells' = Map(r -> { deleted: false, blob: b, gone: 0, day: 1 }),
+      S::spent' = Set((1, 0, 0)), S::frames' = Set(), S::replies' = Set(),
+      S::outbox' = Map((1, 0) -> { msg: 0, blob: b, ok: Set(0), saved: true }),
+      S::depQ' = Set((1, 0, 1)), S::nonces' = 1,
+      S::opened' = Set(), S::read' = Set(), S::seen' = Map(), S::ackQ' = Set(), S::e2e' = Set(),
+      S::got' = Map(0 -> 0),
+      S::wrote' = Map(r -> { blobs: Set(b), times: 1, tokens: Set(0), by: "sender", on: 1 }),
+      S::uploads' = Set((r, b)), S::ackDay' = Map(), S::answered' = Set(r),
+    }
+  }
+  action step = any { S::deposit, S::serve, S::fetch, S::hearFetch, S::ack, S::tick }
+  val small_properties = S::all_properties
+  val W_deletedInBoth = not(S::cells.keys().size() == 2
+    and S::cells.keys().forall(r => S::cells.get(r).deleted))
 }
