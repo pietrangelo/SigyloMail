@@ -1,2 +1,4 @@
 /target
 /mutants.out*
+node_modules
+_apalache-out

@@ -1,0 +1,12 @@
+{
+  "name": "sigylomail-models",
+  "private": true,
+  "description": "Pinned toolchain for the Quint models",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.1"
+  }
+}

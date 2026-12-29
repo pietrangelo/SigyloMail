@@ -84,3 +84,32 @@ jobs:
       - name: Structure, links and examples
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh
+
+  models:
+    name: Models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own Node is enough: Quint needs 18 or later.
+      - name: Quint
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: |
+          major=$(node -p 'process.versions.node.split(".")[0]' || echo 0)
+          if [ "$major" -lt 18 ]; then
+            echo "::error::Quint needs Node 18 or later, found $(node -v || echo none)"
+            exit 1
+          fi
+          npm ci --ignore-scripts
+      - name: Self-test of the checker
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: ./check_test.sh
+      # Simulation only. Apalache (./check.sh --verify) is run by hand.
+      - name: Check the models
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: ./check.sh

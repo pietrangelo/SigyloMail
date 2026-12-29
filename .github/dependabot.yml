@@ -19,3 +19,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+
+  - package-ecosystem: npm
+    directory: /models
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
