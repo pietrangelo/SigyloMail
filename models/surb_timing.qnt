@@ -1,41 +1,41 @@
 // -*- mode: Bluespec; -*-
 //
-// Time budget of a round trip through a SURB: properties 9 and 10 of the
-// design (surb-state-machine.md), RFC 0001 sections 5.1, 6.5, 10 (SW-020,
-// SW-021, SW-028, SW-038, SW-081, SW-084).
+// Time budget of a round trip through a SURB: RFC 0001 sections 5.1, 5.4, 6.5
+// and 10 (SW-020, SW-021, SW-028, SW-038, SW-048, SW-081, SW-084, SW-088).
 //
 // `surb_timing` follows one request of any second of two epochs: three mixes,
 // the mailbox and its hold, three mixes back, the gateway, its queue, the
 // client. Every clock is off by its own amount, chosen again at each reading.
-// Times are integers in seconds, so a margin of 1 is the last second that
-// works. The invariants are linear arithmetic: Apalache (`verify`) covers every
-// second, skew and delay at once. A random walk (`step`) almost never meets a
-// boundary, so `latest` and `earliest` walk along the two extremes; they find
+// Times are integers in seconds, milliseconds rounded up, so a margin of 1 is
+// the last second that works. The invariants are linear arithmetic: Apalache
+// (`verify`) covers every second, skew and delay at once. A random walk (`step`)
+// almost never meets a boundary, so `latest` and `earliest` walk along the two extremes; they find
 // the mutants, they prove nothing.
 //
-// `surb_retries` counts the SURBs that one command may have pending.
+// `surb_retries` counts the SURBs that one DEPOSIT, ACK_DELETE or EPOCH_SYNC may
+// have pending. A FETCH has no timer (SW-088) and is not covered.
 //
 // Left out: how delays are drawn (only their limits), restarted nodes (they
-// refuse open epochs by design, SW-042), DIR frames (own instants, SW-087).
+// refuse open epochs, SW-042), DIR frames (own instants, SW-087).
 module surb_timing {
   const EPOCH_SECONDS: int
   const EPOCH_TOLERANCE_SECONDS: int
   const SENDER_LEAD_SECONDS: int
   /// SW-028: error of each clock, both ways.
   const SKEW: int
-  /// D12: sum of the three delays of one way.
+  /// SW-084: sum of the three delays of one route.
   const ROUTE_MAX: int
-  /// D12: longest wait of a reply at the mailbox.
+  /// SW-048: longest wait of a response at the mailbox.
   const HOLD_MAX: int
   /// Links, pools and processing of one whole round trip.
   const LINK_MARGIN: int
   /// SW-081: frames per connection, and milliseconds between two of them.
   const QUEUE_MAX: int
   const DOWNLINK_MS: int
-  /// D4: life of the reply keys after the end of the window.
+  /// SW-038: life of the reply keys after the end of the window.
   const REPLY_KEYS: int
   /// How far a clock may be set back during a wait that is measured on it.
-  /// Zero when waits use a monotonic clock.
+  /// Zero, because SW-028 requires a monotonic clock for waits.
   const SET_BACK: int
 
   /// 1 to 3: mixes in, 4: mailbox, 5 to 7: mixes back, 8: gateway, 9: client.
@@ -88,7 +88,7 @@ module surb_timing {
   /// `ahead` frames go first, then the reply takes its turn and its last link.
   action queue(ahead: int, part: int, link: int, skew: int): bool = all {
     trip.place == 8, accepted,
-    val t = trip.at + (ahead * DOWNLINK_MS + part) / 1000 + link
+    val t = trip.at + (ahead * DOWNLINK_MS + part + 999) / 1000 + link
     trip' = { ...trip, place: 9, at: t, clock: t + skew },
   }
 
@@ -125,18 +125,22 @@ module surb_timing {
 
   // --- Properties ------------------------------------------------------
   val opened = trip.honest and trip.place >= 1 and trip.place <= 8
-  /// Property 9, SW-020, SW-021: each of the eight openings of an honest round
+  /// SW-020, SW-021: each of the eight openings of an honest round
   /// trip falls inside the window of the node that does it.
   val P9_everyNodeAccepts = opened implies accepted
-  /// Property 10, D4: a reply the gateway accepted, however late, finds its
+  /// SW-038: a reply the gateway accepted, however late, finds its
   /// keys after the longest queue.
   val P10_keysOutliveQueue = trip.place == 9 implies
     trip.clock < windowEnd(trip.epoch) + REPLY_KEYS
   /// Section 5.1: a first send of an epoch has 60 s to spare.
   val P9_earlyMargin60 = opened implies trip.clock >= windowStart(trip.epoch) + 60
-  /// Property 10 with 101 s to spare.
+  /// At one frame every 52 s, the 101st second is there, the 102nd is not.
   val P10_margin101 = trip.place == 9 implies
     trip.clock + 100 < windowEnd(trip.epoch) + REPLY_KEYS
+
+  /// The same at 52.364 s: the 28th second is there, the 29th is not.
+  val P10_margin28 = trip.place == 9 implies
+    trip.clock + 27 < windowEnd(trip.epoch) + REPLY_KEYS
 
   // --- Limits: one second more than the exact margin --------------------
   /// After the links have used LINK_MARGIN, nothing is left at the late end.
@@ -145,6 +149,8 @@ module surb_timing {
   val L10_margin102 = trip.place == 9 implies
     trip.clock + 101 < windowEnd(trip.epoch) + REPLY_KEYS
 
+  val L10_margin29 = trip.place == 9 implies
+    trip.clock + 28 < windowEnd(trip.epoch) + REPLY_KEYS
   /// Beyond the budget, a request the mailbox still accepts runs, and its reply
   /// may miss the window at the next mix: executed, never answered.
   val L9_acceptedIsAnswered = trip.place > 4 implies accepted
@@ -156,8 +162,8 @@ module surb_timing {
   val W_deliveredAfterDelay = not(trip.place == 9 and not(trip.honest))
 }
 
-/// SURBs of one command, with every reply lost: a retry follows RETRY_MIN to
-/// RETRY_MAX after the try before it (D11), on the client's own clock.
+/// SURBs of one command with a timer, every reply lost: a retry follows
+/// RETRY_MIN to RETRY_MAX after the try before it (SW-088), on the client's clock.
 module surb_retries {
   const RETRY_MIN: int
   const RETRY_MAX: int
@@ -193,10 +199,11 @@ module surb_retries {
     else if (tries.times.length() == 1) tries' = { times: [FIRST + 2999], now: FIRST + 2999 }
     else try(tries.now + RETRY_MAX)
 
-  /// D4, D11: at most seven SURBs of a command are pending together.
+  /// SW-038, SW-088: at most seven SURBs of a DEPOSIT, ACK_DELETE or EPOCH_SYNC
+  /// are pending together.
   val P13_sevenPendingAtMost = pending <= 7
-  /// Property 6 is the normal case: when a retry leaves, the reply to the try
-  /// before it could still be used. "Expired" never comes before the retry.
+  /// When such a retry leaves, the reply to the try before it can still be used:
+  /// its keys never expire first.
   val P13_retryBeforeExpiry = tries.times.length() == 2 implies pending == 2
   val W_sevenPending = pending < 7
 }
@@ -208,7 +215,8 @@ module timing {
 }
 
 /// SW-081 taken exactly: 1.25 times the mean of one gateway's process is one
-/// frame every 52.364 s, not 52.
+/// frame every 52.364 s, not 52. A whole queue takes 10,472.8 s, which leaves
+/// 27.2 s instead of 100.
 module timing_exact {
   import surb_timing(EPOCH_SECONDS = 3600, EPOCH_TOLERANCE_SECONDS = 900, SENDER_LEAD_SECONDS = 600,
     SKEW = 120, ROUTE_MAX = 540, HOLD_MAX = 120, LINK_MARGIN = 60, QUEUE_MAX = 200,

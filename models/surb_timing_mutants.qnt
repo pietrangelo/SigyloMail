@@ -2,8 +2,8 @@
 //
 // Mutation tests for surb_timing.qnt. Each module moves one constant to the
 // nearest value that breaks the property named next to it, so the list is also
-// the table of what the design can still afford. SET_BACK is a bug in the code,
-// the rest are changes to the design.
+// the table of what the RFC can still afford. SET_BACK is a bug in the code,
+// the rest are changes to the RFC.
 
 /// Windows one second shorter. Must break P9_everyNodeAccepts.
 module m01_tolerance899 {
@@ -40,7 +40,7 @@ module m05_route541 {
     DOWNLINK_MS = 52000, REPLY_KEYS = 10800, SET_BACK = 0).* from "./surb_timing"
 }
 
-/// SW-084 as the RFC has it today, with the hold of D12. Must break P9_everyNodeAccepts.
+/// The 600 s that SW-084 allowed before the wait of SW-048. Must break P9_everyNodeAccepts.
 module m06_route600 {
   import surb_timing(EPOCH_SECONDS = 3600, EPOCH_TOLERANCE_SECONDS = 900, SENDER_LEAD_SECONDS = 600, SKEW = 120,
     ROUTE_MAX = 600, HOLD_MAX = 120, LINK_MARGIN = 60, QUEUE_MAX = 200,
@@ -61,7 +61,7 @@ module m08_link61 {
     DOWNLINK_MS = 52000, REPLY_KEYS = 10800, SET_BACK = 0).* from "./surb_timing"
 }
 
-/// release_at read on the wall clock, which goes from +120 to -120 meanwhile. Must break P9_everyNodeAccepts.
+/// Waits measured on the system clock, against SW-028: it goes from +120 to -120 meanwhile. Must break P9_everyNodeAccepts.
 module m09_wallClockHold {
   import surb_timing(EPOCH_SECONDS = 3600, EPOCH_TOLERANCE_SECONDS = 900, SENDER_LEAD_SECONDS = 600, SKEW = 120,
     ROUTE_MAX = 540, HOLD_MAX = 120, LINK_MARGIN = 60, QUEUE_MAX = 200,
@@ -75,7 +75,7 @@ module m10_keys10699 {
     DOWNLINK_MS = 52000, REPLY_KEYS = 10699, SET_BACK = 0).* from "./surb_timing"
 }
 
-/// SW-038 as the RFC has it today: one hour. Must break P10_keysOutliveQueue.
+/// The hour that SW-038 allowed before. Must break P10_keysOutliveQueue.
 module m11_keys3600 {
   import surb_timing(EPOCH_SECONDS = 3600, EPOCH_TOLERANCE_SECONDS = 900, SENDER_LEAD_SECONDS = 600, SKEW = 120,
     ROUTE_MAX = 540, HOLD_MAX = 120, LINK_MARGIN = 60, QUEUE_MAX = 200,
@@ -89,11 +89,11 @@ module m12_queue202 {
     DOWNLINK_MS = 52000, REPLY_KEYS = 10800, SET_BACK = 0).* from "./surb_timing"
 }
 
-/// A frame every 52.505 s downstream. Must break P10_keysOutliveQueue.
-module m13_downlink52505 {
+/// A frame every 52.501 s downstream. Must break P10_keysOutliveQueue.
+module m13_downlink52501 {
   import surb_timing(EPOCH_SECONDS = 3600, EPOCH_TOLERANCE_SECONDS = 900, SENDER_LEAD_SECONDS = 600, SKEW = 120,
     ROUTE_MAX = 540, HOLD_MAX = 120, LINK_MARGIN = 60, QUEUE_MAX = 200,
-    DOWNLINK_MS = 52505, REPLY_KEYS = 10800, SET_BACK = 0).* from "./surb_timing"
+    DOWNLINK_MS = 52501, REPLY_KEYS = 10800, SET_BACK = 0).* from "./surb_timing"
 }
 
 /// Retries from 2271 s: an eighth SURB becomes pending. Must break P13_sevenPendingAtMost.

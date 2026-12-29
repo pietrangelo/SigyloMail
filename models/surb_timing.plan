@@ -4,9 +4,9 @@ holds timing step P9_everyNodeAccepts samples=2000 steps=12
 holds timing latest P9_everyNodeAccepts steps=12
 holds timing earliest P9_everyNodeAccepts steps=12
 holds timing latest P10_keysOutliveQueue steps=12
-holds timing_exact latest P10_keysOutliveQueue steps=12
 holds timing earliest P9_earlyMargin60 steps=12
 holds timing latest P10_margin101 steps=12
+holds timing_exact latest P10_margin28 steps=12
 holds retries fastest P13_sevenPendingAtMost steps=10
 holds retries slowest P13_retryBeforeExpiry steps=10
 
@@ -20,6 +20,7 @@ reach retries fastest W_sevenPending steps=10
 limit timing latest L9_lateMargin2 steps=12
 limit timing earliest L9_earlyMargin61 steps=12
 limit timing latest L10_margin102 steps=12
+limit timing_exact latest L10_margin29 steps=12
 limit timing latest L9_acceptedIsAnswered steps=12
 
 # The nearest value of each constant that breaks its property.
@@ -35,16 +36,17 @@ mutant m09_wallClockHold latest P9_everyNodeAccepts steps=12
 mutant m10_keys10699 latest P10_keysOutliveQueue steps=12
 mutant m11_keys3600 latest P10_keysOutliveQueue steps=12
 mutant m12_queue202 latest P10_keysOutliveQueue steps=12
-mutant m13_downlink52505 latest P10_keysOutliveQueue steps=12
+mutant m13_downlink52501 latest P10_keysOutliveQueue steps=12
 mutant m14_retry2271 fastest P13_sevenPendingAtMost steps=12
 mutant m15_retry12301 slowest P13_retryBeforeExpiry steps=12
 mutant m03_lead661 earliest P9_earlyMargin60 steps=12
 mutant m10_keys10699 latest P10_margin101 steps=12
+mutant m10_keys10699 latest P10_margin28 steps=12
 
 verify timing P9_everyNodeAccepts 10
 verify timing P9_earlyMargin60 10
 verify timing P10_margin101 10
-verify timing_exact P10_keysOutliveQueue 10
+verify timing_exact P10_margin28 10
 verify retries P13_sevenPendingAtMost 8
 verify retries P13_retryBeforeExpiry 8
 
