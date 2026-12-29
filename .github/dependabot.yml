@@ -1,0 +1,21 @@
+version: 2
+
+# L'attesa di 7 giorni evita di adottare una versione compromessa appena pubblicata.
+# Non si applica agli aggiornamenti di sicurezza, che arrivano subito.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minori:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
