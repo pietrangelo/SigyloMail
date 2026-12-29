@@ -176,7 +176,7 @@ pub trait MixStrategy {
 }
 
 /// With no mail queued, `Deposit` writes a dummy flow.
-pub enum Emission { Deposit, Read, Loop }
+pub enum Emission { Deposit, Read }
 
 /// One instance per gateway. The signature does not expose the state of the queue.
 /// That the timings do not depend on it is verified by the test of SW-080.
