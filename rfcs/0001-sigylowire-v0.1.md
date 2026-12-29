@@ -604,7 +604,7 @@ The maximum is 64 × 3936 = 251,904 bytes, about 246 KiB.
 
 **SW-075.** A restore from backup MUST close the E2E sessions and open new ones. The client MUST NOT resume a restored ratchet.
 
-**SW-076.** Keys and plaintexts are zeroised when they are no longer needed. Local persistence is encrypted with a key derived from the passphrase or from the system keychain.
+**SW-076.** Keys and plaintexts are wiped when they are no longer needed. Local persistence is encrypted with a key derived from the passphrase or from the system keychain.
 
 ## 10. Cover traffic
 

@@ -42,7 +42,7 @@ The order is a security property: recording a tag before authenticating lets the
 
 - The domains follow the [Rosette](references/rosette.md). `sigylowire-crypto` too is synchronous and without I/O: async, clock and network live only in `sigylowire-runtime`.
 - The deterministic RNG lives in `sigylowire-testkit`, only as a dev-dependency and never behind a feature.
-- The profiles use `panic = "unwind"`: with `abort` the `Drop`s do not zeroise the keys.
+- The profiles use `panic = "unwind"`: with `abort` the `Drop`s do not wipe the keys.
 
 ## Post-quantum
 

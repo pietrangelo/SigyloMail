@@ -57,7 +57,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | ID | Looks right | What happens | Do this | Test |
 |---|---|---|---|---|
 | R01 | test RNG behind a feature | feature unification enables it in production | separate test crate | `cargo tree -e normal` does not contain it |
-| R02 | `panic = "abort"` | the keys are not zeroised | `unwind` | check of the profile in the manifest |
+| R02 | `panic = "abort"` | the keys are not wiped | `unwind` | check of the profile in the manifest |
 | R03 | `#[derive(Debug)]` on a struct with keys | secrets in the logs | manual redacted `Debug` | the output does not contain the bytes |
 | R04 | lock held across `.await` | the node stalls | synchronous domain, lock closed first | `await_holding_lock` lint; for tokio guards, which it does not see, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
 | R05 | cancelling a future after the tag has been recorded | the frame is lost silently | complete the forwarding in a task that is not cancelled | interruption at every `.await`, no frame forwarded twice |
