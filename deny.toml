@@ -1,0 +1,36 @@
+# Regole per le dipendenze Rust. Controllo locale: cargo deny --all-features check
+
+[advisories]
+yanked = "deny"
+# Un'eccezione va in `ignore` con l'ID RUSTSEC e il motivo.
+ignore = []
+
+[licenses]
+# Compatibili con la AGPL-3.0 del progetto.
+allow = [
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+unused-allowed-license = "allow"
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Una dipendenza da git deve indicare la revisione esatta (`rev`), mai un branch o un tag.
+required-git-spec = "rev"
+# Ogni repository git ammesso va elencato qui, dopo una scelta esplicita.
+allow-git = []
