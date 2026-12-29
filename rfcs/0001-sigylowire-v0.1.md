@@ -82,7 +82,7 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | A6 | Sybil and DoS | Many fake clients or nodes | Fake nodes excluded by admission. Fake clients slowed down, not stopped |
 | A7 | Global passive | All links | **No numerical guarantee in the long term.** Partial protection, to be measured in simulation |
 | A8 | Future quantum adversary that records today | Archives the traffic and opens it later | Content, routes and slots stay protected |
-| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain. It can forge tokens (§11) |
+| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain. It can forge tokens (§11). If it has also intercepted `inv`, it can impersonate a contact when a session starts, and so read what is sent to it (§9.4) |
 | A10 | Temporary compromise of the device | Copies the keys at one instant | Past and future protected within the limits of §9.4 |
 
 Out of scope: permanently compromised device, malicious contact who reveals what they receive, physical security, hiding the very fact of using SigyloWire.
@@ -696,9 +696,12 @@ There is no amplification: each frame corresponds to at most one of the same siz
 | **Token: unforgeability** | Blind RSA | Not needed | **No** |
 | Proof of work | Equi-X, based on hashes | Not needed | Yes, with loss of margin |
 
-The only non-PQ part is the forgeability of the tokens. Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
+Two parts are not PQ:
 
-PQ alternatives exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
+- **Unforgeability of the tokens.** Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
+- **Identity authentication in PQXDH.** Whoever broke it and also knew `inv` could **impersonate a contact** when a session starts, and so read what is sent to the false contact. Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2). The defence is therefore the secrecy of `inv`: it does not hold if someone has intercepted the invitation (§9.4).
+
+PQ alternatives to the tokens exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
 
 ## 13. Mature libraries and our own parts
 
@@ -855,6 +858,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L7 | The issuer can refuse tokens, and therefore censor. It cannot identify who uses them |
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
+| L10 | Identity authentication in PQXDH is not PQ. Against A9 it relies on `inv` not having been intercepted (§9.4) |
 
 ### Open questions
 

@@ -68,6 +68,21 @@ fn trap_ids(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Trap ids on the lines of a source that cite a trap.
+fn cited_traps(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| l.to_ascii_lowercase().contains("trap"))
+        .flat_map(trap_ids)
+        .collect()
+}
+
+#[test]
+fn a_trap_citation_is_seen_in_any_case_and_in_the_plural() {
+    let source =
+        "/// Trap A02.\n/// SW-040 (trap D01).\n/// SW-036, traps D07 and M09.\nlet a = R01;";
+    assert_eq!(cited_traps(source), ["A02", "D01", "D07", "M09"]);
+}
+
 #[test]
 fn every_skill_declares_its_own_name_and_when_to_use_it() {
     for dir in skill_dirs() {
@@ -174,14 +189,12 @@ fn trap_ids_are_unique_and_every_cited_trap_exists() {
     }
     for source in sources {
         let text = read(&source);
-        for line in text.lines().filter(|l| l.contains("Trap")) {
-            for id in trap_ids(line) {
-                assert!(
-                    known.contains(id),
-                    "{}: unknown trap {id}",
-                    source.display()
-                );
-            }
+        for id in cited_traps(&text) {
+            assert!(
+                known.contains(id),
+                "{}: unknown trap {id}",
+                source.display()
+            );
         }
     }
 }

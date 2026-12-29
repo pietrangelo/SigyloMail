@@ -61,7 +61,7 @@ The order is a security property: recording a tag before authenticating lets the
 | Comparisons and wiping | `subtle`, `zeroize` | XOR loops, `fill(0)` |
 | Random source | `rand_core::CryptoRng` trait | a trait of our own |
 
-Versions, audits and parts we write ourselves: §13 of the specification. Before adding a library check version, maintenance and audits today, not from memory.
+Versions: [RFC 0002, §7](../../../rfcs/0002-workspace.md#7-libraries). Audits and parts we write ourselves: [RFC 0001, §13](../../../rfcs/0001-sigylowire-v0.1.md#13-mature-libraries-and-our-own-parts). Before adding a library check version, maintenance and audits today, not from memory.
 
 ## Where to read next
 
