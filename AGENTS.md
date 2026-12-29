@@ -39,7 +39,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 | Argomento | Proprietario |
 |---|---|
 | Threat model, formato, dimensioni, epoche, comandi, suite, requisiti `SW-nnn` | Specifica: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
-| Librerie, versioni, firme dei trait | Design del workspace, non ancora nel repository: chiedilo a chi coordina |
+| Librerie, versioni, trait ancora da scrivere | Design del workspace: [RFC 0002](rfcs/0002-workspace.md) |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |
 | Anelli, ruoli dei crate, porte | `references/rosette.md` |
