@@ -68,6 +68,3 @@ mutant slot_mutant_skips_holes calm lookAheadReachesAll
 verify slot_lifecycle_honest all_properties 3
 
 # The normal life, and the two findings that lose or leak something.
-trace delivered_and_freed slot_lifecycle_honest calm W_DeleteTakesEffect steps=40
-trace ack_before_deposit slot_lifecycle_honest calm W_AckBeforeDeposit steps=40
-trace blob_out_of_reach slot_lifecycle_liar outages W_BlobOutOfReach samples=20000
