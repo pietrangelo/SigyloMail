@@ -1,0 +1,55 @@
+# Replies through SURBs: see surb_replies.qnt.
+holds replies step all_properties samples=400
+holds replies fair P11_everyRequestEnds samples=100 steps=100
+holds replies crossing all_properties samples=150 steps=40
+holds replies reboots P1_noFrameOpensTwice samples=150 steps=30
+
+# Retry and late original, each command (properties 4 to 6).
+reach replies crossing W_depositCrossed steps=40
+reach replies crossing W_fetchCrossed steps=40
+reach replies crossing W_ackCrossed steps=40
+reach replies crossing W_lateMiss steps=40
+reach replies honest W_missThenWritten
+reach replies honest W_allDone
+# Losses, replays, restarts (properties 1 to 3, 7, 8).
+reach replies step W_closedSession
+reach replies step W_queueFull
+reach replies step W_unreadable
+reach replies step W_unknownSurb
+reach replies step W_deadSurb
+reach replies step W_heldReplyLost
+reach replies reboots W_requestReplayedAfterRestart
+reach replies reboots W_replyReplayedAfterRestart
+reach replies honest W_twoEpochs
+reach replies honest W_keysExpired
+# ACK_DELETE 1 to 24 hours after the read (D10).
+reach replies honest W_ackAfterMidnight
+reach replies honest W_ackAfterExpiry
+# Property 11 is met with every fault spent.
+reach replies fair W_doneDespiteFaults steps=100
+
+limit replies honest L_silenceMeansNotDone
+limit replies honest L_noFrameAfterFailure
+
+mutant m01_keysKept step P1_oneReplyPerSurb
+mutant m02_restartKeepsEpoch reboots P1_noFrameOpensTwice
+mutant m03_restartTrustsClock reboots P1_noFrameOpensTwice
+mutant m04_keysGoIfOpened step P2_keysGoAtFirstUse
+mutant m05_keysOnDisk step P2_keysGoAtFirstUse
+mutant m06_zerosUnchecked step P3_replyMatchesRequest
+mutant m07_tokenBeforeSlot crossing P4_depositOnce
+mutant m08_retryPaysAgain crossing P4_depositOnce
+mutant m09_ackAfterMiss honest P5_deleteOnlyWhatWasRead
+mutant m10_lastAnswerWins crossing P6_lateReplyIsHarmless
+mutant m11_opensTwice crossing P6_lateReplyIsHarmless
+mutant m12_setGoesFirst honest P7_keyWithItsSet
+mutant m13_errorFrame step P8_discardsAreSilent
+mutant m14_retryAtOnce step P8_discardsAreSilent
+mutant m15_runsBeforeChecking step P12_deadSurbRunsNothing
+mutant m16_neverRetries fair P11_everyRequestEnds
+mutant m17_sameFrameAgain fair P11_everyRequestEnds
+
+verify replies_small all_properties 3
+
+trace late_miss_after_retry replies crossing W_lateMiss steps=30
+trace replay_after_restart replies reboots W_replyReplayedAfterRestart steps=14
