@@ -1,30 +1,26 @@
-# Sicurezza
+# Security
 
-SigyloWire e SigyloMail sono sperimentali e **non hanno ricevuto un audit indipendente**. Non usarli per proteggere comunicazioni reali.
+SigyloWire and SigyloMail are experimental and **have not received an independent audit**. Do not use them to protect real communications.
 
-## Segnalare una vulnerabilità
+## Reporting a vulnerability
 
-Usa la [segnalazione privata di GitHub](https://github.com/pietrangelo/SigyloMail/security/advisories/new). Non aprire issue, discussioni o pull request pubbliche: esporrebbero il problema prima della correzione.
+Use [GitHub private reporting](https://github.com/pietrangelo/SigyloMail/security/advisories/new). Do not open public issues, discussions or pull requests: they would expose the problem before the fix. English reports are welcome.
 
-Scrivi, se puoi:
+Write, if you can:
 
-- il commit e la parte coinvolta (specifica, crate, CI);
-- come riprodurre il problema;
-- che cosa ottiene chi attacca, per esempio leggere un messaggio o collegare mittente e destinatario.
+- the commit and the part involved (specification, crate, CI);
+- how to reproduce the problem;
+- what the attacker gains, for example reading a message or linking sender and recipient.
 
-Non includere dati di altre persone né chiavi reali.
+Do not include other people's data or real keys.
 
-## Che cosa interessa
+## What is of interest
 
-- Perdita di riservatezza o integrità dei messaggi.
-- Metadati che permettono di collegare mittente, destinatario, indirizzo IP e orario.
-- Replay, differenze osservabili tra errori, consumo di risorse senza limite.
-- Dipendenze o workflow che permettono di alterare il codice.
+- Loss of confidentiality or integrity of messages.
+- Metadata that allows linking sender, recipient, IP address and time.
+- Replay, observable differences between errors, unlimited resource consumption.
+- Dependencies or workflows that allow the code to be altered.
 
-I limiti già dichiarati nella specifica non sono vulnerabilità. Un modo per superarli più facilmente di quanto dichiarato lo è.
+The limits already declared in the specification are not vulnerabilities. A way to overcome them more easily than declared is one.
 
-Si corregge solo il branch `main`: non esistono ancora versioni pubblicate.
-
-## English
-
-Experimental and unaudited: do not rely on it for real communications. Please report vulnerabilities through [GitHub private reporting](https://github.com/pietrangelo/SigyloMail/security/advisories/new), never in public issues. English reports are welcome.
+Only the `main` branch is fixed: there are no published versions yet.
