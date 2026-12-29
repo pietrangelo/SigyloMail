@@ -45,6 +45,7 @@ from kyber_py.ml_kem import ML_KEM_768
 
 FRAME, HEADER, LAYER, PAYLOAD, CELL, HOPS = 16384, 4768, 1192, 11576, 11560, 4
 FORWARD, TO_MAILBOX, DEPOSIT = 1, 2, 1
+MAX_TOTAL_DELAY_MS = 600_000
 XWING_LABEL = bytes.fromhex("5c2e2f2f5e5c")
 
 
@@ -204,7 +205,8 @@ def request_cell():
 
 def layered_frame():
     prefix = bytes([1, 1, 1, 0]) + (0x01020304).to_bytes(4, "big")
-    delays = {1: 1, 2: 60_000, 3: 600_000}
+    delays = {1: 1, 2: 60_000, 3: 539_999}
+    assert sum(delays.values()) == MAX_TOTAL_DELAY_MS  # SW-084: the longest route a client may build
     hops = {}
     for j in range(1, HOPS + 1):
         seed = bytes(range(0x20 * (j - 1), 0x20 * j))

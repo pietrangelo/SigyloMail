@@ -342,7 +342,7 @@ Offset fissi, nessun campo lunghezza.
 
 Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette l'header nel frame e lo invia. Ogni hop applica `Dec`. Il gateway legge `session_id` e `surb_id` e consegna un frame DELIVER. Il client ritrova le chiavi tramite `surb_id`, riapplica `Enc` con quelle dei nodi in ordine inverso, poi apre con `ks`.
 
-`HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS.
+`HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS. `ks` DEVE essere di 32 byte casuali uniformi, nuovi per ogni SURB: per questo si usa direttamente come PRK, senza `HKDF-Extract`.
 
 **SW-038.** Un SURB vale una volta sola. Il client DEVE cancellarne le chiavi all'arrivo della risposta o un'ora dopo la fine della finestra dell'epoca, e scartare in silenzio `surb_id` ignoti o già usati. `session_id` è casuale, scelto dal client a ogni connessione al gateway.
 
@@ -365,7 +365,7 @@ L'ordine è normativo:
 1. lunghezza e prefisso (SW-030);
 2. `dest` (SW-032) ed epoca (SW-020);
 3. limite di frequenza del collegamento (§11.3), prima di qualunque operazione con chiave privata;
-4. decapsulazione, derivazione, AEAD dell'header;
+4. decapsulazione (SW-046), derivazione, AEAD dell'header, controllo del routing (SW-045);
 5. `check_and_insert(epoch, rt)` in una sola operazione atomica;
 6. `Dec` del payload;
 7. attesa di `delay_ms`, poi inoltro o consegna.
