@@ -37,6 +37,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | D11 | ripristinare il ratchet da un backup e continuare | due copie dello stato producono la stessa chiave e lo stesso nonce | casualità fresca nella chiave di ogni messaggio, sessione nuova dopo un ripristino | due copie dello stesso stato, nessuna coppia chiave/nonce uguale |
 | D12 | lasciare slot ed epoca fuori dai dati autenticati | un `Blob` vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
 | D13 | strati del mixnet solo X25519 | chi registra oggi legge domani il grafo sociale | KEM ibrido in ogni strato | la chiave di ogni strato cambia se cambia il segreto ML-KEM |
+| D14 | dopo un riavvio senza storico, fidarsi dell'orologio per sapere quali epoche sono già aperte | con l'orologio indietro di pochi secondi un'epoca usata sembra nuova e il replay passa | salvare l'epoca più alta mai aperta e ripartire dalla successiva | riavvio con orologio arretrato, replay rifiutato |
 
 ## Disponibilità
 
@@ -56,7 +57,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | R02 | `panic = "abort"` | le chiavi non vengono azzerate | `unwind` | controllo del profilo nel manifest |
 | R03 | `#[derive(Debug)]` su una struct con chiavi | segreti nei log | `Debug` manuale oscurato | l'output non contiene i byte |
 | R04 | lock tenuto attraverso `.await` | stallo del nodo | dominio sincrono, lock chiuso prima | lint `await_holding_lock`; per i guard tokio, che non vede, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
-| R05 | annullare una future tra tag registrato e inoltro | il messaggio è perso e il nuovo invio risulta replay | registrare tag e frame in uscita insieme, poi inoltrare | interruzione a ogni `.await`, nessun messaggio perso |
+| R05 | annullare una future dopo la registrazione del tag | il frame è perso in silenzio | completare l'inoltro in un task che non viene annullato | interruzione a ogni `.await`, nessun frame inoltrato due volte |
 | R06 | `Zeroizing<Vec<u8>>` che cresce | la riallocazione lascia il segreto nel blocco liberato | array a dimensione fissa | un allocatore di test non trova il segreto nei blocchi liberati |
 
 ## Aggiungere una voce
