@@ -1,6 +1,6 @@
 ---
 name: sigylowire
-description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala quando il lavoro tocca un crate `sigylowire-*` o `sigylomail-*`, il frame, slot, epoche, anti-replay, ratchet, mixnet, FETCH/DEPOSIT/ACK/EPOCH_SYNC, chiavi, crittografia post-quantistica o errori di rete.
+description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala quando il lavoro tocca un crate `sigylowire-*` o `sigylomail-*`, il frame, slot, epoche, anti-replay, ratchet, mixnet, FETCH/DEPOSIT/ACK_DELETE/EPOCH_SYNC, chiavi, crittografia post-quantistica o errori di rete.
 ---
 
 # Scrivere SigyloWire
@@ -15,12 +15,12 @@ description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala
 
 | Scrivi | Non scrivere | Perché |
 |---|---|---|
-| `struct Epoch(u32)`, `struct SlotId([u8; N])` | `u32`, `[u8; 32]` nudi nelle firme | due valori diversi non si scambiano per errore |
+| `struct Epoch(u32)`, `struct SlotDay(u32)`, `struct SlotId([u8; N])` | `u32`, `[u8; 32]` nudi nelle firme | due valori diversi non si scambiano per errore |
 | `Frame::parse(&[u8]) -> Result<Frame, _>`, poi solo `Frame` | validazioni ripetute più avanti | ciò che è stato letto è già valido |
 | `fn accept(&mut self, now: Epoch, ..)` | `SystemTime::now()` nel dominio | tempo deterministico nei test |
 | `rng: &mut impl CryptoRng` come argomento | `rand::rng()` dentro una funzione | RNG isolato e sostituibile |
 | costanti nel modulo `layout` | dimensioni sparse nel codice | la specifica cambia in un solo punto |
-| `WriteCapability` e `ReadCapability` | un'unica `SlotKey` | chi deposita non può leggere |
+| `WriteCap` e `DeleteCap` | un'unica `SlotKey` | un diritto non si usa al posto dell'altro |
 | `enum Action { Forward { .. }, Deliver { .. } }` | `Option` e flag booleani | stati impossibili non rappresentabili |
 | `subtle::ConstantTimeEq` su tag e segreti | `==` | il tempo di confronto non rivela byte |
 | `Zeroizing<[u8; N]>` o `ZeroizeOnDrop`, `Debug` manuale oscurato | `#[derive(Clone, Debug, PartialEq)]` su una chiave | nessuna copia, nessun log |

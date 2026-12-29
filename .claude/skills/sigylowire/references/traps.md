@@ -9,10 +9,10 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | M01 | leggere slot casuali come letture finte | uno slot mai scritto è riconoscibile | riempire da sé, via mixnet, parte degli slot finti | la casella vede la stessa distribuzione di esiti |
 | M02 | leggere di più quando si aspetta posta | il ritmo segue la vita dell'utente | numero di FETCH fisso per epoca | stesso numero con zero e con molti messaggi |
 | M03 | più slot in una sola FETCH | gli slot sono dello stesso client | uno slot per richiesta | il tipo della richiesta contiene un solo slot |
-| M04 | ACK solo dopo una lettura utile | quali letture erano finte | ACK sempre, più scadenza | tanti ACK quante FETCH |
+| M04 | ACK_DELETE solo dopo una lettura utile | quali letture erano finte | ACK_DELETE sempre, più scadenza | tanti ACK_DELETE quante FETCH |
 | M05 | errori di rete distinti | la causa del rifiuto | un solo esito osservabile | ogni causa produce la stessa risposta |
 | M06 | ritrasmettere gli stessi byte | i due invii sono collegabili | nuovi strati a ogni invio | due invii dello stesso messaggio differiscono |
-| M07 | intestazione del ratchet in chiaro nella cella | gli slot di una conversazione | secondo strato AEAD con chiave derivata dallo slot | nessun byte del ratchet visibile nella cella |
+| M07 | intestazione del ratchet in chiaro nel `Blob` | gli slot di una conversazione | secondo strato AEAD con chiave derivata dallo slot | nessun byte del ratchet visibile nel `Blob` |
 | M08 | tanti frammenti quanti ne servono | la dimensione del messaggio | classi di dimensione fisse | messaggi della stessa classe, stesso numero di frame |
 | M09 | mettere lo slot nell'header di routing | un pacchetto marcato perde il body ma arriva con lo slot leggibile | slot nel payload protetto dal cifrario a blocco largo | bit-flip nel body al primo hop, l'ultimo non recupera lo slot |
 | M10 | accettare qualsiasi chiave di emissione delle credenziali | una chiave per utente lo rende tracciabile | una sola chiave per epoca, pubblicata nel documento d'epoca | chiave assente dal documento, credenziale rifiutata |
@@ -32,7 +32,7 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | D09 | PQ solo nell'handshake | traffico registrato oggi, ratchet letto domani | ratchet con contributo PQ periodico | dopo N scambi la chiave dipende da un nuovo KEM |
 | D10 | trattare `decapsulate` riuscita come prova di autenticità | ML-KEM non segnala un ciphertext alterato: restituisce un altro segreto | attendere la verifica del MAC o dell'AEAD | ciphertext alterato, errore dall'AEAD e nessun effetto sullo stato |
 | D11 | ripristinare il ratchet da un backup e continuare | due copie dello stato producono la stessa chiave e lo stesso nonce | casualità fresca nella chiave di ogni messaggio, sessione nuova dopo un ripristino | due copie dello stesso stato, nessuna coppia chiave/nonce uguale |
-| D12 | lasciare slot ed epoca fuori dai dati autenticati | una cella vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
+| D12 | lasciare slot ed epoca fuori dai dati autenticati | un `Blob` vale anche in un'altra casella o epoca | legarli ai dati associati dell'AEAD | contesto cambiato, errore dell'AEAD anche con filtro vuoto |
 | D13 | strati del mixnet solo X25519 | chi registra oggi legge domani il grafo sociale | KEM ibrido in ogni strato | la chiave di ogni strato cambia se cambia il segreto ML-KEM |
 
 ## Disponibilità

@@ -25,7 +25,7 @@ Un test già rosso o già in main non si modifica per farlo passare. Se è il te
 | Filtro o finestra | replay, fuori ordine, bordo dell'epoca, filtro pieno |
 | Chiavi o ratchet | fuori ordine, crash prima dell'invio, `Debug` oscurato |
 | Risposte di rete | stesso esito e stessa dimensione per ogni causa |
-| Letture e ACK del client | stesso traffico con posta e senza |
+| Letture e cancellazioni del client | stesso traffico con posta e senza |
 | Bug segnalato | prima il test che lo riproduce |
 
 Il nome del test è la regola in forma di frase: `a_forged_frame_does_not_burn_the_tag_of_the_real_one`, non `test_replay_2`. Tempo e casualità entrano dal test, mai dall'ambiente.

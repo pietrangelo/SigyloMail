@@ -20,7 +20,7 @@ Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Se puo
 | Avversario | Vede o controlla | Domanda |
 |---|---|---|
 | Osservatore locale | il collegamento di un client | capisce quando arriva posta? |
-| Casella curiosa | slot, celle, orari, ACK | collega due slot, o un DEPOSIT a una FETCH? |
+| Casella curiosa | slot, blob, orari, cancellazioni | collega due slot, o un DEPOSIT a una FETCH? |
 | Mix malevolo | un hop, può scartare, ritardare, marcare | riconosce il pacchetto più avanti? |
 | Collusione | mix e casella insieme | cosa ottiene in più della somma? |
 | Client ostile | invia byte arbitrari | esaurisce memoria, slot o filtro? |
