@@ -26,9 +26,31 @@ pub(crate) struct Layer<'a> {
 
 impl<'a> Layer<'a> {
     /// Cuts the layer of the node at `position` out of the header field.
-    pub(crate) fn split(_header: &'a [u8; HEADER_LEN], _position: HopPosition) -> Option<Self> {
-        None // STUB
+    ///
+    /// Never `None` in practice: the field has room for the layers of every
+    /// position.
+    pub(crate) fn split(header: &'a [u8; HEADER_LEN], position: HopPosition) -> Option<Self> {
+        let next_layers = position.layers_after().saturating_mul(HEADER_LAYER_LEN);
+        let (ciphertext, rest) = header.split_first_chunk()?;
+        let (sealed, rest) = rest.split_at_checked(ROUTING_LEN.saturating_add(next_layers))?;
+        let (mac, _filler) = rest.split_first_chunk()?;
+        Some(Self { ciphertext, sealed, mac })
     }
+
+    /// The layer as it travels.
+    pub(crate) fn to_vec(&self) -> Vec<u8> {
+        [self.ciphertext, self.sealed, self.mac].concat()
+    }
+}
+
+/// A header field that starts with `layers`. The rest is zero: whoever sends the
+/// frame writes the filler.
+pub(crate) fn header_field(layers: &[u8]) -> Box<[u8; HEADER_LEN]> {
+    let mut header = Box::new([0; HEADER_LEN]);
+    for (slot, byte) in header.iter_mut().zip(layers) {
+        *slot = *byte;
+    }
+    header
 }
 
 #[cfg(test)]

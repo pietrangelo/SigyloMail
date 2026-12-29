@@ -1,7 +1,9 @@
 use std::fmt;
 
-use sigylowire_core::{HopDelay, NodeId};
+use sigylowire_core::{HopDelay, MAX_HOP_DELAY_MS, NodeId};
 use thiserror::Error;
+
+use super::{position::HopPosition, routing::Routing};
 
 /// A mix on the route, with its public key for the epoch of the frame.
 pub struct MixHop<K> {
@@ -11,6 +13,13 @@ pub struct MixHop<K> {
     pub key: K,
     /// How long it holds the frame.
     pub delay: HopDelay,
+}
+
+impl<K> MixHop<K> {
+    const fn hop(&self, position: HopPosition, next: NodeId) -> Hop<'_, K> {
+        let routing = Routing::Forward { next, delay: self.delay };
+        Hop { position, id: self.id, key: &self.key, routing }
+    }
 }
 
 /// The node that hosts the mailbox, with its public key for the epoch.
@@ -27,6 +36,15 @@ pub struct MailboxHop<K> {
 pub struct Route<K> {
     mixes: [MixHop<K>; 3],
     mailbox: MailboxHop<K>,
+}
+
+/// One node of a route, seen by whoever builds its layer.
+pub(crate) struct Hop<'a, K> {
+    pub(crate) position: HopPosition,
+    pub(crate) id: NodeId,
+    pub(crate) key: &'a K,
+    /// What its layer tells it.
+    pub(crate) routing: Routing,
 }
 
 /// Why some nodes do not make a route.
@@ -46,9 +64,35 @@ impl<K> Route<K> {
     /// # Errors
     ///
     /// [`RouteError`] if a node appears twice, or if the delays together exceed
-    /// [`MAX_HOP_DELAY_MS`](sigylowire_core::MAX_HOP_DELAY_MS).
+    /// [`MAX_HOP_DELAY_MS`].
     pub fn new(mixes: [MixHop<K>; 3], mailbox: MailboxHop<K>) -> Result<Self, RouteError> {
-        Ok(Self { mixes, mailbox }) // STUB
+        let [first, second, third] = &mixes;
+        let ids = [first.id, second.id, third.id, mailbox.id];
+        if ids.iter().enumerate().any(|(i, id)| ids.iter().take(i).any(|earlier| earlier == id)) {
+            return Err(RouteError::RepeatedNode);
+        }
+        let total_millis: u128 = mixes.iter().map(|mix| mix.delay.get().as_millis()).sum();
+        if total_millis > u128::from(MAX_HOP_DELAY_MS) {
+            return Err(RouteError::TooSlow);
+        }
+        Ok(Self { mixes, mailbox })
+    }
+
+    /// Every node with its instructions, in the order in which they open the
+    /// frame.
+    pub(crate) fn hops(&self) -> [Hop<'_, K>; 4] {
+        let ([first, second, third], mailbox) = (self.mixes(), self.mailbox());
+        [
+            first.hop(HopPosition::First, second.id),
+            second.hop(HopPosition::Second, third.id),
+            third.hop(HopPosition::Third, mailbox.id),
+            Hop {
+                position: HopPosition::Edge,
+                id: mailbox.id,
+                key: &mailbox.key,
+                routing: Routing::DeliverToMailbox,
+            },
+        ]
     }
 
     /// The mixes, in the order in which they open the frame.

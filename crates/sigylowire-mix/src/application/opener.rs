@@ -1,12 +1,26 @@
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    fmt,
+};
 
 use sigylowire_core::{
     Action, AuthenticationFailed, Epoch, Frame, FrameOpener, HEADER_LEN, NodeId, Opened,
+    PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext, REQUEST_LEN, Relay,
 };
+use subtle::ConstantTimeEq;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
-use super::ports::{HybridKem, LayerSuite};
-use crate::core::{position::HopPosition, routing::Routing, secrets::PayloadKey};
+use super::{
+    key_schedule::{LayerContext, derive_keys},
+    ports::{HybridKem, LayerSuite},
+};
+use crate::core::{
+    layer::{Layer, header_field},
+    position::HopPosition,
+    routing::Routing,
+    secrets::PayloadKey,
+};
 
 /// Removes one node's layer from the frames addressed to it.
 ///
@@ -44,8 +58,15 @@ impl<S: HybridKem> LayerOpener<S> {
     /// # Errors
     ///
     /// [`KeyRefused`]: whatever was installed before stays as it was.
-    pub fn install_key(&mut self, _epoch: Epoch, _key: S::PrivateKey) -> Result<(), KeyRefused> {
-        Ok(()) // STUB
+    pub fn install_key(&mut self, epoch: Epoch, key: S::PrivateKey) -> Result<(), KeyRefused> {
+        if epoch < self.oldest {
+            return Err(KeyRefused::EpochForgotten);
+        }
+        let Entry::Vacant(vacant) = self.keys.entry(epoch) else {
+            return Err(KeyRefused::AlreadyInstalled);
+        };
+        vacant.insert(key);
+        Ok(())
     }
 }
 
@@ -55,8 +76,8 @@ impl<S: HybridKem> fmt::Debug for LayerOpener<S> {
     }
 }
 
-/// What an authentic layer yields. It is wiped on drop and its `Debug` shows
-/// nothing.
+/// What an authentic layer yields. The payload key is wiped on drop, and `Debug`
+/// shows nothing.
 pub struct LayerInstructions {
     routing: Routing,
     /// The layers of the nodes that follow, at the start of the field.
@@ -77,18 +98,67 @@ impl<S: LayerSuite> FrameOpener for LayerOpener<S> {
     /// carry out, so that its replay tag is never registered.
     fn open_header(
         &self,
-        _frame: &Frame<'_>,
+        frame: &Frame<'_>,
     ) -> Result<Opened<LayerInstructions>, AuthenticationFailed> {
-        Err(AuthenticationFailed) // STUB
+        let key = self.keys.get(&frame.epoch).ok_or(AuthenticationFailed)?;
+        let layer = Layer::split(frame.header, self.position).ok_or(AuthenticationFailed)?;
+        let secret = self.suite.decapsulate(key, layer.ciphertext)?;
+        let context = LayerContext {
+            prefix: frame.prefix(),
+            node: self.id,
+            position: self.position,
+            ciphertext: layer.ciphertext,
+        };
+        let keys = derive_keys(&self.suite, &secret, &context);
+
+        let mut body = Zeroizing::new(layer.sealed.to_vec());
+        self.suite.open(&keys.header, &context.associated_data(), &mut body, layer.mac)?;
+        let (routing, next_layers) = body.split_first_chunk().ok_or(AuthenticationFailed)?;
+        let instructions = LayerInstructions {
+            routing: Routing::parse(routing, self.position).ok_or(AuthenticationFailed)?,
+            next_layers: header_field(next_layers),
+            payload_key: keys.payload,
+        };
+        Ok(Opened::new(frame.epoch, keys.replay_tag, instructions))
     }
 
     fn open_payload(
         &self,
-        _instructions: LayerInstructions,
-        _frame: &Frame<'_>,
+        instructions: LayerInstructions,
+        frame: &Frame<'_>,
     ) -> Result<Action, AuthenticationFailed> {
-        Err(AuthenticationFailed) // STUB
+        let mut payload = Plaintext::zeroed();
+        payload.as_mut_bytes().copy_from_slice(frame.payload);
+        self.suite.decrypt(&instructions.payload_key, payload.as_mut_bytes());
+
+        match instructions.routing {
+            Routing::Forward { next, delay } => Ok(Action::Forward(Relay {
+                next,
+                delay,
+                hops_left: self.position.hops_left().ok_or(AuthenticationFailed)?,
+                header: instructions.next_layers,
+                payload: Box::new(*payload.as_bytes()),
+            })),
+            Routing::DeliverToMailbox => checked_request(&payload).map(Action::Deliver),
+        }
     }
 
-    fn forget_before(&mut self, _oldest: Epoch) {} // STUB
+    fn forget_before(&mut self, oldest: Epoch) {
+        self.oldest = self.oldest.max(oldest);
+        self.keys = self.keys.split_off(&self.oldest);
+    }
+}
+
+/// The request behind the zeros that open an untouched payload.
+fn checked_request(
+    payload: &Plaintext<PAYLOAD_LEN>,
+) -> Result<Plaintext<REQUEST_LEN>, AuthenticationFailed> {
+    let (check, request) = payload.as_bytes().split_at(PAYLOAD_CHECK_LEN);
+    if !bool::from(check.ct_eq(&[0; PAYLOAD_CHECK_LEN])) {
+        return Err(AuthenticationFailed);
+    }
+    let mut plaintext = Plaintext::zeroed();
+    // Cannot panic: a payload is the check and then exactly one request.
+    plaintext.as_mut_bytes().copy_from_slice(request);
+    Ok(plaintext)
 }

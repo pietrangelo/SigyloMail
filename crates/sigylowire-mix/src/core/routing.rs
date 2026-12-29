@@ -1,8 +1,11 @@
 use std::fmt;
 
-use sigylowire_core::{HopDelay, NodeId};
+use sigylowire_core::{HopDelay, NODE_ID_LEN, NodeId};
 
 use super::{layer::ROUTING_LEN, position::HopPosition};
+
+const FORWARD: u8 = 1;
+const DELIVER_TO_MAILBOX: u8 = 2;
 
 /// What a layer tells the node that opens it:
 /// `command (1) | zero (3) | delay in ms (4) | next node (32)`.
@@ -22,14 +25,35 @@ pub(crate) enum Routing {
 impl Routing {
     /// The only valid encoding.
     pub(crate) fn to_bytes(self) -> [u8; ROUTING_LEN] {
-        [0; ROUTING_LEN] // STUB
+        let (command, delay, next) = match self {
+            Self::Forward { next, delay } => {
+                // The low 4 bytes hold every `HopDelay`.
+                let [.., a, b, c, d] = delay.get().as_millis().to_be_bytes();
+                (FORWARD, [a, b, c, d], *next.as_bytes())
+            }
+            Self::DeliverToMailbox => (DELIVER_TO_MAILBOX, [0; 4], [0; NODE_ID_LEN]),
+        };
+        let fields = [command, 0, 0, 0].into_iter().chain(delay).chain(next);
+        let mut bytes = [0; ROUTING_LEN];
+        for (slot, byte) in bytes.iter_mut().zip(fields) {
+            *slot = byte;
+        }
+        bytes
     }
 
     /// Reads the instructions meant for `position`. `None` for whatever
     /// [`to_bytes`](Self::to_bytes) does not produce, or that a node in that
     /// position must not do.
-    pub(crate) fn parse(_bytes: &[u8; ROUTING_LEN], _position: HopPosition) -> Option<Self> {
-        None // STUB
+    pub(crate) fn parse(bytes: &[u8; ROUTING_LEN], position: HopPosition) -> Option<Self> {
+        if position == HopPosition::Edge {
+            let deliver = Self::DeliverToMailbox;
+            return (*bytes == deliver.to_bytes()).then_some(deliver);
+        }
+        let [FORWARD, 0, 0, 0, a, b, c, d, next @ ..] = bytes else {
+            return None;
+        };
+        let delay = HopDelay::from_millis(u32::from_be_bytes([*a, *b, *c, *d]))?;
+        Some(Self::Forward { next: NodeId::new(*next), delay })
     }
 }
 

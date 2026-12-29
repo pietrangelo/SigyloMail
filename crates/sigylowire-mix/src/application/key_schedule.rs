@@ -1,11 +1,10 @@
-use sigylowire_core::{NodeId, PREFIX_LEN, REPLAY_TAG_LEN, ReplayTag};
-use zeroize::Zeroizing;
+use sigylowire_core::{NodeId, PREFIX_LEN, ReplayTag};
 
 use super::ports::KeyDerivation;
 use crate::core::{
     layer::KEM_CIPHERTEXT_LEN,
     position::HopPosition,
-    secrets::{HeaderKeys, LayerSecret, PayloadKey},
+    secrets::{HeaderKeys, LayerSecret, PayloadKey, Prk},
 };
 
 /// What the keys of a layer are bound to, besides its secret. If any of it
@@ -21,6 +20,13 @@ pub(crate) struct LayerContext<'a> {
     pub(crate) ciphertext: &'a [u8; KEM_CIPHERTEXT_LEN],
 }
 
+impl LayerContext<'_> {
+    /// What the MAC of the layer covers besides its sealed part.
+    pub(crate) fn associated_data(&self) -> [&[u8]; 2] {
+        [&self.prefix, self.ciphertext]
+    }
+}
+
 /// Everything that one layer's secret yields, as in section 6.2 of RFC 0001.
 pub(crate) struct LayerKeys {
     /// They open the header layer.
@@ -33,14 +39,21 @@ pub(crate) struct LayerKeys {
 
 /// Derives the keys of a layer. Labels exist only here.
 pub(crate) fn derive_keys(
-    _kdf: &impl KeyDerivation,
-    _secret: &LayerSecret,
-    _context: &LayerContext<'_>,
+    kdf: &impl KeyDerivation,
+    secret: &LayerSecret,
+    context: &LayerContext<'_>,
 ) -> LayerKeys {
-    // STUB
+    let position = [context.position.index()];
+    let ciphertext_digest = kdf.digest(context.ciphertext);
+    let in_context = |label| -> [&[u8]; 5] {
+        [label, &context.prefix, context.node.as_bytes(), &position, &ciphertext_digest]
+    };
+
+    let prk = kdf.extract(b"SigyloWire/1/layer", secret);
+    let header = Prk::new(kdf.expand(&prk, &in_context(b"header")));
     LayerKeys {
-        header: HeaderKeys::new(Zeroizing::new([0; 32]), Zeroizing::new([0; 32])),
-        payload: PayloadKey::new(Zeroizing::new([0; 192])),
-        replay_tag: ReplayTag::new([0; REPLAY_TAG_LEN]),
+        header: HeaderKeys::new(kdf.expand(&header, &[b"enc"]), kdf.expand(&header, &[b"mac"])),
+        payload: PayloadKey::new(kdf.expand(&prk, &in_context(b"payload"))),
+        replay_tag: ReplayTag::new(*kdf.expand(&prk, &in_context(b"replay"))),
     }
 }

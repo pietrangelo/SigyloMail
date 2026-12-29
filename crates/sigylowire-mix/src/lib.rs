@@ -14,8 +14,6 @@
 //! Only the way of a request is here. The command that delivers a reply to a
 //! client (`0x03`) is refused until reply blocks exist.
 #![forbid(unsafe_code)]
-// STUB: remove once the bodies use what the skeleton declares.
-#![allow(dead_code)]
 
 mod application;
 mod core;

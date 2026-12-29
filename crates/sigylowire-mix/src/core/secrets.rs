@@ -8,17 +8,18 @@ pub const LAYER_SECRET_LEN: usize = 32;
 pub const PAYLOAD_KEY_LEN: usize = 192;
 
 /// Declares a secret of fixed size: wiped on drop, without `Clone` or `==`, and
-/// with a `Debug` that shows nothing.
+/// with a `Debug` that shows nothing. It lives on the heap, so that moving it
+/// leaves no copies behind.
 macro_rules! secret {
     ($(#[$doc:meta])* $name:ident, $len:expr) => {
         $(#[$doc])*
-        pub struct $name(Zeroizing<[u8; $len]>);
+        pub struct $name(Box<Zeroizing<[u8; $len]>>);
 
         impl $name {
             /// Takes ownership of the bytes.
             #[must_use]
-            pub const fn new(bytes: Zeroizing<[u8; $len]>) -> Self {
-                Self(bytes)
+            pub fn new(bytes: Zeroizing<[u8; $len]>) -> Self {
+                Self(Box::new(bytes))
             }
 
             /// The raw bytes, for the adapter that feeds a library.
@@ -55,17 +56,18 @@ secret!(
     PAYLOAD_KEY_LEN
 );
 
-/// The two keys of a header layer. Each pair seals exactly one header.
+/// The two keys of a header layer. Each pair seals exactly one header. They live
+/// on the heap like the other secrets.
 pub struct HeaderKeys {
-    enc: Zeroizing<[u8; 32]>,
-    mac: Zeroizing<[u8; 32]>,
+    enc: Box<Zeroizing<[u8; 32]>>,
+    mac: Box<Zeroizing<[u8; 32]>>,
 }
 
 impl HeaderKeys {
     /// Takes ownership of an encryption key and a MAC key.
     #[must_use]
-    pub const fn new(enc: Zeroizing<[u8; 32]>, mac: Zeroizing<[u8; 32]>) -> Self {
-        Self { enc, mac }
+    pub fn new(enc: Zeroizing<[u8; 32]>, mac: Zeroizing<[u8; 32]>) -> Self {
+        Self { enc: Box::new(enc), mac: Box::new(mac) }
     }
 
     /// Key of the stream cipher.

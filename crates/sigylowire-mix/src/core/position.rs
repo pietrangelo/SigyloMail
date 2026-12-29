@@ -1,4 +1,4 @@
-use sigylowire_core::HopsLeft;
+use sigylowire_core::{HopsLeft, MAX_HOPS};
 
 /// Where a node sits on the way of a request.
 ///
@@ -30,7 +30,12 @@ impl HopPosition {
     /// Header layers still closed after this node: 3, 2, 1, or `None` at the edge.
     #[must_use]
     pub const fn hops_left(self) -> Option<HopsLeft> {
-        None // STUB
+        HopsLeft::new(self.layers_after())
+    }
+
+    /// The same number as a plain count, 0 at the edge.
+    pub(crate) const fn layers_after(self) -> usize {
+        MAX_HOPS.saturating_sub(self as usize)
     }
 }
 

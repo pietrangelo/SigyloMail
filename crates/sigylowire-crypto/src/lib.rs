@@ -20,6 +20,9 @@ mod kdf;
 mod kem;
 mod payload;
 
+use blake2::digest::{array::Array, consts::U32};
+use zeroize::Zeroizing;
+
 // Only their features matter: see the manifest.
 use sha3 as _;
 use shake as _;
@@ -32,3 +35,11 @@ pub use kem::{
 /// negotiation and no fallback to a part of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PostQuantumSuite;
+
+/// Moves a secret out of a library's array, which would not be wiped by itself.
+fn secret_from(output: Array<u8, U32>) -> Zeroizing<[u8; 32]> {
+    let output = Zeroizing::new(output);
+    let mut secret = Zeroizing::new([0; 32]);
+    secret.copy_from_slice(&output);
+    secret
+}
