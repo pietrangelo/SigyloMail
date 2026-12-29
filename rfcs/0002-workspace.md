@@ -5,7 +5,7 @@
 | Status | Draft. `sigylowire-core` is written and, for the route of a request, so are `sigylowire-mix` and `sigylowire-crypto`. The other crates are only designed |
 | Date | 2026-12-29 |
 | Scope | Crates, dependencies, `unsafe` boundaries, traits and libraries |
-| Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the protocol, the code on signatures already written |
+| Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the protocol, [RFC 0003](0003-e2e-session.md) on the E2E session, the code on signatures already written |
 
 SigyloWire is an asynchronous messaging protocol, similar to email, that also aims to hide who writes to whom and when. How far it succeeds, and against whom, is stated in §3 and §16 of [RFC 0001](0001-sigylowire-v0.1.md). Messages cross a **mixnet**, that is, three nodes that delay and shuffle the frames, and wait in **blind mailboxes**, which store encrypted blobs without knowing sender or recipient. SigyloMail is the client.
 
@@ -59,7 +59,7 @@ The arrow goes from what depends to what it depends on. For readability, the dir
 | `sigylowire-core` | domain | Layout, strict parsing, padding, epoch window, node ingress, anti-replay filter, shared types | Network, clock, encryption |
 | `sigylowire-mix` | domain | Builds and removes layers, SURBs (single-use reply blocks), delays, cover traffic, route selection, epoch document | Open connections, read the time |
 | `sigylowire-mailbox` | domain | Deposit, reading, deletion at midnight, quotas, expiries, tokens already spent | Know senders, clients or IP addresses |
-| `sigylomail-client` | domain | Contacts, slots, real and dummy flows, fragmentation, sending states, encrypted store | Talk to network or disk |
+| `sigylomail-client` | domain | Contacts, E2E session, slots, real and dummy flows, fragmentation, sending states, encrypted store | Talk to network or disk |
 | `sigylowire-crypto` | adapter | Implements the cryptographic ports of the domains | Choose routes or times, save to disk |
 | `sigylowire-runtime` | adapter | Transport, clock, stores; runs the domains | Decide protocol rules |
 | `sigylowire-node` | shell | Configuration, start-up, orderly shutdown | Logic |
@@ -72,7 +72,7 @@ Only four libraries enter the domain: `thiserror`, `subtle`, `zeroize` and the t
 
 Three boundaries deserve attention.
 
-- **The ratchet is not enough by itself.** The header of Signal messages contains the ratchet key in the clear. The mailbox would see it and link the slots of a conversation. For this reason every blob has a second layer of encryption, with a key derived from the slot.
+- **The ratchet is not enough by itself.** The header of an E2E envelope contains the ratchet key and the counters in the clear. The mailbox would see them and link the slots of a conversation. For this reason every blob has a second layer of encryption, with a key derived from the slot.
 - **The mailbox always replies with the same shape.** The detailed error variants stay in the process. Only the outcomes of RFC 0001, §8, go out, all of the same size.
 - **The mailbox is not blind to everything.** It sees whether a slot contains a blob. The client therefore also follows dummy flows, which it fills itself through the mixnet (SW-082). Private information retrieval (PIR) would hide which slot is read, but it is outside v0.1.
 
@@ -262,23 +262,87 @@ pub trait BlobCipher {
     fn open(&self, key: BlobKey, ad: &[u8], blob: &mut Blob) -> Result<(), AuthenticationFailed>;
 }
 
-/// First contact with an offline recipient.
-pub trait RatchetAccount {
-    type Session: Ratchet;
-    fn publish(&mut self, now: UnixTime, rng: &mut dyn CryptoRng) -> PrekeyBundle;
-    fn outbound(&self, peer: &PrekeyBundle, now: UnixTime, rng: &mut dyn CryptoRng)
-        -> Result<Self::Session, RatchetError>;
-    fn inbound(&mut self, first: &Envelope, rng: &mut dyn CryptoRng)
-        -> Result<(Self::Session, Zeroizing<Vec<u8>>), RatchetError>;
+/// The E2E session of RFC 0003. The state machine is domain logic, in this crate:
+/// the ports below only offer primitives. Neither `Clone` nor serde.
+pub struct Session { /* private */ }
+impl Session {
+    /// Step 0 for the replier. It takes only a block already verified against `auth_hash` (SW-110).
+    /// With it comes `flow_seed`, for the roots of the flows.
+    pub fn reply<S: SessionSuite>(suite: &S, block: &VerifiedBlock, oob: OobSecret, keys: ReplierKeys,
+        today: SlotDay, rng: &mut dyn CryptoRng) -> Result<(Self, FlowSeed), SessionError>;
+    /// Alice's session exists only as a candidate until the first message is saved (SW-125).
+    pub fn accept<S: SessionSuite>(suite: &S, keys: &InvitationKeys, oob: OobSecret, first: &Envelope,
+        today: SlotDay) -> Result<(Received<'static>, FlowSeed), Refusal>;
+    /// `AwaitingReply` at the cap of the step (SW-119).
+    pub fn send<S: SessionSuite>(&mut self, suite: &S, plaintext: &Plaintext, rng: &mut dyn CryptoRng)
+        -> Result<Unsaved<'_>, SessionError>;
+    pub fn receive<S: SessionSuite>(&mut self, suite: &S, envelope: &Envelope) -> Result<Received<'_>, Refusal>;
+    /// Makes the skipped keys expire (SW-127).
+    pub fn new_day<T: SessionStore>(&mut self, today: SlotDay, store: &mut T) -> Result<(), T::Error>;
 }
-pub trait Ratchet: Sized {
-    fn encrypt(&mut self, plaintext: &[u8], now: UnixTime, rng: &mut dyn CryptoRng)
-        -> Result<Envelope, RatchetError>;
-    /// On error the state stays unchanged. The time makes skipped keys expire (SW-074).
-    fn decrypt(&mut self, envelope: &Envelope, now: UnixTime, rng: &mut dyn CryptoRng)
-        -> Result<Zeroizing<Vec<u8>>, RatchetError>;
-    fn export(&self) -> Zeroizing<Vec<u8>>;
-    fn import(state: &[u8]) -> Result<Self, RatchetError>;
+
+/// New state and envelope, not saved yet. There is no way to read the envelope from here.
+pub struct Unsaved<'s> { /* private */ }
+impl Unsaved<'_> {
+    /// Closes the envelope in the two blobs, saves everything, and only then returns them.
+    /// Dropped without `commit`, it leaves the session as it was.
+    pub fn commit<T: SessionStore>(self, cipher: &impl BlobCipher, places: [SlotSecrets; 2],
+        rng: &mut dyn CryptoRng, store: &mut T) -> Result<[OutgoingBlob; 2], CommitError<T::Error>>;
+}
+/// The plaintext comes out only after the save, together with the pending ACK_DELETE (SW-122).
+pub struct Received<'s> { /* private */ }
+impl Received<'_> {
+    pub fn commit<T: SessionStore>(self, ack: [SlotRef; 2], store: &mut T) -> Result<Plaintext, T::Error>;
+}
+/// Never visible on the network: the ACK_DELETE does not depend on it (SW-124).
+pub enum Refusal { Duplicate, Diverged }
+
+/// X25519. `agree` refuses a result of 32 zero bytes.
+pub trait DiffieHellman {
+    fn generate(&self, rng: &mut dyn CryptoRng) -> (DhSecret, DhPublic);
+    fn agree(&self, ours: &DhSecret, theirs: &DhPublic) -> Result<DhShared, NonContributory>;
+}
+/// ML-KEM-1024. The private key is its 64-byte seed.
+pub trait SessionKem {
+    fn generate(&self, rng: &mut dyn CryptoRng) -> (KemSeed, KemPublic);
+    /// The modulus check of FIPS 203. `CheckedKemPublic` comes only from here.
+    fn check(&self, key: &KemPublic) -> Result<CheckedKemPublic, InvalidKemKey>;
+    fn encapsulate(&self, key: &CheckedKemPublic, rng: &mut dyn CryptoRng) -> (KemCiphertext, KemShared);
+    /// Never reports an altered ciphertext: only the tag of the envelope proves anything.
+    fn decapsulate(&self, seed: &KemSeed, ciphertext: &KemCiphertext) -> KemShared;
+}
+/// One method per derivation of RFC 0003, §3 to §5: the labels are in a single place.
+pub trait SessionKeySchedule {
+    fn transcript(&self, parts: &HandshakeParts<'_>) -> TranscriptHash;
+    fn handshake(&self, oob: OobSecret, shared: HandshakeSecrets, th: &TranscriptHash)
+        -> Result<(RootKey, FlowSeed), SuiteFailure>;
+    /// `kem` is absent in step 0 and in the odd steps.
+    fn root(&self, root: &RootKey, dh: DhShared, kem: Option<KemShared>, context: &StepContext<'_>)
+        -> Result<(RootKey, ChainKey), SuiteFailure>;
+    fn chain(&self, chain: ChainKey) -> Result<(ChainKey, MessageKey), SuiteFailure>;
+    fn fresh(&self, key: &MessageKey, rnd: &FreshRandom, plaintext: &Plaintext) -> Result<Fresh, SuiteFailure>;
+    fn message(&self, key: MessageKey, fresh: &Fresh) -> Result<EnvelopeKeys, SuiteFailure>;
+}
+/// ChaCha20, then HMAC-SHA256. The keys are single-use and passed by value.
+pub trait MessageCipher {
+    fn seal(&self, keys: EnvelopeKeys, th: &TranscriptHash, header: &EnvelopeHeader, plaintext: &Plaintext)
+        -> Result<Envelope, SuiteFailure>;
+    /// Verifies the whole tag, in constant time, before decrypting.
+    fn open(&self, keys: EnvelopeKeys, th: &TranscriptHash, envelope: &Envelope) -> Result<Plaintext, AuthenticationFailed>;
+}
+pub trait SessionSuite: DiffieHellman + SessionKem + SessionKeySchedule + MessageCipher {}
+
+/// Every call is a single transaction, durable when it returns: all or nothing.
+pub trait SessionStore {
+    type Error: core::error::Error;
+    fn load(&self, contact: ContactId) -> Result<Option<SessionRecord>, Self::Error>;
+    /// State, both blobs and slot index (SW-118).
+    fn save_sent(&mut self, state: &SessionRecord, outbox: &[OutgoingBlob; 2]) -> Result<(), Self::Error>;
+    /// State, plaintext and pending ACK_DELETE. For the first message, also the roots of the flows
+    /// and the deletion of the invitation keys (SW-138).
+    fn save_received(&mut self, state: &SessionRecord, message: &Plaintext, ack: [SlotRef; 2])
+        -> Result<(), Self::Error>;
+    fn save_day(&mut self, state: &SessionRecord) -> Result<(), Self::Error>;
 }
 
 /// Token collection: the issuer signs blindly.
@@ -330,7 +394,8 @@ pub trait ReadPlanner {
 }
 ```
 
-- **Saving.** Ratchet state, slot index and outgoing message are saved in the same transaction, before sending (SW-052).
+- **Session.** `sigylomail-client` owns the state machine of [RFC 0003](0003-e2e-session.md), `sigylowire-crypto` implements the four ports of `SessionSuite`. `KeyDerivation` of `mix` is not reused as it is: its extraction takes a single 32-byte secret, the handshake has several.
+- **Saving.** Session state, slot index and outgoing blobs are saved in the same transaction, before sending (SW-052). The types enforce it: `send` does not return the envelope, `commit` returns the blobs after the save. `SessionStore` is realised in this crate on top of `ClientStore`, with one `StoreTx` per call.
 - **ACK_DELETE.** It is sent only after an opened blob, on real and dummy flows (SW-061). After an empty read it could delete a blob that arrived in the meantime. If the save fails, the client suspends all traffic, as if it were offline: a missing ACK_DELETE would reveal which flows are real. This suspension is a proposal: RFC 0001 does not provide for it yet, and the gateway sees it.
 - **Dummy flows.** Their resemblance to real ones is approximate. A mailbox that observes for a long time can draw a statistical clue from it: this is limit L3 of RFC 0001.
 
@@ -372,7 +437,7 @@ Versions read on 2026-12-29. The cryptographic reasons and the state of the chec
 | Derivation | `hkdf` 0.13.0, `sha2` 0.11.3 | `blake3`: the speed is not needed |
 | Blob | `chacha20poly1305` 0.11.0 | `aes-gcm`: without hardware support constant time is harder |
 | Signatures | `libcrux-ml-dsa` 0.0.13 with `ed25519-dalek` 3.0.0 | Ed25519 alone: it is not post-quantum |
-| Ratchet | `libsignal-protocol` v0.110.0, as in RFC 0001, §9.1; dependency to be confirmed (§10) | `vodozemac` 0.12.0: X25519 only |
+| E2E session | our own, in `sigylomail-client` (RFC 0003), over `x25519-dalek` 3.0.0, `ml-kem` 0.3.7 (**never audited**), `chacha20`, `hmac`, `hkdf`, `sha2`: all already in `Cargo.lock` | `libsignal-protocol` v0.110.0: external use not supported, git dependency. `vodozemac` 0.12.0: X25519 only. `ml-kem` 0.3.8: requires Rust 1.89 |
 | Tokens | `blind-rsa-signatures` 0.19.0 | `voprf`: the verifier must have the secret issuance key |
 | Proof of work | `equix` 0.8.2, without the `compiler` feature | the default `compiler` feature: generates machine code at run time |
 | Links | `rustls` 0.23.49 with `aws-lc-rs`, `tokio-rustls` 0.26.6 | `quinn`: more attack surface than necessary |
@@ -384,15 +449,15 @@ The primitives appear only in `crypto`, behind the ports. `rustls` is in `runtim
 **What remains risky.**
 
 - **The layer codec is ours.** It uses only existing primitives and closely follows the [Outfox](https://arxiv.org/abs/2412.19937) format, because we did not find a ready-made post-quantum crate. It must be reviewed by an external cryptographer before any real use.
-- **`libsignal` is not meant for third parties.** Signal states that external use is not supported. It is not on crates.io: it would have to be pinned to a git revision and kept behind the `Ratchet` trait.
+- **The E2E ratchet is ours.** It follows Signal's public specifications and uses only library primitives, but the composition has no audit and no proof. It must be reviewed by an external cryptographer before any real use (RFC 0003, §13). The reasons for the choice are in RFC 0001, §9.1.
 - **Tokens are classical.** A quantum adversary could forge them and send spam, not trace who obtained them.
 - **The replier is authenticated only by the safety code.** The invitation authenticates the inviter, against a quantum adversary too, if it arrives unaltered. Whoever intercepts it can impersonate the replier until the code is compared. The composition is ours and awaits an external review (RFC 0001, §7.2 and §12).
 
-**Effects on the configuration.** The workspace declares Rust 1.88, but `redb` 5.0.1 requires 1.90 and `equix` 0.8.2 requires 1.92: the minimum version will have to be raised. Today `deny.toml` refuses the LGPL-3.0 licence of `equix` and the git source of `libsignal`: each exception will come in with the change that adds the library.
+**Effects on the configuration.** The workspace declares Rust 1.88, but `redb` 5.0.1 requires 1.90 and `equix` 0.8.2 requires 1.92: the minimum version will have to be raised. Today `deny.toml` refuses the LGPL-3.0 licence of `equix`: the exception will come in with the change that adds the library.
 
 ## 8. Tests
 
-The test fails before the code exists. The `SW-nnn` requirements and their tests are in RFC 0001, §15. Fastest first:
+The test fails before the code exists. The `SW-nnn` requirements and their tests are in RFC 0001, §15 and, for the E2E session, in RFC 0003, §15. Fastest first:
 
 1. **Vectors**, official for the primitives and frozen for our format.
 2. **Hostile cases**: round trip, truncation, every bit flipped, replay, random order.
@@ -411,14 +476,14 @@ The first three already exist for part of the code. The others are planned. Ever
 | 2 | `mix` and `crypto`: layers of a request | done |
 | 3 | `mix`: SURB, delays, cover; `testkit` | to do |
 | 4 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
-| 5 | `client` with ratchet and encrypted store | to do |
+| 5 | `client` with the E2E session of RFC 0003 and encrypted store; its ports in `crypto` | to do |
 | 6 | complete `runtime`, `node` and `cli` | to do |
 
 After step 4 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
 
 ## 10. Open questions
 
-- Confirm `libsignal` before adding it, with the limits of §7.
+- Find an external cryptographer for the E2E session and for the layer codec, before any real use.
 - Bring into RFC 0001, or reject, the suspension of traffic when the save fails (§6.4).
 - No crate covers the token issuer and the five authorities that sign the epoch document. In tests `testkit` will simulate them. A public network needs two separate services, and who runs them has to be decided.
 - The binary encoding of the epoch document requires an RFC of its own.
