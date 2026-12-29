@@ -10,6 +10,7 @@ holds node_replay_main stepLostLog safety samples=300
 # Every property is exercised.
 reach node_replay_main stepCalm W_replayRefused
 reach node_replay_main stepCalm W_full
+reach node_replay_main stepCalm W_roomPerEpoch
 reach node_replay_main stepCalm W_forgedInWindow
 reach node_replay_main stepCalm W_tamperedBurns
 reach node_replay_main stepCalm W_twoEpochs
@@ -18,10 +19,12 @@ reach node_replay_main stepCalm W_lateKeyRefused
 reach node_replay_main stepCalm W_secondKeyRefused
 reach node_replay_main step W_clockSetBack
 reach node_replay_main stepRestart W_acceptsAfterLogError
+reach node_replay_main stepRestart W_brokenLogUnneeded
 reach node_replay_main stepRestart W_crashAfterLog
 reach node_replay_main stepRestart W_crashAfterTag
 reach node_replay_main stepRestart W_replayAfterRestart
 reach node_replay_main stepRestart W_slowReplay
+reach node_replay_main stepRestart W_clockPastTheLog
 reach node_replay_main stepRestart W_acceptsAfterRestart
 reach node_replay_main stepLostLog W_newKeys
 
@@ -52,19 +55,23 @@ mutant node_replay_installThenAdvance stepCalm,step noKeyOfAClosedEpoch
 mutant node_replay_followsClock step windowNeverMovesBack
 mutant node_replay_wideTolerance stepCalm,step atMostTwoEpochs
 mutant node_replay_noLead stepCalm,step roundTripFits
+mutant node_replay_globalCapacity stepCalm,step fullOnlyWhenFull
+mutant node_replay_resumesLate stepRestart,step resumesAfterTheClock
 
 # Apalache, on the smaller instance and the unrestricted step.
 verify node_replay_small safety 6
 
-# Replayed by crates/sigylowire-core/tests/mbt_node_replay.rs. The files in the
-# repository were written with --seed 1 and the typescript backend.
+# Replayed by crates/sigylowire-core/tests/mbt_node_replay.rs.
+# Written by gen_traces.sh with its default seed and backend.
 trace full_epoch node_replay_main stepCalm W_full steps=25
-trace two_epochs node_replay_main stepCalm W_twoEpochs steps=25
+trace room_per_epoch node_replay_main stepCalm W_roomPerEpoch steps=25
 trace late_key node_replay_main stepCalm W_lateKeyRefused steps=25
 trace log_error node_replay_main stepRestart W_acceptsAfterLogError steps=25
+trace broken_log_unneeded node_replay_main stepRestart W_brokenLogUnneeded steps=25
 trace slow_restart node_replay_main stepRestart W_slowReplay steps=25
+trace clock_past_the_log node_replay_main stepRestart W_clockPastTheLog steps=15
 trace accepts_after_restart node_replay_main stepRestart W_acceptsAfterRestart steps=25
 trace new_keys node_replay_main stepLostLog W_newKeys steps=25
 trace clock_set_back node_replay_main step W_clockSetBack steps=25
 trace crash_after_tag node_replay_main stepRestart W_crashAfterTag steps=25
-trace walk node_replay_main stepRestart seed=7 steps=30
+trace walk node_replay_main stepRestart seed=7 steps=22

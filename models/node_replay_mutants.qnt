@@ -115,3 +115,15 @@ module node_replay_wideTolerance {
 module node_replay_noLead {
   import node_replay(CAPACITY = 2, FRAMES = 3, CALLER = "careful", MUTANT = "noLead").* from "./node_replay"
 }
+
+/// One capacity for all the epochs together (SW-041).
+/// Must break fullOnlyWhenFull.
+module node_replay_globalCapacity {
+  import node_replay(CAPACITY = 2, FRAMES = 3, CALLER = "careful", MUTANT = "globalCapacity").* from "./node_replay"
+}
+
+/// A restart that skips one epoch more than it must.
+/// Must break resumesAfterTheClock.
+module node_replay_resumesLate {
+  import node_replay(CAPACITY = 2, FRAMES = 3, CALLER = "careful", MUTANT = "resumesLate").* from "./node_replay"
+}

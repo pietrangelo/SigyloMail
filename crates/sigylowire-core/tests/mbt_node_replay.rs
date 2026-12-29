@@ -304,6 +304,10 @@ impl Harness {
         let held: BTreeSet<Epoch> = self.ring.keys.borrow().keys().copied().collect();
         assert_eq!(self.ring.oldest.get(), Some(oldest), "oldest epoch");
         assert_eq!(held, epochs(state.var("held")), "keys");
+        // Before the probes: each of them closes epochs once more, and would hide
+        // tags that outlive their key by one call.
+        let remembered = self.node().replay_guard().remembered();
+        assert_eq!(remembered, set(state.var("tags")).len(), "tags");
 
         // The node does not show its window. A forged frame does: outside it is
         // refused before its header is opened, inside after. The time 0 cannot
@@ -319,7 +323,7 @@ impl Harness {
             assert_eq!(outcome_of(Err(discarded.reason())), expected, "window at epoch {number}");
         }
         let remembered = self.node().replay_guard().remembered();
-        assert_eq!(remembered, set(state.var("tags")).len(), "tags");
+        assert_eq!(remembered, set(state.var("tags")).len(), "tags after forgeries");
         assert_eq!(self.log.stored.get(), epoch(state.var("log")), "epoch log after forgeries");
     }
 }

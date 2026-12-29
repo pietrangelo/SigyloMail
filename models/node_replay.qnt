@@ -114,6 +114,7 @@ module node_replay {
     now: t,
     oldest:
       if (MUTANT == "clockOnlyResume") newestAt(t) + 1
+      else if (MUTANT == "resumesLate") max(lastOpened, newestAt(t)) + 2
       else if (MUTANT == "logOnlyResume") lastOpened + 1
       else if (MUTANT == "resumeOpen") oldestAt(t)
       else max(lastOpened, newestAt(t)) + 1
@@ -288,7 +289,8 @@ module node_replay {
     val refused = fails and MUTANT != "ignoresLogError"
     // `register`
     val mine = kept.filter(t => t.epoch == f.epoch)
-    val room = mine.size() < (if (MUTANT == "oneTooMany") CAPACITY + 1 else CAPACITY)
+    val counted = if (MUTANT == "globalCapacity") kept else mine
+    val room = counted.size() < (if (MUTANT == "oneTooMany") CAPACITY + 1 else CAPACITY)
     val evicts = MUTANT == "evictsWhenFull" and not(room)
     val isNew = not(f.in(kept))
     val reaches =
@@ -473,6 +475,11 @@ module node_replay {
   val capacityHolds =
     tags.forall(f => tags.filter(t => t.epoch == f.epoch).size() <= CAPACITY)
 
+  /// SW-041: the capacity is per epoch, so a frame is refused for lack of room only
+  /// if its own epoch is full.
+  val fullOnlyWhenFull = last.outcome == "full" implies
+    last.tags0.filter(t => t.epoch == last.frame.epoch).size() >= CAPACITY
+
   /// SW-020 (glossary: "the accepted window never moves back"), in one run.
   val windowNeverMovesBack =
     (up and last.op != "restart") implies
@@ -485,9 +492,12 @@ module node_replay {
   }
 
   /// SW-042: after a restart only epochs later than the log and than all those
-  /// open by the clock.
-  val resumesAfterTheClock = last.outcome == "resumingAfter" implies
-    (win.oldest > log and win.oldest > newestAt(now))
+  /// open by the clock, and from the first of them: no later than needed.
+  val resumesAfterTheClock = last.outcome == "resumingAfter" implies and {
+    win.oldest > log,
+    win.oldest > newestAt(now),
+    win.oldest <= max(log, newestAt(now)) + 1
+  }
 
   /// SW-021: while the clock is good, the epoch chosen by any client is open for
   /// the whole round trip. Judged as the node would, were it called now.
@@ -500,7 +510,7 @@ module node_replay {
   /// All of the above, for Apalache.
   val safety = and {
     atMostOnce, noKeyWithoutTags, noTagsWithoutKey, noKeyOfAClosedEpoch, atMostTwoEpochs,
-    forgedChangesNothing, refusalBurnsNothing, nothingEvicted, capacityHolds,
+    forgedChangesNothing, refusalBurnsNothing, nothingEvicted, capacityHolds, fullOnlyWhenFull,
     windowNeverMovesBack, loggedBeforeAcceptance, resumesAfterTheClock, roundTripFits
   }
 
@@ -531,6 +541,8 @@ module node_replay {
 
   val W_replayRefused = last.outcome != "replayed"
   val W_full = last.outcome != "full"
+  /// Two epochs together hold more tags than one of them may.
+  val W_roomPerEpoch = not(last.outcome == "accepted" and tags.size() > CAPACITY)
   val W_forgedInWindow = not(last.kind == "forged" and last.outcome == "authentication")
   val W_tamperedBurns = not(last.kind == "tampered" and last.outcome == "authentication"
     and tags != last.tags0)
@@ -545,6 +557,8 @@ module node_replay {
   /// The log fails, and later, with the same epoch still to be logged, it works.
   val W_acceptsAfterLogError = not(last.outcome == "accepted"
     and failedAt == newest(win) and last.log0 < newest(win))
+  /// The log is broken, but this epoch is already in it.
+  val W_brokenLogUnneeded = not(last.outcome == "accepted" and last.io == "logFails")
   val W_crashAfterLog = not(last.outcome == "crashed" and log != last.log0)
   val W_crashAfterTag = not(last.outcome == "crashed" and log == last.log0)
   /// A frame accepted before the restart comes back while, by the clock, its
@@ -558,6 +572,8 @@ module node_replay {
     and accepted.exists(f => f.gen == gen and f.epoch == last.frame.epoch)
     and last.frame.epoch == log and win.oldest == log + 1
     and log > newest(last.win0) and admits(startingAt(now), log))
+  /// The clock of the restart has gone past the epoch in the log.
+  val W_clockPastTheLog = not(last.outcome == "resumingAfter" and log < newestAt(now))
   /// A frame before the restart and one after it, with the same keys.
   val W_acceptsAfterRestart = not(last.outcome == "accepted" and gen == 0 and not(steady)
     and accepted.exists(f => f.epoch <= last.log0) and last.recorded0 == NONE
