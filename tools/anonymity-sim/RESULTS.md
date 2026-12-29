@@ -1,0 +1,78 @@
+# Anonymity simulator: first results (SW-002, partial)
+
+Date: 2026-12-29. Tool: `tools/anonymity-sim`, model in this file's section "Model". These are **attacker-side bounds**: a number is what one passive attack achieved. An attack that fails does not prove the protocol safe, and a stronger attack exists for at least one case below.
+
+## Question
+
+Can SigyloWire be made lighter (less traffic, shorter waits) while protecting as well as today? RFC 0001 Q3 says 32 flows and 60 s per hop were reasoned, not measured.
+
+## Answer in short
+
+1. The current profile leaks: an observer of all edges that can group one flow's slots of one day reaches an advantage (§3.1) of about **0.26 after 30 days with 50 users** and about **0.13 with 500 users**. A mailbox that can only link one slot gets about 0.05.
+2. Without cover traffic, or with Tor-like timing, the contacts of a user are found within days (advantage 0.99 to 1.00 after 7 days, 500 users).
+3. Profiles with half or a third of the traffic and longer delays leak no more than today **when users are always online**, confirmed by an independent implementation. **When users are online half of the time they leak more** (about 0.42 to 0.46 against 0.27).
+4. A profile with all the deposits, half the reads, 16 flows and 150 s per hop (55% of the traffic) leaks less than today on our two statistics in both cases, but an independent, stronger attack ("Slog", below) reaches **0.44 against 0.21** for today when users are often offline.
+5. The cause found in both 3 and 4: **dummy flows do not look like real ones**. A dummy flow-day carries a different number of deposits than a real one, and with users who go offline the deposits of real flows bunch up after reconnection. Fixing how dummy deposits are spread is the lever, before changing any parameter.
+
+**Proposal: do not change the RFC 0001 parameters yet.** Next slice: make the deposits of dummy flows follow the distribution of real flows (including after an offline period), add the Slog attack to the tool, and measure the light profiles again.
+
+## Results
+
+50 clients, 5 contacts each, 2 messages per day per real flow, 30 days, adversary = all edges (A4) or global links plus all mailboxes (A7), honest mixes, flow-day linkage unless said otherwise. Advantage after 30 days, mean and 95% Student interval over independent worlds (12 or 24). "Offline": online half of the time, periods of 8 h on average.
+
+| Profile | Deposits / reads per day, flows, mean hop | MB per day up + down | Median latency, always online | Advantage, always online | Advantage, half offline |
+|---|---|---:|---:|---|---|
+| current | 480 / 2160, 32, 60 s | 43.3 + 54.1 | 33 min | 0.26 [0.22, 0.30] | 0.27 [0.22, 0.31] |
+| half | 240 / 1080, 16, 150 s | 21.6 + 27.0 | 49 min | 0.20 [0.15, 0.25] | 0.42 [0.38, 0.46] |
+| third | 160 / 720, 16, 180 s | 14.4 + 18.0 | 70 min | 0.18 [0.14, 0.23] | 0.46 [0.42, 0.50] |
+| combo | 480 / 960, 16, 150 s | 23.6 + 29.5 | 63 min | 0.15 [0.08, 0.21] (current in the same seeds 0.29) | 0.13 [0.06, 0.20] (current 0.27); **Slog 0.44** (current 0.21) |
+| mixnet without cover | only real traffic, 60 s | 5.9 + 7.3 | 26 min | 1.00 after 30 days; 0.99 after 7 | not measured |
+| Tor-like (no cover, 0.1 s per hop) | only real traffic | 5.9 + 7.3 | 19 min | 1.00 after 7 days; 0.92 after 1 | not measured |
+
+Median latency when users are online half of the time: about 8 h for current, 9 to 13 h for the others, dominated by the offline periods.
+
+Other cases (always online, 30 days):
+
+| Case | current | half | third |
+|---|---|---|---|
+| 500 clients, all edges | 0.13 [0.04, 0.23] | 0.07 [-0.06, 0.21] | 0.12 [0.09, 0.16] |
+| Slot linkage only (what a mailbox can do), all edges | 0.05 [-0.03, 0.13] | 0.11 [0.05, 0.16] | 0.03 [-0.01, 0.07] |
+| One mailbox and one gateway (L12) | 0.00 [-0.07, 0.07] | 0.04 [-0.03, 0.11] | 0.05 [-0.02, 0.11] |
+| 6 messages per day per flow | 0.30 [0.25, 0.34] | 0.27 [0.22, 0.32] | 0.27 [0.22, 0.32] |
+
+Combo with 500 clients, always online: 0.13 [0.03, 0.24].
+
+Independent check (NumPy implementation written from the model only by a different agent, 12 worlds per profile; not in the repository yet, it comes with the Slog attack in the next slice): always online, half and third leak no more than current under four statistics; third and combo clearly less. Half the time offline, Slog reaches 0.44 ± 0.03 on combo against 0.21 ± 0.03 on current.
+
+## Model
+
+A statistical model of clients, mix delays and mailboxes; it does not run the protocol code. Values of RFC 0001 with PR 12: reads one every 40 s, no separate loops, three hops with exponential delays redrawn above 9 means, mailbox hold exponential 30 s redrawn above 120 s, ACK_DELETE 1 to 24 h after a hit, reads in random rotation with 3/4 on the expected counter, two replicas in two random mailboxes, two gateways.
+
+The adversary sees send times of every client, and of the responses where it holds the gateway, plus every event of the mailboxes it holds. It never sees flows, contacts or which flows are dummy. For each event it computes how likely each client is to have caused it, from the delay law. Per unit (slot, or flow-day as an oracle that is pessimistic for us) it multiplies those ratios; it then sums over days the evidence that A writes to X, with two statistics (log score and likelihood ratio) whose shapes are learned on a separate simulated world. The game is that of RFC 0001 §3.1: tell a real contact from a stranger.
+
+## Validation
+
+`anonymity-sim validate` checks 27 known answers and passes all: occupancy and entropy of one exponential mix, route delay, Danezis' statistical disclosure (453 rounds), Oya et al.'s factor for dummies, per-event separation, null game, no-mixing case, the red-team's L12 runs, determinism, and the independent NumPy program.
+
+## Not covered (SW-002 is not yet satisfied)
+
+- 5000 clients: only timed (about 5 minutes per world for 7 days), not measured.
+- Active attacks (L11 drops and holds), the epoch marking of L13, malicious mixes, loss.
+- A3 alone (one curious mailbox) as a separate row.
+- The Slog attack is in the NumPy program, not yet in the Rust tool.
+- Users with different online habits in one population, gateway choice tied to mailbox operator (SW-013), real social graphs.
+- Two profiles in one network (`--split` exists; its result is not reported here).
+
+## Reproduce
+
+```
+cargo build --release -p anonymity-sim
+anonymity-sim validate --seed 1
+anonymity-sim run --scenario current --users 50 --days 30 --worlds 24 --level edges --linkage flow-day --seed 2
+anonymity-sim run --scenario current --users 50 --days 30 --worlds 24 --level edges --linkage flow-day --seed 4 --online-fraction 0.5 --mean-online 28800
+anonymity-sim run --scenario current --deposits 240 --reads 1080 --flows 16 --hop-delay 150 --users 50 --days 30 --worlds 24 --level edges --linkage flow-day --seed 4 --online-fraction 0.5 --mean-online 28800
+anonymity-sim run --scenario current --reads 960 --flows 16 --hop-delay 150 --users 50 --days 30 --worlds 12 --level edges --linkage flow-day --seed 8
+anonymity-sim run --scenario current --users 500 --days 30 --worlds 6 --trials 200 --level edges --linkage flow-day --seed 3
+anonymity-sim run --scenario mixnet-no-cover --users 500 --days 7 --worlds 6 --seed 3
+```
+Other rows: the same with the profile values of the table, seeds 2 to 8.
