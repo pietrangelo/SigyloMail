@@ -23,6 +23,9 @@ If a row names several crates, the first is the owner; the others implement or u
 | `Edge` | Node that acts as both gateway and mailbox | a request enters through an operator different from the mailbox's one (SW-013) | `sigylowire-node` |
 | Flow | Sequence of slots in a single direction between two contacts | never visible on the network | `sigylomail-client` |
 | Dummy flow | Flow that the client writes and reads by itself | to the mailbox it is identical to a real one, deletions included (SW-082) | `sigylomail-client` |
+| `ReplyCard` | QR code with which the replier answers an in-person invitation: secret `conf` and hash of the replier's keys | one per invitation, never on the network; `conf` never enters a backup (SW-140, SW-142) | `sigylomail-client` |
+| `PendingContact` | Contact from a remote invitation, safety code not yet confirmed | has no operation for writing; mail received is held; becomes a `Contact` only through the user's confirmation, or is closed (SW-143, SW-144) | `sigylomail-client` |
+| `Contact` | Person one can write to, with a single E2E session | born only from an in-person invitation or from a confirmed `PendingContact`; a new session never inherits the confirmation (SW-135) | `sigylomail-client` |
 
 ## Commands
 

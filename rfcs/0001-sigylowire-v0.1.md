@@ -62,6 +62,8 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | Edge | Node that acts as both gateway and mailbox | 32-byte `NodeId` | 4 |
 | Flow | Sequence of slots in a single direction between two contacts | never visible | 7 |
 | Dummy flow | Flow that the client writes and reads by itself | identical to a real one | 10 |
+| Reply card | QR code with which the replier answers an in-person invitation | never transmitted | 7.2 |
+| Pending contact | Contact from a remote invitation whose safety code has not been confirmed: it cannot be written to | never visible | 7.2 |
 | `ReplayTag` | Fingerprint of a frame for a single hop | never transmitted | 6.7 |
 | `WriteCap` | Right to write a slot: (`w`, `hd`) | in DEPOSIT | 7.3 |
 | `DeleteCap` | Right to delete it: (`d`, `hw`) | in ACK_DELETE | 7.3 |
@@ -82,7 +84,7 @@ One concept, one name. The table links the domain term, the bytes on the wire an
 | A6 | Sybil and DoS | Many fake clients or nodes | Fake nodes excluded by admission. Fake clients slowed down, not stopped |
 | A7 | Global passive | All links | **No numerical guarantee in the long term.** Partial protection, to be measured in simulation |
 | A8 | Future quantum adversary that records today | Archives the traffic and opens it later | Content, routes and slots stay protected |
-| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain, except in the last case. It can forge tokens (§11). If it has also intercepted `inv`, it still cannot impersonate the inviter nor read what the replier sends, but it can impersonate the replier until the safety code is compared (§7.2, §12) |
+| A9 | Active quantum adversary | Breaks X25519, RSA and Ed25519 in real time | Confidentiality and anonymity remain, except in the last case. It can forge tokens (§11). If it has also intercepted `inv`, it still cannot impersonate the inviter nor read what the replier sends. If the invitation is remote it can impersonate the replier, but receives no user content before the safety code is compared, provided the user really compares it. If it is in person, `inv` is not enough: it must also have photographed the reply card (§7.2, §12) |
 | A10 | Temporary compromise of the device | Copies the keys at one instant | Past and future protected within the limits of §9.4 |
 
 Out of scope: permanently compromised device, malicious contact who reveals what they receive, physical security, hiding the very fact of using SigyloWire.
@@ -395,17 +397,17 @@ There are no permanent public addresses and no user directories. For every conta
 
 ### 7.2 Invitation
 
-A contact starts from a single-use invitation, delivered out of band (QR code or an already trusted channel):
+A contact starts from a single-use invitation, delivered out of band. There are two modes: **in person**, where each reads a QR code from the other's screen, and **remote**, over an already trusted channel.
 
 | Field | Bytes |
 |---|---:|
-| version, flags | 2 |
+| version `0x01`, flags | 2 |
 | expiry day | 4 |
 | secret `inv` | 32 |
 | `auth_hash` | 32 |
 | checksum (first 4 bytes of SHA-256) | 4 |
 
-That is 74 bytes. The inviter's public `block`, too large for a QR, sits in a slot derived from `inv`. The E2E handshake defines it: X25519 identity key, X25519 prekey and ML-KEM key, with a fixed length and a single encoding.
+That is 74 bytes. The flags carry the mode: `0x00` remote, `0x01` in person (SW-139). The inviter's public `block`, too large for a QR, sits in a slot derived from `inv`. The E2E handshake defines it: X25519 identity key, X25519 prekey and ML-KEM key, with a fixed length and a single encoding.
 
 ```
 auth_hash = SHA-256("SigyloWire/1/invite-auth" ‖ version, flags (2) ‖ expiry day (4) ‖ ra (32) ‖ block)
@@ -413,41 +415,93 @@ auth_hash = SHA-256("SigyloWire/1/invite-auth" ‖ version, flags (2) ‖ expiry
 
 All lengths are fixed, so the concatenation is not ambiguous.
 
-1. Alice generates `inv`, the keys of the block and 32 random bytes `ra`, and computes `auth_hash`. She deposits `ra ‖ block` in the flow `inv/A` every day until she accepts a reply or the expiry day ends, always with `n = 0`, in two replicas.
-2. Bruno reads it, verifies `auth_hash`, starts the E2E handshake and deposits the first message in the flow `inv/B`.
-3. Both derive the roots of the two definitive flows and use only those for the conversation.
+1. Alice generates `inv`, the keys of the block and 32 random bytes `ra`, and computes `auth_hash`. She deposits `ra ‖ block` in the flow `inv/A` every day until she accepts a reply or the expiry day ends, always with `n = 0`, in two replicas. After accepting, she deposits a used marker in its place (SW-147).
+2. In person, Bruno at once shows the reply card and Alice scans it (SW-140).
+3. Bruno reads `ra ‖ block`, verifies `auth_hash`, starts the E2E handshake and deposits the first message in the flow `inv/B`.
+4. Both derive the roots of the two definitive flows and use only those for the conversation. If the invitation is remote, the contact stays pending until the safety code is confirmed (SW-143).
 
 ```
 pinv        = HKDF-Extract(salt = "SigyloWire/1/invite", ikm = inv)
 R[inv/A, D] = HKDF-Expand(pinv, "SigyloWire/1/flow/inv-A" ‖ D, 32)
 R[inv/B, D] = HKDF-Expand(pinv, "SigyloWire/1/flow/inv-B" ‖ D, 32)
 D0          = expiry day − 30
-base        = HKDF-Extract(salt = inv, ikm = ra ‖ flow_seed)
+oob_secret  = inv                                        remote
+oob_secret  = HKDF-Extract(salt = inv, ikm = conf)       in person
+base        = HKDF-Extract(salt = oob_secret, ikm = ra ‖ flow_seed)
 R[A→B, D0]  = HKDF-Expand(base, "SigyloWire/1/flow/A>B" ‖ D0, 32)
 R[B→A, D0]  = HKDF-Expand(base, "SigyloWire/1/flow/B>A" ‖ D0, 32)
 ```
 
-The invitation flows have no daily chain: the reader can thus compute any day until expiry. `ra` is encrypted with a key derived from `inv`. `flow_seed` comes from the handshake.
+The invitation flows have no daily chain: the reader can thus compute any day until expiry. `ra` is encrypted with a key derived from `inv`. `flow_seed` comes from the handshake. `conf` is the secret of the reply card (SW-140): the slots of the invitation flows do not depend on it.
 
-**SW-136.** The handshake receives `auth_hash` and `inv` and returns `transcript_hash` and the secret `flow_seed`, 32 bytes each. The session keys, `flow_seed` and the encryption of the first message MUST depend on `inv`, on `transcript_hash` and on **both** the X25519 and the ML-KEM secrets. `transcript_hash` MUST cover `auth_hash`, both identity keys, and the ephemeral key `EK_B` and ML-KEM ciphertext `ct_0`, which the replier generates anew for every handshake. The exact order is fixed by the handshake specification, with vectors.
+**SW-136.** The handshake receives `auth_hash` and `oob_secret` and returns `transcript_hash` and the secret `flow_seed`, 32 bytes each. The session keys, `flow_seed` and the encryption of the first message MUST depend on `oob_secret`, on `transcript_hash` and on **both** the X25519 and the ML-KEM secrets. `transcript_hash` MUST cover `auth_hash`, both identity keys, and the ephemeral key `EK_B` and ML-KEM ciphertext `ct_0`, which the replier generates anew for every handshake. In person, the replier's two X25519 key pairs exist before it has read the block (SW-140); `ct_0` never does. The exact order is fixed by the handshake specification, with vectors.
 
 **SW-137.** `D0` MUST come from the invitation, never from the slot in which the reply is found: whoever has `inv` can redeposit the reply on another day, and the two sides would derive different roots while showing equal safety codes. Each side advances the daily chain from `D0` at once, then deletes `base`, `flow_seed` and the earlier roots: for the flow it writes, those before the current day; for the flow it reads, those of days whose blobs have expired (SW-053). The inviter starts reading B→A from the later of `D0` and the oldest day whose blobs have not expired: the replier may have written for days before the inviter reads the reply.
+
+**SW-139.** The only valid values of the flags are `0x00` (remote) and `0x01` (in person). The replier MUST refuse any other value, and any version other than `0x01`, before reading a slot or showing a card. The mode is chosen at creation and cannot change: `auth_hash` covers it. The client MUST take an in-person invitation and its reply card only from the camera, never from a file, a link or text, and MUST NOT offer to share them. The protocol cannot verify that the two people are really facing each other: whoever photographs these codes and sends them over a channel loses what this mode guarantees.
 
 **SW-050.** An invitation is valid for a single reply. A missing block, a wrong `auth_hash` or a missing PQ key mean no session, without fallback.
 
 **SW-130.** The expiry day MUST be at most the day of issue + 29. An expiry day below 30 makes the invitation invalid, and is checked before computing `D0`. The replier MUST refuse the invitation if today is before `D0` or after the expiry day: `D0` thus falls at least one day before the issue, a margin for the clocks. Before using any field of the block, it MUST check that the message is exactly as long as `ra ‖ block`, recompute `auth_hash` with the version, flags and expiry day of the invitation, and compare it in constant time with the one received out of band. A wrong length or a mismatch means no session.
 
-**SW-131.** `ra` and all the keys of the block MUST be generated for that invitation only. Until a valid reply is accepted, and at most through the expiry day, the inviter deposits the same bytes `ra ‖ block` every day, one `n` per day in two replicas. Only the message is the same: every blob has its own slot, key and nonce.
+**SW-131.** `ra` and all the keys of the block MUST be generated for that invitation only. Until a valid reply is accepted, and at most through the expiry day, the inviter deposits the same bytes `ra ‖ block` every day, one `n` per day in two replicas. Only the message is the same: every blob has its own slot, key and nonce. After acceptance SW-147 applies. After a REFUSED the inviter goes on with the slot of the next day. If both replicas are refused on two consecutive days, the user is warned that someone may be disturbing the invitation, and that a full mailbox gives the same result.
 
-**SW-132.** The inviter accepts a reply in any `inv/B` slot of a day not later than the expiry day. The replier runs a single handshake per invitation. If it deposits the reply again, it MUST be the same handshake message, byte for byte: only the blob is new, and only if the slot changes. It MUST NOT use a slot of a day after the expiry day. The private keys of the block MUST be deleted at the first valid reply or, without one, at the end of the day **after** the expiry day, because deposits can arrive late (SW-023). A reply that the handshake refuses does not consume them. They MUST NOT enter a backup. A reply read later than that is lost: the replier's client shows a contact that never answered, and a new invitation is needed.
+**SW-132.** The inviter accepts a reply in any `inv/B` slot of a day not later than the expiry day. A reply is valid if the handshake completes and, in person, if it also matches the card (SW-141). The replier runs a single handshake per invitation. If it deposits the reply again, it MUST be the same handshake message, byte for byte: only the blob is new, and only if the slot changes. It MUST NOT use a slot of a day after the expiry day. The private keys of the block MUST be deleted at the first valid reply or, without one, at the end of the day **after** the expiry day, because deposits can arrive late (SW-023). A reply that is not valid does not consume them. They MUST NOT enter a backup. A reply read later than that is lost: the replier's client shows a contact that never answered, and a new invitation is needed.
 
-**SW-138.** Saving the session and its roots, deleting the private keys of the block and marking the invitation as consumed MUST be a single transaction, completed before anything that depends on the reply is sent, ACK_DELETE included.
+**SW-138.** Saving the session and its roots, deleting the private keys of the block, `inv` and `conf`, saving the digest of the accepted reply (SW-146) and marking the invitation as consumed MUST be a single transaction, completed before anything that depends on the reply is sent, ACK_DELETE included. Of the invitation only `pinv`, the expiry day and that digest remain, until the last read of SW-146.
+
+**In person: the reply card.** The replier shows it as a QR code, 69 bytes:
+
+| Field | Bytes |
+|---|---:|
+| version `0x01` | 1 |
+| secret `conf` | 32 |
+| `SHA-256("SigyloWire/1/reply-card" ‖ IK_B ‖ EK_B)` | 32 |
+| checksum: first 4 bytes of `SHA-256(preceding 65 bytes ‖ auth_hash)` | 4 |
+
+`IK_B` and `EK_B` are the 32-byte public X25519 keys of the replier's handshake. `auth_hash` is not in the card: it lets the inviter's client recognise the card of another invitation.
+
+**SW-140.** After checking version, flags, checksum and expiry day of an in-person invitation, and before having the block, the replier MUST generate `IK_B`, `EK_B` and `conf`, 32 random bytes, for that invitation only, and save them before showing the card. The handshake MUST use those keys. A second scan or a restart shows the same card, never a new one.
+
+**SW-141.** The inviter MUST refuse a card with a wrong version, length or checksum. Until she has scanned one she can accept no reply, and MUST NOT read `inv/B`: a reply opened too early would be deleted by its ACK_DELETE. Afterwards she MUST accept only a reply whose `IK_B` and `EK_B` match the hash of the card and that completes the handshake with the `oob_secret` derived from `conf`. A valid but different card, scanned before a reply is accepted, MUST cancel the invitation, and the client asks to start again: the other card may come from someone who photographed the invitation, or from a reinstalled client, and the inviter cannot tell which. Cancelling deletes the private keys of the block, `inv` and `conf`, and counts as acceptance for the activity on the invitation flows, without notices. After acceptance a different card changes nothing, but the user is told that the other card may come from someone else, and is asked to compare the safety code.
+
+**SW-142.** `conf` and the in-person `oob_secret` MUST NOT enter a backup. The replier deletes `oob_secret` and the private halves of `IK_B` and `EK_B` in the transaction that saves the session and the reply. It keeps `conf`, and can show the card again, until the first valid message from the inviter. The inviter deletes `conf` and `oob_secret` in the transaction of SW-138. In any case all of these are deleted by the end of the day after the expiry day.
+
+A contact born in person is confirmed from the start, on both sides: each took the code from the other's screen. The client offers the comparison of the safety code here too, without requiring it. What the card gives:
+
+- **Whoever has only `inv`** cannot pass for the replier, not even with a quantum computer: `conf` is missing, and it never crosses the network.
+- **Whoever photographed both codes, without a quantum computer**, does not have the private keys that match the hash.
+- **Whoever photographed both codes and breaks X25519** can compute those keys from the replier's reply and get their own accepted first. This limit remains. Only the comparison of the safety code reveals it.
+
+**Remote: the pending contact.** Here nothing distinguishes the real replier from whoever has read `inv`. The protocol does not prevent the impersonation: it prevents anything from being written to the impersonator before the comparison.
+
+**SW-143.** After the handshake of a remote invitation the contact MUST be pending, on each side separately, until its user confirms the comparison (SW-134). While it is pending:
+
+- the client MUST NOT accept, queue or send user content. The first message carries filler, the others are only of type `2`, `3` or `4` (§9.3) and never confirm a message of type `1`;
+- every message received MUST be decrypted, processed and followed by ACK_DELETE exactly as for a confirmed contact (SW-061). Only the user content is held, in the encrypted local store, neither shown nor announced. It is delivered, and confirmed to the sender, after the comparison;
+- slots, rates and sizes are those of any other flow. The sender's retransmissions fall under SW-086.
+
+A pending contact is a type of its own, without the operation of writing: only the confirmation turns it into a contact that has it. No setting MUST skip this.
+
+**SW-144.** If the user reports that the codes differ, or if at the end of day `expiry day + 15` the contact is still pending, the client MUST close it: in a single transaction it deletes the session, the roots and the queue of the definitive flows and the held content, unread. The user is told if there was any. Nothing is sent to the other side, and a new invitation is needed. The limit is the same for both sides, and leaves 14 days for the comparison even to an inviter who accepts at the last moment.
+
+The code exists for the replier once it has read the block, for the inviter once she has read the reply: typically after an hour or more (§10). The call to compare it comes afterwards.
+
+**Use by someone else.** These rules apply in both modes. The activity on the invitation flows MUST depend only on the calendar of the invitation, on the scan of the card, on acceptance or cancellation and on the outcomes of the deposits: closing a contact changes nothing.
+
+**SW-145.** The replier deposits the reply in `inv/B` with `n = 0`. A lost response or a crash is followed by the same blob in the same slot (SW-052). After a REFUSED for either replica, whatever the cause, it MUST deposit the same reply, in two replicas, with the next `n` up to 3, then from 0 on the next day, through the expiry day. It MUST NOT read `inv/B`: the mailbox would see the writer of a slot read it back.
+
+**SW-146.** The inviter reads `inv/B` with `n` from 0 to 3, for the days not later than the expiry day that can still be written (SW-023), and each of them once more after it closes. After an absence she also reads every earlier day not read since it closed, if its blobs have not expired. Without an accepted reply she stops when the private keys of the block are deleted. She keeps the SHA-256 digest of the accepted reply, as opened from the blob. The client MUST give a notice if a message opened there, before or after acceptance, was refused or has a different digest. The same reply found again gives none, nor does a blob that does not open.
+
+**SW-147.** From the day after acceptance through the expiry day, the inviter MUST deposit in `inv/A`, with `n = 0` and in two replicas, the used marker instead of `ra ‖ block`: exactly the 24 ASCII bytes `SigyloWire/1/invite-used`. The replier decides by length, before anything else: 24 bytes and equal to these is the marker, the length of `ra ‖ block` goes on to SW-130, everything else is refused. `ra ‖ block` is always longer than 1568 bytes, so neither can be read as the other. The replier MUST read `inv/A` from the current day backwards, and stop once it has a valid block. Whoever finds the marker is told that the invitation is no longer valid and that, if it was meant for them, they should tell the inviter. On the day of acceptance the block may still be there: a slot is written only once.
+
+**SW-148.** A notice, marker included, MUST NOT change any state: it closes, confirms and consumes nothing, and a valid block found in another slot still starts the handshake. The inviter's notice MUST say that `inv` has leaked or that someone tried the invitation again, not that the contact is false: if the codes matched, or the card was scanned in person, the contact stays. Whoever has `inv` can forge notices, or suppress them with ACK_DELETE; a mailbox can suppress them by hiding a blob. Their absence proves nothing, and the client MUST NOT present it as a guarantee.
 
 **Why no signature.** The block carries none, neither classical nor ML-DSA. Signatures serve to authenticate prekeys that change after the contact has received the identity key. Here the invitation is single-use and the hash already fixes every byte: an ML-DSA-65 signature would stop the same adversary. It would cost 5261 more bytes (public key 1952, signature 3309), therefore a second `n` per day, and would leave evidence that the replier can show to third parties.
 
 **What the invitation must guarantee.** Secrecy and authenticity are two distinct properties of the out-of-band channel:
 
-- **`inv` read by others.** They cannot impersonate the inviter: they would need another block with the same `auth_hash`, or the private ML-KEM key. They can reply before the real replier. They can block the contact, by occupying the slots of the invitation flows or deleting their blobs with ACK_DELETE. They see the days on which the inviter deposits, the block is collected (from the replier's ACK_DELETE), the reply appears and the reply is collected. Nothing in v0.1 hides this.
+- **`inv` read by others.** They cannot impersonate the inviter: they would need another block with the same `auth_hash`, or the private ML-KEM key. If the invitation is remote, they can reply before the real replier and take their place until the comparison. They can block the contact, by occupying the slots of the invitation flows or deleting their blobs with ACK_DELETE. They see the days on which the inviter deposits, the block is collected (from the replier's ACK_DELETE), the reply appears and the reply is collected, and from the marker they learn that the invitation was used. Nothing in v0.1 hides this.
 - **Invitation replaced.** Everything in this section fails: the replier authenticates the block of whoever replaced it. Only the comparison of the safety code can reveal it.
 
 **Safety code.** Both sides derive it from `transcript_hash` and show it as 60 decimal digits:
@@ -464,9 +518,9 @@ Sixty digits are worth 199 bits. Whoever stands between the two contacts must ma
 
 **SW-133.** The safety code MUST be derived from `transcript_hash` as above, and MUST NOT cover only the identity keys. A9 with `inv` can hold back Bruno's reply, compute the private key of his X25519 identity and reply first with that same identity. Alice and Bruno would then see the same identity keys, but in two different exchanges. `EK_B` and `ct_0` make the two codes differ. Whoever copied both would not know the ML-KEM secret, and could not complete the handshake.
 
-**SW-134.** The client MUST offer the comparison of all 60 digits and MUST show the contact as unverified, on both sides, until the user confirms it for that session. The comparison is made in person or on a channel where the contact is recognisable, never inside the conversation being verified. It is optional: until it is done, whoever has `inv` may be impersonating the replier, even without a quantum computer, and reads what the inviter sends them.
+**SW-134.** The client MUST offer the comparison of all 60 digits. For a contact born from a remote invitation it is mandatory: on each side the contact is shown as pending, and cannot be written to (SW-143), until its user confirms the comparison for that session. The comparison is made in person or on a channel where the contact is recognisable, never inside the conversation being verified. The client cannot know whether it was really made: whoever confirms without comparing may be writing to an impersonator who has `inv`, even one without a quantum computer.
 
-**SW-135.** After a restore from backup, a contact is reopened only with a new invitation, issued by the restored side and delivered out of band. No message of an existing flow can carry a block. When the other side accepts the invitation, it MUST close the old session and abandon the old flows at once. Until then, whoever stole the backup can still use the old session, if its state was in the backup, and the old flows. The new session has a new safety code and starts as unverified. Closing the sessions on the restored side is SW-075.
+**SW-135.** After a restore from backup, a contact is reopened only with a new invitation, issued by the restored side and delivered out of band. No message of an existing flow can carry a block. When the other side accepts the invitation, it MUST close the old session and abandon the old flows at once. Until then, whoever stole the backup can still use the old session, if its state was in the backup, and the old flows. The new session has a new safety code, and nothing carries over from the old confirmation: the new contact is pending or confirmed according to the mode of the new invitation. Closing the sessions on the restored side is SW-075. The restore also cancels the open invitations, without notices (SW-141), and closes the pending contacts as in SW-144.
 
 The existing flow would not do. Its roots are in the backup, so a block found there could come from whoever stole it. And after a RESEED (§7.4) later than the backup, the restored roots are no longer those that the contact uses.
 
@@ -744,9 +798,9 @@ There is no amplification: each frame corresponds to at most one of the same siz
 Two parts are not PQ:
 
 - **Unforgeability of the tokens.** Whoever broke it could **send spam**, not read messages nor identify people. The defence is to raise the proof of work.
-- **Authentication of the replier.** Their identity key is X25519 only, and nothing in the invitation fixes it. Whoever has `inv` can **impersonate the replier** and read what the inviter sends them, even without a quantum computer. The defences are the secrecy of `inv` and the comparison of the safety code, which holds against A9 too because it covers the whole exchange (SW-133). Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2).
+- **Authentication of the replier.** Their identity key is X25519 only, and nothing in the invitation fixes it. With a remote invitation, whoever has `inv` can **impersonate the replier**, even without a quantum computer. They receive no user content before the comparison of the safety code (SW-143), provided the user really makes it. The comparison holds against A9 too, because it covers the whole exchange (SW-133). With an in-person invitation the reply card fixes that key and adds a secret, `conf`: whoever has only `inv` fails, even A9. A9 succeeds if it has photographed both codes (SW-141). Without `inv` they can neither compute the slots of the invitation nor derive the roots of the flows (§7.2).
 
-The inviter, instead, is authenticated by `auth_hash`. Against A9, even with `inv`, the claim is: the inviter cannot be impersonated and what the replier sends cannot be read. It assumes the second-preimage resistance of SHA-256, the security of ML-KEM and the **authenticity** of the channel that carries the invitation. It is an argument, not a proof: the composition of invitation, handshake and safety code is ours and requires an external cryptographic review before any real use.
+The inviter, instead, is authenticated by `auth_hash`. Against A9, even with `inv`, the claim is: the inviter cannot be impersonated and what the replier sends cannot be read. It assumes the second-preimage resistance of SHA-256, the security of ML-KEM and the **authenticity** of the channel that carries the invitation. It is an argument, not a proof: the composition of invitation, reply card, handshake and safety code is ours and requires an external cryptographic review before any real use.
 
 PQ alternatives to the tokens exist only as research. MOLE, for example, estimates 4.3–12 KB per presentation and the authors state that some proofs are missing [MOLE]. Besides not being mature, they do not fit in the 120 free bytes of the cell: adopting them means a new frame and therefore a version 2.
 
@@ -812,7 +866,17 @@ None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known in
 | Lost response | The request is repeated with a new frame and SURB, never before 40 minutes | SW-033 |
 | Crash between encryption and sending | Blob and ratchet are already saved together | SW-052 |
 | Reply to an invitation, deposit not confirmed by the end of the expiry day | Same slot until the end of the day after (SW-023), never a slot of a later day. Then the replier closes the session, and a new invitation is needed | SW-132 |
-| Restore from backup | New sessions, each with a new invitation | SW-075, SW-135 |
+| Response to the deposit of the reply lost, or crash after sending it | Same blob in the same slot | SW-145 |
+| Deposit of the reply refused | Same reply with the next `n`, then the next day, through the expiry day. Then a new invitation is needed | SW-145 |
+| Reply deposited before the inviter has scanned the card | It waits in the slot, unread, while its blob lasts. The inviter reads it after the scan | SW-141 |
+| Reply card never scanned | No reply is accepted and the invitation expires. The replier sees a contact that never answered | SW-141 |
+| Two different cards for the same invitation | Invitation cancelled, start again | SW-141 |
+| Slot of the block occupied by whoever has `inv`, or mailbox full | New deposit the next day. Warning after two consecutive days with both replicas refused | SW-131 |
+| Replier restarted before the handshake | Same card, same keys | SW-140 |
+| Only one side has confirmed the comparison | Its mail is processed but held, without confirmation of receipt, at the other, which cannot write yet | SW-143 |
+| Comparison never made | Each side closes the contact at the end of day `expiry day + 15` | SW-144 |
+| Invitation opened after someone else used it | Used marker. On the day of acceptance the block may still be there: the reply gives the inviter a notice | SW-146, SW-147 |
+| Restore from backup | New sessions, each with a new invitation. Open invitations cancelled, pending contacts closed | SW-075, SW-135 |
 | Client offline for more than 14 days | The blobs have expired. The sender sees the missing confirmation | SW-023 |
 | RESEED with lost confirmation | The recipient reads both variants | §7.4 |
 
@@ -822,7 +886,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 
 | Test | Requirements |
 |---|---|
-| Alice and Bruno derive the same roots with different reading days, and also when whoever has `inv` redeposits the reply on another day; Alice reads what Bruno wrote on the days in between; earlier roots, `base` and `flow_seed` deleted; fixed vectors for `inv`, `ra`, `flow_seed`, expiry day | SW-137 |
+| Alice and Bruno derive the same roots with different reading days, and also when whoever has `inv` redeposits the reply on another day; Alice reads what Bruno wrote on the days in between; earlier roots, `base` and `flow_seed` deleted; fixed vectors for `inv`, `conf`, `ra`, `flow_seed`, expiry day, in both modes | SW-137 |
 | Lengths 0, 1, 16383, 16385 and maximum: discard, no proportional allocation | SW-030 |
 | Every bit of bytes 0–7 flipped, one at a time: discard | SW-030, SW-031 |
 | Every `kind` on every link: only those in the table accepted | SW-030 |
@@ -859,16 +923,30 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Invitation of 74 bytes; fixed vector for `auth_hash`; every single bit of version, flags, expiry day, `ra` and block flipped, one at a time, with the checksum recomputed where needed: no session, no field of the block used | SW-050, SW-130 |
 | `ra ‖ block` one byte shorter, one byte longer and empty: no session | SW-130 |
 | Block of one invitation, with its own `ra` or with that of the other, deposited in the flow of another invitation: refused | SW-130, SW-131 |
-| Same invitation deposited on every day through expiry, and no longer after a valid reply; a refused reply does not stop it. Identical message bytes, one `n` per day in two replicas, different blobs. Two invitations: no key and no `ra` in common | SW-131 |
+| Same `ra ‖ block` deposited on every day through expiry, and no longer from the day after a valid reply; a refused reply does not stop it. Identical message bytes, one `n` per day in two replicas, different blobs. Two invitations: no key and no `ra` in common | SW-131 |
 | Replier at the boundaries of `D0` and of the end of the expiry day, inviter at those of the end of the day after, each clock at ±120 s: outside `D0` … expiry day, both included, the replier does not start; a reply started inside and read by the inviter before deletion opens, later it is lost. Invitation issued around midnight with expiry at + 29, clocks at ±120 s in every combination: accepted at once. Expiry at + 30: not issued. Expiry day 0 and 29: invalid without underflow; 30: `D0` = 0. Reply in a slot after the expiry day: refused | SW-130, SW-132 |
-| After a valid reply, and at the end of the day after expiry without replies: private keys of the block absent from memory, store and backup, a second reply refused. After a reply refused by the handshake: keys still present | SW-050, SW-132 |
+| After a valid reply, and at the end of the day after expiry without replies: private keys of the block, `inv` and `conf` absent from memory, store and backup, a second reply refused. After a reply refused by the handshake: keys still present | SW-050, SW-132, SW-138, SW-142 |
 | Reply deposited again in the same slot: same blob; in the slot of another day: new blob, same handshake message. Second handshake for the same invitation, after a restart too: refused locally | SW-132 |
 | Simulated crash between every pair of steps of accepting a reply: one session or none, never two; nothing sent before the save | SW-138 |
-| Handshake vectors. Changing only the X25519 secret or only the ML-KEM one changes the session keys, `flow_seed` and the key of the first message; two handshakes on the same block have different `EK_B` and `ct_0` | SW-136 |
+| Handshake vectors. Changing only the X25519 secret, only the ML-KEM one or only `oob_secret` changes the session keys, `flow_seed` and the key of the first message; two handshakes on the same block have different `EK_B` and `ct_0` | SW-136 |
 | Honest run: same safety code on both sides; fixed vectors from `transcript_hash` to the 60 digits, with a group that starts with zero | SW-133 |
 | Replier replaced by someone who reuses the same identity key, private part included: the inviter's code differs from that of the real replier. Same result when only `EK_B`, `ct_0` or `auth_hash` changes | SW-133 |
-| New contact: shown as unverified on both sides until confirmation; a new session with the same contact is unverified again | SW-134 |
-| Restore from backup, with and without a later RESEED: the contact reopens only with a new invitation, with a different code and unverified. After acceptance the other side makes no read of the old flows and accepts nothing from the old session. No content type carries a block | SW-135 |
+| Remote contact: pending on both sides until each user confirms; the confirmation of one does not change the other; a new remote session with the same contact is pending again. In person: confirmed from the start, code offered | SW-134, SW-143 |
+| All 256 values of the flags with a recomputed checksum: only `0x00` and `0x01` accepted, for the others no FETCH and no card. Mode flipped on an existing invitation: `auth_hash` does not match, no session. In-person invitation or card from a file, link or text: refused | SW-139 |
+| Card of 69 bytes, with a fixed vector; every bit flipped, one byte more or less, card of another invitation: refused, the invitation stays. Same card scanned twice: no effect. A valid but different one, in both orders: before acceptance the invitation is cancelled, keys deleted, no reply accepted, marker from the next day; after acceptance, only the request to compare the safety code | SW-140, SW-141 |
+| Crash and restart at every point between scan and handshake, and repeated scan: same card, same `IK_B` and `EK_B` in the reply. Card scanned by the inviter after the replier's handshake: the reply is accepted | SW-140, SW-142 |
+| In person, reply already in the slot and card not scanned: no FETCH on `inv/B`, no ACK_DELETE; after the scan the reply is accepted | SW-141 |
+| In person, adversary with only `inv` and all the X25519 private keys: refused, invitation not consumed, the real reply then accepted. Adversary with both codes and other keys: refused. Adversary with both codes and the private keys of `IK_B`, `EK_B`: accepted, with a different safety code (declared limit) | SW-133, SW-141 |
+| Replier after the handshake: `oob_secret` and the private halves of `IK_B` and `EK_B` absent from memory and store, `conf` present until the first valid message from the inviter. At the end of the day after the expiry day none of them remains, on either side; never in a backup | SW-142 |
+| Negative compilation: a pending contact has no operation for writing. Remote handshake: the first message is filler. A pending contact emits only types 2, 3 and 4 and confirms no mail. Mail received on day 1 is neither shown nor announced, and is delivered once after a confirmation on day 20, after a restart too | SW-143 |
+| Same incoming messages for a pending contact and for a confirmed one: same distributions of instants and sizes, same deletions seen by the mailbox | SW-061, SW-080, SW-143 |
+| Different codes, and pending at the end of day `expiry day + 15`, one second before and after: session, roots, queue and held content deleted together, with a simulated crash at every step; no message to the other side, activity on the invitation flows unchanged. A confirmed contact is not closed | SW-144 |
+| Deposit of the reply with response lost or crash after sending: same blob, same slot. REFUSED in one or both replicas, for every cause: same reply at `n` 1, 2, 3, then the next day, never after the expiry day. No FETCH and no ACK_DELETE from the replier on `inv/B` | SW-145 |
+| Accepted reply found again in the other replica, at another `n`, on another day and after a restart: no notice, nor for a blob that does not open. A different message, before or after acceptance: notice, with the private keys already deleted, and the contact stays. Days read: only those that can be written, each once more after it closes. Reply on day D, inviter back at D+3: found and accepted | SW-146, SW-148 |
+| Deposit in `inv/A` refused: new deposit the next day, invitation still valid. Warning only with both replicas refused on two consecutive days, not with one replica or on alternate days | SW-131 |
+| Used marker: 24 bytes, blob of the usual size, from the day after acceptance through the expiry day, never in a slot that held the block. Marker with one bit changed, one byte more or less: refused, no notice. `ra` that starts with the bytes of the marker: read as a block | SW-147 |
+| Block on the previous day and marker on the current one: the marker is found first. Forged marker and forged reply: notice, no contact confirmed or closed, no invitation consumed, a valid block still starts the handshake | SW-147, SW-148 |
+| Restore from backup, with and without a later RESEED: the contact reopens only with a new invitation, with a different code, pending if the invitation is remote. After acceptance the other side makes no read of the old flows and accepts nothing from the old session. No content type carries a block. Restore with an open invitation, issued or scanned, and with a pending contact: the first is cancelled without notices, the second closed, held content included | SW-135 |
 | Token reused on another slot, for another day, for another mailbox or with an unpublished key: REFUSED | SW-090 |
 | Session without PQ prekey or without SPQR: refused | SW-050, SW-070 |
 | Size of libsignal messages over at least 600 exchanges: at most 6102 | SW-071 |
@@ -919,7 +997,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L7 | The issuer can refuse tokens, and therefore censor. It cannot identify who uses them |
 | L8 | The unforgeability of the tokens is not PQ |
 | L9 | Almost 100 MB per day between upstream and downstream, and continuous work: heavy on mobile networks and battery. Whoever is often offline has less protection |
-| L10 | The replier is not authenticated by the invitation: whoever has `inv` can impersonate them until the safety code is compared, and the comparison is optional. They can also block the contact, and see the days on which the inviter deposits, the block is collected, the reply appears and the reply is collected. Whoever can replace the invitation defeats the authentication of the inviter too. The composition has not been reviewed externally (§7.2, §12). After a restore from backup, every contact needs a new out-of-band invitation (SW-135) |
+| L10 | A remote invitation does not authenticate the replier: whoever has `inv` can impersonate them. They receive no user content before the safety code is compared, but the client cannot know whether the user really compared it. In person, a quantum adversary who has photographed both codes can impersonate them, and nothing requires the comparison that would reveal it. In both modes whoever has `inv` can also block the contact, forge or suppress the notices of use (SW-148), and see the days on which the inviter deposits, the block is collected, the reply appears and the reply is collected, and that the invitation was used. Whoever can replace the invitation defeats the authentication of the inviter too. The composition has not been reviewed externally (§7.2, §12). After a restore from backup, every contact needs a new out-of-band invitation (SW-135) |
 
 ### Open questions
 
