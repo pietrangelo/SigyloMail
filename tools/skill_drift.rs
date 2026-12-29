@@ -1,0 +1,163 @@
+//! Anti-deriva: AGENTS.md e `.claude/skills/` restano brevi, navigabili e coerenti.
+//! Solo `std`: si lancia con `sh tools/check-skills.sh`, dalla radice del repository.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SKILLS: &str = ".claude/skills";
+const TRAPS: &str = ".claude/skills/sigylowire/references/traps.md";
+
+/// Tetto in byte. Spazio finito? Taglia o sposta in `references/`, non alzare il tetto.
+fn budget(page: &Path) -> usize {
+    if page.ends_with("SKILL.md") || page.ends_with("AGENTS.md") {
+        8 * 1024
+    } else {
+        16 * 1024
+    }
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path, extension));
+        } else if path.extension().is_some_and(|e| e == extension) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn pages() -> Vec<PathBuf> {
+    let mut pages = files(Path::new(SKILLS), "md");
+    pages.push("AGENTS.md".into());
+    pages
+}
+
+fn skill_dirs() -> Vec<PathBuf> {
+    fs::read_dir(SKILLS)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// Destinazioni dei link Markdown `[testo](destinazione)`.
+fn links(text: &str) -> Vec<&str> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .collect()
+}
+
+fn is_trap_id(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    bytes.len() == 3 && b"MDAR".contains(&bytes[0]) && bytes[1..].iter().all(u8::is_ascii_digit)
+}
+
+fn trap_ids(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| is_trap_id(w))
+        .collect()
+}
+
+#[test]
+fn every_skill_declares_its_own_name_and_when_to_use_it() {
+    for dir in skill_dirs() {
+        let text = read(&dir.join("SKILL.md"));
+        let header = text
+            .strip_prefix("---\n")
+            .and_then(|t| t.split("\n---\n").next())
+            .expect("frontmatter");
+        let field = |key: &str| {
+            header
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap_or("")
+                .trim()
+        };
+        assert_eq!(field("name:"), dir.file_name().unwrap().to_str().unwrap());
+        let description = field("description:");
+        assert!(
+            description.contains("Usala"),
+            "{}: manca quando usarla",
+            dir.display()
+        );
+        assert!(
+            description.chars().count() <= 1024,
+            "{}: description lunga",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn every_page_stays_within_its_budget() {
+    for page in pages() {
+        let size = read(&page).len();
+        assert!(size <= budget(&page), "{}: {size} byte", page.display());
+    }
+}
+
+#[test]
+fn every_relative_link_leads_somewhere() {
+    for page in pages() {
+        let text = read(&page);
+        for link in links(&text)
+            .into_iter()
+            .filter(|l| !l.starts_with("http") && !l.starts_with('#'))
+        {
+            let target = page.parent().unwrap().join(link.split('#').next().unwrap());
+            assert!(target.exists(), "{}: link rotto {link}", page.display());
+        }
+    }
+}
+
+#[test]
+fn agents_md_routes_to_every_skill() {
+    let agents = read(Path::new("AGENTS.md"));
+    for dir in skill_dirs() {
+        let skill = dir.join("SKILL.md");
+        assert!(
+            links(&agents).iter().any(|l| Path::new(l) == skill),
+            "manca {}",
+            skill.display()
+        );
+    }
+}
+
+#[test]
+fn trap_ids_are_unique_and_every_cited_trap_exists() {
+    let traps = read(Path::new(TRAPS));
+    let rows: Vec<&str> = traps
+        .lines()
+        .filter_map(|l| l.strip_prefix("| ")?.get(..3))
+        .filter(|id| is_trap_id(id))
+        .collect();
+    let known: BTreeSet<&str> = rows.iter().copied().collect();
+    assert!(!known.is_empty());
+    assert_eq!(rows.len(), known.len(), "ID ripetuto");
+
+    let mut sources = files(Path::new(SKILLS), "rs");
+    if Path::new("crates").is_dir() {
+        sources.extend(files(Path::new("crates"), "rs"));
+    }
+    for source in sources {
+        let text = read(&source);
+        for line in text.lines().filter(|l| l.contains("Trappola")) {
+            for id in trap_ids(line) {
+                assert!(
+                    known.contains(id),
+                    "{}: trappola ignota {id}",
+                    source.display()
+                );
+            }
+        }
+    }
+}
