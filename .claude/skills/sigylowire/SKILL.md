@@ -9,7 +9,7 @@ description: Scrivere o modificare codice Rust di SigyloWire e SigyloMail. Usala
 - **Ciclo interno:** segui [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 - **Prima di consegnare:** confronta il diff con le [trappole](references/traps.md).
 
-> **Stato:** pre-alpha, nessun audit. Le scelte qui sotto vengono dal design in corso e la specifica v0.1 può cambiarle.
+> **Stato:** pre-alpha, nessun audit. La fonte è `rfcs/0001-sigylowire-v0.1.md`: i requisiti `SW-nnn` citati qui stanno lì, con il loro test. È una bozza in revisione.
 
 ## Scrivi così
 
@@ -54,12 +54,13 @@ L'ordine è una proprietà di sicurezza: registrare un tag prima di autenticare 
 
 | Serve | Usa | Non scrivere |
 |---|---|---|
-| Handshake e ratchet post-quantistici | `libsignal-protocol` (PQXDH, Triple Ratchet) | un ratchet, una combinazione di KEM |
-| Pacchetti a strati | costruzione pubblicata (Outfox con KEM ibrido); nessun crate PQ maturo | un formato inventato |
+| Handshake e ratchet post-quantistici | `libsignal-protocol` (PQXDH, Triple Ratchet) | un ratchet |
+| KEM ibrido per strato | X-Wing da un crate esistente | una combinazione di segreti |
+| Pacchetti a strati | il codec della specifica, scritto una volta sola perché non esiste un crate PQ maturo | varianti locali del formato |
 | Confronti e azzeramento | `subtle`, `zeroize` | cicli XOR, `fill(0)` |
 | Sorgente casuale | trait `rand_core::CryptoRng` | un trait nostro |
 
-Sono i candidati del design, non scelte definitive: la suite la fissa la specifica. `vodozemac`, `sphinx-packet` e `nym-outfox` usano solo X25519, quindi da soli non soddisfano il requisito. Prima di aggiungerne una controlla versione, manutenzione e audit oggi, non a memoria.
+Versioni, audit e parti che scriviamo noi: §13 della specifica. Prima di aggiungere una libreria controlla versione, manutenzione e audit oggi, non a memoria.
 
 ## Dove leggere poi
 

@@ -9,13 +9,16 @@ Forme che sembrano corrette e indeboliscono il protocollo. Ogni voce ha il test 
 | M01 | leggere slot casuali come letture finte | uno slot mai scritto è riconoscibile | riempire da sé, via mixnet, parte degli slot finti | la casella vede la stessa distribuzione di esiti |
 | M02 | leggere di più quando si aspetta posta | il ritmo segue la vita dell'utente | numero di FETCH fisso per epoca | stesso numero con zero e con molti messaggi |
 | M03 | più slot in una sola FETCH | gli slot sono dello stesso client | uno slot per richiesta | il tipo della richiesta contiene un solo slot |
-| M04 | ACK_DELETE solo dopo una lettura utile | quali letture erano finte | ACK_DELETE sempre, più scadenza | tanti ACK_DELETE quante FETCH |
+| M04 | ACK_DELETE solo sui flussi veri, oppure anche dopo una lettura vuota | quali flussi sono finti; dopo una lettura vuota cancella un `Blob` arrivato e mai letto | dopo ogni `Blob` aperto, su flussi veri e finti, verso entrambe le repliche (SW-061) | stesse cancellazioni per flussi veri e finti; FETCH vuota, poi DEPOSIT: il `Blob` resta |
 | M05 | errori di rete distinti | la causa del rifiuto | un solo esito osservabile | ogni causa produce la stessa risposta |
 | M06 | ritrasmettere gli stessi byte | i due invii sono collegabili | nuovi strati a ogni invio | due invii dello stesso messaggio differiscono |
 | M07 | intestazione del ratchet in chiaro nel `Blob` | gli slot di una conversazione | secondo strato AEAD con chiave derivata dallo slot | nessun byte del ratchet visibile nel `Blob` |
 | M08 | tanti frammenti quanti ne servono | la dimensione del messaggio | classi di dimensione fisse | messaggi della stessa classe, stesso numero di frame |
 | M09 | mettere lo slot nell'header di routing | un pacchetto marcato perde il body ma arriva con lo slot leggibile | slot nel payload protetto dal cifrario a blocco largo | bit-flip nel body al primo hop, l'ultimo non recupera lo slot |
-| M10 | accettare qualsiasi chiave di emissione delle credenziali | una chiave per utente lo rende tracciabile | una sola chiave per epoca, pubblicata nel documento d'epoca | chiave assente dal documento, credenziale rifiutata |
+| M10 | accettare qualsiasi chiave di emissione delle credenziali | una chiave per utente lo rende tracciabile | una sola chiave al giorno per tutta la rete, pubblicata nel documento d'epoca (SW-090) | chiave assente dal documento, credenziale rifiutata |
+| M11 | cancellare subito alla ricezione di ACK_DELETE | chi ha scritto lo slot lo rilegge e vede a che ora il contatto ha ritirato | effetto alla mezzanotte UTC (SW-062) | FETCH dopo ACK_DELETE: OK fino a mezzanotte, poi MISS |
+| M12 | passare dal gateway dell'operatore che ospita la casella | un solo operatore vede IP, slot e orari | operatori diversi, altrimenti la richiesta aspetta (SW-013) | su molti percorsi casuali, mai lo stesso operatore |
+| M13 | rigenerare solo il riempimento appena liberato dell'header | due mix complici si passano un segno attraverso un nodo onesto | riscrivere tutto il riempimento a ogni hop (SW-035) | segno in ogni byte del riempimento, assente in uscita |
 
 ## Degradazione e replay
 

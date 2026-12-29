@@ -23,6 +23,7 @@ Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Se puo
 | Casella curiosa | slot, blob, orari, cancellazioni | collega due slot, o un DEPOSIT a una FETCH? |
 | Mix malevolo | un hop, può scartare, ritardare, marcare | riconosce il pacchetto più avanti? |
 | Collusione | mix e casella insieme | cosa ottiene in più della somma? |
+| Contatto curioso | conosce gli slot che scrive e può rileggerli | capisce quando l'altro è attivo? |
 | Client ostile | invia byte arbitrari | esaurisce memoria, slot o filtro? |
 | Chi registra oggi e decifra domani | tutto il traffico, poi un computer quantistico | quale strato è solo classico, e cosa espone? |
 | Chi ruba il dispositivo | stato salvato e backup | legge il passato? E il futuro? |

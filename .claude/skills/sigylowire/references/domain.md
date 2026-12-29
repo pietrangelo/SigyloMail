@@ -17,7 +17,9 @@ Un termine, un tipo, un proprietario. Nel codice si usa il nome nella prima colo
 | `Blob` | Contenuto cifrato di uno slot | dimensione fissa, opaco per la casella | `sigylowire-core` |
 | Cella | Payload del frame, consegnato all'ultimo hop | contiene un comando a offset fissi | `sigylowire-core` |
 | SURB | Percorso di ritorno monouso | mai riusato | `sigylowire-mix` |
-| Lettura finta | FETCH senza posta attesa | indistinguibile da una vera, cancellazione compresa | `sigylomail-client` |
+| `Edge` | Nodo che fa insieme da gateway e da casella | una richiesta entra da un operatore diverso da quello della casella (SW-013) | `sigylowire-node` |
+| Flusso | Sequenza di slot in una sola direzione tra due contatti | mai visibile in rete | `sigylomail-client` |
+| Flusso finto | Flusso che il client scrive e legge da sé | per la casella è identico a uno vero, cancellazioni comprese (SW-082) | `sigylomail-client` |
 
 ## Comandi
 
@@ -25,7 +27,7 @@ Un termine, un tipo, un proprietario. Nel codice si usa il nome nella prima colo
 |---|---|---|
 | DEPOSIT | scrive un `Blob` in uno slot | mittente, IP |
 | FETCH | legge un solo slot per richiesta | se c'era posta attesa, quali slot sono dello stesso client |
-| ACK_DELETE | cancella lo slot; segue ogni lettura, vera o finta | quali letture erano vere |
+| ACK_DELETE | cancella uno slot dopo che il suo `Blob` è stato aperto, su flussi veri e finti (SW-061); ha effetto a mezzanotte UTC (SW-062) | quali flussi sono veri, a che ora la posta è stata ritirata |
 | EPOCH_SYNC | allinea l'epoca | l'identità del client, tramite un'epoca servita solo a lui |
 
 ## Confini tra contesti

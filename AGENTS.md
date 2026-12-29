@@ -23,7 +23,7 @@ Correggi una regola dove vive. Altrove metti un link, mai una copia.
 
 | Argomento | Proprietario |
 |---|---|
-| Threat model, formato, dimensioni, epoche, comandi | Specifica SigyloWire |
+| Threat model, formato, dimensioni, epoche, comandi, suite, requisiti `SW-nnn` | Specifica: `rfcs/0001-sigylowire-v0.1.md` |
 | Crate, dipendenze, trait | Design del workspace |
 | Valori numerici nel codice | Modulo `layout` di `sigylowire-core` |
 | Vocabolario | `references/domain.md` |

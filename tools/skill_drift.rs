@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 const SKILLS: &str = ".claude/skills";
 const TRAPS: &str = ".claude/skills/sigylowire/references/traps.md";
+const SPEC: &str = "rfcs/0001-sigylowire-v0.1.md";
 
 /// Tetto in byte. Spazio finito? Taglia o sposta in `references/`, non alzare il tetto.
 fn budget(page: &Path) -> usize {
@@ -129,6 +130,34 @@ fn agents_md_routes_to_every_skill() {
             "manca {}",
             skill.display()
         );
+    }
+}
+
+/// Requisiti `SW-nnn` citati in un testo.
+fn requirements(text: &str) -> BTreeSet<&str> {
+    text.match_indices("SW-")
+        .filter_map(|(at, _)| text.get(at..at + 6))
+        .filter(|id| id[3..].bytes().all(|b| b.is_ascii_digit()))
+        .collect()
+}
+
+#[test]
+fn every_cited_requirement_exists_in_the_spec() {
+    // La specifica arriva con un'altra pull request: finché manca non c'è nulla da confrontare.
+    if !Path::new(SPEC).exists() {
+        eprintln!("{SPEC} assente: requisiti SW non controllati");
+        return;
+    }
+    let spec = read(Path::new(SPEC));
+    let known = requirements(&spec);
+    for page in pages() {
+        for id in requirements(&read(&page)) {
+            assert!(
+                known.contains(id),
+                "{}: requisito ignoto {id}",
+                page.display()
+            );
+        }
     }
 }
 
