@@ -109,7 +109,7 @@ The code is the source. Here there is only the map.
 | Port | Defined in | Implemented by | Guarantee |
 |---|---|---|---|
 | `FrameOpener` | [`core`](../crates/sigylowire-core/src/application/ports.rs) | `mix` | Returns nothing if the header is not authentic |
-| `ReplayGuard` | `core` | memory in `core`, disk in `runtime` | Checks and records in one step |
+| `ReplayGuard` | `core` | memory in `core`, disk in `runtime` | Checks and inserts in a single operation |
 | `EpochLog` | `core` | `runtime` | Remembers across restarts the highest epoch ever opened |
 | `EpochKeys` | `core` | `mix` | Only one private key per epoch |
 | `HybridKem` | [`mix`](../crates/sigylowire-mix/src/application/ports.rs) | `crypto` | X-Wing hybrid KEM, already combined by the library |
@@ -212,7 +212,7 @@ pub trait MailboxStore {
     /// Until midnight a slot due for deletion still counts as occupied: `Deleted` only afterwards.
     fn deposit(&mut self, today: SlotDay, spend: Nullifier, slot: WriteSlot, blob: Blob, expires: SlotDay)
         -> Result<Deposited, Self::Error>;
-    /// Does not delete: the reply can be lost on the way back.
+    /// Does not delete: the response can be lost on the way back.
     fn read(&self, slot: &SlotId, today: SlotDay) -> Result<Option<Blob>, Self::Error>;
     /// The blob stays readable until midnight UTC, then a mark remains until expiry.
     /// On a slot never written it saves nothing and reports the same outcome.
@@ -373,7 +373,7 @@ Versions read on 2026-12-29. The cryptographic reasons and the state of the chec
 | Blob | `chacha20poly1305` 0.11.0 | `aes-gcm`: without hardware support constant time is harder |
 | Signatures | `libcrux-ml-dsa` 0.0.13 with `ed25519-dalek` 3.0.0 | Ed25519 alone: it is not post-quantum |
 | Ratchet | `libsignal-protocol` v0.110.0, as in RFC 0001, §9.1; dependency to be confirmed (§10) | `vodozemac` 0.12.0: X25519 only |
-| Tokens | `blind-rsa-signatures` 0.19.0 | `voprf`: the verifier must have the secret issuing key |
+| Tokens | `blind-rsa-signatures` 0.19.0 | `voprf`: the verifier must have the secret issuance key |
 | Proof of work | `equix` 0.8.2, without the `compiler` feature | the default `compiler` feature: generates machine code at run time |
 | Links | `rustls` 0.23.49 with `aws-lc-rs`, `tokio-rustls` 0.26.6 | `quinn`: more attack surface than necessary |
 | Store | `redb` 5.0.1 | `rusqlite`: brings in SQLite, written in C |

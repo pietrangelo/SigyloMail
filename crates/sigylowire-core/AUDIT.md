@@ -23,7 +23,7 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 | ✅ | The core builds the forwarded frame: destination equal to `next`, filler rewritten in full (SW-035) | `a_forwarded_frame_carries_the_next_layers_and_only_new_filler` |
 | ✅ | No key is used for frames already ruled out by the public fields | `no_key_is_used_for_another_node_another_link_or_a_closed_epoch` |
 | ✅ | The tag is registered only after the header is authenticated, and the payload is opened only after the registration. The type `Opened` prevents skipping the step | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
-| 👁 | Unpadding always reads the whole block and compares with `subtle`. The real time has not been measured | `core/padding.rs` |
+| 👁 | Unpadding always reads the whole block and compares with `subtle`. The actual timing has not been measured | `core/padding.rs` |
 | ⚠️ | The total time of `accept` reveals at which step it stopped, because every step costs more. Whoever observes the node closely can tell a replay from a forgery. Never answering hides this on the network, not on the same machine | `application/ingress.rs` |
 | ⚠️ | The tag lookup is not constant-time. Tags derive from a secret and the set uses a hash with a random key, so no useful tag can be obtained from it | `application/in_memory_replay_guard.rs` |
 
@@ -57,7 +57,7 @@ Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the
 - **The filter is in memory.** After a restart, `EpochWindow::resuming_after` is used with the epoch saved by `EpochLog` (SW-042): the node refuses everything until the next key, for about an hour. If that number is missing, the caller must generate new keys: the core cannot notice.
 - **The caller brings the new keys**, with `NodeIngress::install_key`, before their epoch opens. Without a key, every frame of that epoch is discarded.
 - **Without traffic**, `NodeIngress::advance_to` must be called at least once per epoch, otherwise expired keys stay in memory.
-- **Delivery to the client is missing.** The last hop of a reply (`cmd` 0x03 of the RFC, from the gateway to the client) is not yet an action of `FrameOpener`.
+- **Delivery to the client is missing.** The last hop of a response (`cmd` 0x03 of the RFC, from the gateway to the client) is not yet an action of `FrameOpener`.
 - **The rate limit per link** (§6.7, step 3) is up to whoever calls `accept`.
 
 ## Dependencies

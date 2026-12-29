@@ -38,7 +38,7 @@ A double can also lie: a dishonest `FrameOpener` or a broken store says more tha
 | Reading or writing bytes | round-trip, every truncation, every bit-flip, fixed vector |
 | Filter or window | replay, out of order, epoch boundary, full filter |
 | Keys or ratchet | out of order, crash before sending, redacted `Debug` |
-| Network replies | same outcome and same size for every cause |
+| Network responses | same outcome and same size for every cause |
 | Client reads and deletions | same traffic with mail and without |
 | Reported bug | first the test that reproduces it |
 

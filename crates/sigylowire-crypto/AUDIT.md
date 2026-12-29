@@ -2,7 +2,7 @@
 
 Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3 and §13. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
-No primitive is written here. The composition is ours, though, and of the cryptographic libraries used only `chacha20` has a known audit, from 2020 and on an earlier version. **Before any real use, a review by an external cryptographer is needed, on this crate and on the libraries, starting with `x-wing`, `ml-kem` and `lioness-rs`.**
+No primitive is written here. The composition is ours, though, and of the cryptographic libraries used, only `chacha20` has a known audit, from 2020 and on an earlier version. **Before any real use, a review by an external cryptographer is needed, on this crate and on the libraries, starting with `x-wing`, `ml-kem` and `lioness-rs`.**
 
 Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the code · ⚠️ open limit
 

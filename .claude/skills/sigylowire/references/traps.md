@@ -10,12 +10,12 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | M02 | reading more when mail is expected | the rate follows the user's life | fixed number of FETCHes per epoch | same number with zero and with many messages |
 | M03 | several slots in a single FETCH | the slots belong to the same client | one slot per request | the request type contains a single slot |
 | M04 | ACK_DELETE only on real flows, or also after an empty read | which flows are dummy; after an empty read it deletes a `Blob` that arrived and was never read | after every opened `Blob`, on real and dummy flows, to both replicas (SW-061) | same deletions for real and dummy flows; empty FETCH, then DEPOSIT: the `Blob` stays |
-| M05 | distinct network errors | the cause of the refusal | a single observable outcome | every cause produces the same reply |
+| M05 | distinct network errors | the cause of the refusal | a single observable outcome | every cause produces the same response |
 | M06 | retransmitting the same bytes | the two sends are linkable | new layers at every send | two sends of the same message differ |
 | M07 | ratchet header in the clear in the `Blob` | the slots of a conversation | second AEAD layer with a key derived from the slot | no ratchet byte visible in the `Blob` |
 | M08 | as many fragments as needed | the size of the message | fixed size classes | messages of the same class, same number of frames |
 | M09 | putting the slot in the routing header | a tagged packet loses its body but arrives with the slot readable | slot in the payload protected by the wide-block cipher | bit-flip in the body at the first hop, the last one does not recover the slot |
-| M10 | accepting any credential issuing key | one key per user makes the user traceable | a single key per day for the whole network, published in the epoch document (SW-090) | key absent from the document, credential refused |
+| M10 | accepting any credential issuance key | one key per user makes the user traceable | a single key per day for the whole network, published in the epoch document (SW-090) | key absent from the document, credential refused |
 | M11 | deleting immediately on receipt of ACK_DELETE | whoever wrote the slot reads it again and sees at what time the contact collected it | effect at midnight UTC (SW-062) | FETCH after ACK_DELETE: OK until midnight, then MISS |
 | M12 | going through the gateway of the operator that hosts the mailbox | a single operator sees IP, slots and times | different operators, otherwise the request waits (SW-013) | over many random routes, never the same operator |
 | M13 | regenerating only the freshly freed filler of the header | two colluding mixes pass each other a mark through an honest node | rewrite all the filler at every hop (SW-035) | mark in every byte of the filler, absent on output |
@@ -59,7 +59,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | R01 | test RNG behind a feature | feature unification enables it in production | separate test crate | `cargo tree -e normal` does not contain it |
 | R02 | `panic = "abort"` | the keys are not wiped | `unwind` | check of the profile in the manifest |
 | R03 | `#[derive(Debug)]` on a struct with keys | secrets in the logs | manual redacted `Debug` | the output does not contain the bytes |
-| R04 | lock held across `.await` | the node stalls | synchronous domain, lock closed first | `await_holding_lock` lint; for tokio guards, which it does not see, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
+| R04 | lock held across `.await` | the node stalls | synchronous domain, lock released first | `await_holding_lock` lint; for tokio guards, which it does not see, `await-holding-invalid-types = ["tokio::sync::MutexGuard"]` in `clippy.toml` |
 | R05 | cancelling a future after the tag has been recorded | the frame is lost silently | complete the forwarding in a task that is not cancelled | interruption at every `.await`, no frame forwarded twice |
 | R06 | `Zeroizing<Vec<u8>>` that grows | reallocation leaves the secret in the freed block | fixed-size array | a test allocator does not find the secret in the freed blocks |
 

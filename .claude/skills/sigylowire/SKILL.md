@@ -58,7 +58,7 @@ The order is a security property: recording a tag before authenticating lets the
 | Post-quantum handshake and ratchet | `libsignal-protocol` (PQXDH, Triple Ratchet) | a ratchet |
 | Hybrid KEM per layer | X-Wing from an existing crate | a combination of secrets |
 | Layered packets | the codec of the specification, written only once because no mature PQ crate exists | local variants of the format |
-| Comparisons and zeroisation | `subtle`, `zeroize` | XOR loops, `fill(0)` |
+| Comparisons and wiping | `subtle`, `zeroize` | XOR loops, `fill(0)` |
 | Random source | `rand_core::CryptoRng` trait | a trait of our own |
 
 Versions, audits and parts we write ourselves: §13 of the specification. Before adding a library check version, maintenance and audits today, not from memory.

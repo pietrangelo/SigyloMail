@@ -275,7 +275,7 @@ The header encryption is *encrypt-then-MAC*: the node verifies `mac_j` in consta
 
 **Constant size.** The useful header shrinks by 1192 bytes at every hop. Before forwarding, node `j` writes `Layer_{j+1}` at the start of the field and rewrites with random bytes **all** the `j · 1192` bytes that follow.
 
-**SW-035.** The filler MUST come from a CSPRNG and be rewritten in full at every hop, including the part written by the previous node. If an honest node replaced only the bytes it freed, two colluding mixes would pass a mark to each other through it. It is not authenticated: an alteration there is not detected and is of no use for tagging the frame, because the next honest node erases it. The node knows which layer it is in. That is implicit in a layered topology and is not a secret.
+**SW-035.** The filler MUST come from a CSPRNG and be rewritten in full at every hop, including the part written by the previous node. If an honest node replaced only the bytes it freed, two colluding mixes would pass a mark to each other through it. The filler is not authenticated: an alteration there is not detected and is of no use for tagging the frame, because the next honest node erases it. The node knows which layer it is in. That is implicit in a layered topology and is not a secret.
 
 **SW-044.** A mix discards a frame with `delay_ms` above 600,000. Without a maximum, a few clients could occupy the pool for hours.
 
@@ -608,7 +608,7 @@ The maximum is 64 × 3936 = 251,904 bytes, about 246 KiB.
 
 ## 10. Cover traffic
 
-The client emits frames with two equal and independent Poisson processes, one per gateway. The rate never depends on activity. At each tick it chooses the type, then a flow whose mailbox is allowed for that gateway (SW-013). The rates add up the two gateways:
+The client emits frames with two equal and independent Poisson processes, one per gateway. The rate never depends on activity. At each tick it chooses the type, then a flow whose mailbox is allowed for that gateway (SW-013). The rates below are totals over the two gateways:
 
 | Type | Mean rate | Per day | Content |
 |---|---|---:|---|
@@ -643,13 +643,13 @@ A profile four times faster costs four times the bandwidth. The profile is visib
 
 ## 11. Anti-spam and DoS
 
-No phone number, document or account. Two mechanisms, both verified by the mailbox before writing.
+No phone number, identity document or account. Two mechanisms, both verified by the mailbox before writing.
 
 ### 11.1 Blind tokens
 
 Privacy Pass [RFC9578] type `0x0002`, 2048-bit RSA blind signatures [RFC9474]. It takes 354 bytes. The redemption context is `SHA-256("SigyloWire/1/redeem" ‖ slot_day ‖ NodeId of the mailbox)`: each token is valid in a single mailbox and on a single day, so the double-use check is local.
 
-**SW-090.** There is a single issuance key per day for the whole network, published in the epoch document. The client refuses tokens signed with any other key. A different key per user, or per gateway, would make them traceable.
+**SW-090.** There is a single issuance key per day for the whole network, published in the epoch document. The client refuses tokens signed with any other key. A different key per user, or per gateway, would make the client traceable.
 
 **SW-091.** Every client collects every day, for the day after, the same quantity, even if it does not use it. With `N` mailboxes: `ceil(1.5 · 480 / N) + 2` tokens per mailbox. If those of one mailbox run out, the deposit waits.
 
@@ -680,7 +680,7 @@ There is no amplification: each frame corresponds to at most one of the same siz
 | PQ credentials | They would solve forgeability | Recent research, see §12 | No |
 | Money deposit | Real cost for abusers | Payment traces, excludes people | No |
 
-**Who blocks an unwanted contact?** The recipient, by ceasing to read that flow. No stranger can write to them, because they do not know the roots.
+**Who blocks an unwanted contact?** The recipient, by ceasing to read that flow. No stranger can write to them, because a stranger does not know the roots.
 
 ## 12. Post-quantum status
 
@@ -720,7 +720,7 @@ Versions read on 2026-12-29. "Audit" means a public independent verification of 
 | LIONESS | `lioness-rs` 0.2.0 | Used by Nym's `sphinx-packet`. No audit found |
 | Keyed hash in LIONESS | `blake2` 0.11.0 (RustCrypto) | No audit found |
 | HKDF, HMAC, hash | `hkdf` 0.13.0, `hmac` 0.13.0, `sha2` 0.11.3; `sha3` 0.12.0 and `shake` 0.1.0 through `x-wing` and `ml-kem` (RustCrypto) | No known audit |
-| Zeroisation, comparisons | `zeroize` 1.9.2, `subtle` 2.6.1 | Widely used |
+| Wiping, comparisons | `zeroize` 1.9.2, `subtle` 2.6.1 | Widely used |
 
 None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known independent audit. The formal verification of `libcrux-ml-kem` concerns the code of that library and does not replace one.
 
