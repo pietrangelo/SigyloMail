@@ -1,0 +1,41 @@
+# E2E session secrecy (design v3): see ratchet_secrecy.qnt.
+# Each instance runs every property; the lines between them repeat the recovery
+# bound on longer runs, since the checker reads two `all_properties` lines in a row as one.
+holds secAclassical step all_properties samples=200 steps=40
+holds secAquantum step R_recovery samples=100 steps=60
+holds secAquantum step all_properties samples=200 steps=40
+holds secAkem step R_recovery samples=100 steps=60
+holds secAkem step all_properties samples=200 steps=40
+holds secBclassical step R_recovery samples=100 steps=60
+holds secBclassical step all_properties samples=200 steps=40
+holds secBquantum step R_recovery samples=100 steps=60
+holds secBquantum step all_properties samples=200 steps=40
+holds secBkem step R_recovery samples=100 steps=60
+holds secBkem step all_properties samples=200 steps=40
+
+# The table is exact: one step before each bound a message is derivable.
+reach secAclassical step W_tightCurrent steps=40
+reach secAclassical step W_tightIdle steps=40
+reach secAquantum step W_tightCurrent steps=40
+reach secAquantum step W_tightIdle steps=40
+reach secAkem step W_tightCurrent steps=40
+reach secAkem step W_tightIdle steps=40
+reach secBclassical step W_tightCurrent steps=40
+reach secBclassical step W_tightIdle steps=40
+reach secBquantum step W_tightCurrent steps=40
+reach secBquantum step W_tightIdle steps=40
+reach secBkem step W_tightCurrent steps=40
+reach secBkem step W_tightIdle steps=40
+reach secAquantum step W_recoveryDayClaimed steps=40
+reach secBquantum step W_recoveryDayClaimed steps=40
+reach secBclassical step W_openedBeforeCopy steps=40
+
+mutant m01_keepUsedMk step F_forwardSecrecy
+mutant m02_ekReuse step R_recovery
+mutant m03_rReuse step R_recovery
+mutant m04_openOnReceipt step R_recovery
+mutant m05_kemOptional step D_noDowngrade
+mutant m06_noKemInRoot step H_hybrid
+mutant m07_recoveryFromCompletion step RD_recoveryDay
+
+verify secAquantum all_properties 9

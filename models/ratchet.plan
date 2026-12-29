@@ -1,0 +1,35 @@
+# E2E session counters (design v3): see ratchet.qnt.
+# Each line runs every property; the walks between them name one, since the
+# checker reads two `all_properties` lines in a row as one.
+holds main step all_properties samples=200 steps=50
+holds scripted fork2 forkSurfaces samples=1 steps=20
+holds absent step all_properties samples=200
+holds scripted heal3 liveness samples=1 steps=16
+holds rollbackA step all_properties samples=150 steps=50
+holds scriptedWindow window windowKeepsLive samples=1 steps=10
+holds rollbackB step all_properties samples=150 steps=50
+
+reach main step W_skippedUsed
+reach main step W_keyExpired
+reach main step W_duplicate
+reach main step W_crashThenDelivered
+reach main step W_refusedByTag
+reach main step W_costlyRefusal
+reach absent step W_bothCapped
+reach absent step W_redepositOpens
+reach rollbackB step W_rolledBack
+reach scripted fork2 W_forkDiverged samples=1 steps=20
+reach scripted heal3 W_healedNoMail samples=1 steps=16
+reach scriptedWindow window W_oldKeyKept samples=1 steps=10
+
+mutant m01_noTag step agreement
+mutant m02_freshRndOnly step oneUse
+mutant m03_keepUsedKey step atMostOnce
+mutant m04_dirtyFailure step unchangedOnFailure
+mutant m05_noPnBound step boundedCost
+mutant m06_noSkip step liveness
+mutant m07_noRedeposit step liveness
+mutant m08_smallWindow window windowKeepsLive samples=1 steps=10
+mutant m09_duplicateAsDiverged step noFalseAlarm
+mutant m10_noClosedDigests fork2 forkSurfaces samples=1 steps=20
+mutant m11_noReplyDue heal3 liveness samples=1 steps=16
