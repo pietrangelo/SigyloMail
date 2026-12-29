@@ -22,7 +22,7 @@ This document says how the Rust code is divided and why. It may also help those 
 
 ## 2. Structure
 
-The shape is called *Rosette* and comes from [Sigylo](https://github.com/pietrangelo/Sigylo): domains at the centre, adapters around them, shells that only connect. The full rules are in [`rosette.md`](../.claude/skills/sigylowire/references/rosette.md) and in CI they are checked by [`architecture-guard`](../tools/architecture-guard/src/lib.rs).
+The shape is called *Rosette* and comes from [Sigylo](https://github.com/pietrangelo/Sigylo): domains at the centre, adapters around them, shells that only connect. The enforced rules, and what the check does not see, are described at the top of [`architecture-guard`](../tools/architecture-guard/src/lib.rs), which checks them in CI.
 
 ```mermaid
 flowchart TB
@@ -127,7 +127,7 @@ let action = opener.open_payload(instructions, &frame)?;
 
 The filter is an exact set with a capacity per epoch. A Bloom filter would silently discard legitimate messages. When the set is full it refuses the new frame, it does not forget the old ones.
 
-`KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, where `rosette.md` already places it, when `mailbox` also has to derive slots.
+`KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, its intended place, when `mailbox` also has to derive slots.
 
 ## 6. Planned traits
 
