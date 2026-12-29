@@ -38,7 +38,7 @@ SigyloWire è un protocollo di messaggistica asincrona simile all'email: caselle
 | Decisione | Scelta v0.1 | Prezzo |
 |---|---|---|
 | Strati del mixnet | KEM ibrido X-Wing per ogni hop, formato nello stile di Outfox | 1192 byte di header per strato |
-| Taglia del frame | 16384 byte, unica | circa 43 MB al giorno per direzione con il profilo standard |
+| Taglia del frame | 16384 byte, unica | circa 43 MB al giorno in salita e 54 in discesa con il profilo standard |
 | Autorizzazione sugli slot | Preimmagini di hash, nessuna firma | nessuna casella condivisa tra più di due persone |
 | E2E | libsignal: PQXDH + Triple Ratchet | dipendenza git, uso esterno non supportato da Signal |
 | Letture | Una per slot, a ritmo costante, anche su flussi finti | consegna in decine di minuti, non in secondi |
@@ -93,7 +93,7 @@ Esiste un limite teorico: contro un avversario globale un sistema può avere sol
 
 **Servono utenti contemporanei.** I client sono la sola folla in cui nascondersi. Con il profilo standard, 2 mix per strato e ritardo medio di 60 s, in ogni mix sono presenti in media circa 1,75 frame per utente online *(stima)*: circa 90 con 50 utenti, 1750 con 1000. Il numero di frame, però, non supera mai il vero insieme di anonimato, cioè gli utenti online. Con 10 utenti l'anonimato è tra 10 persone, qualunque sia la crittografia.
 
-**I mix malevoli contano.** Se una frazione `f` dei mix di ogni strato è controllata dall'avversario, un frame attraversa solo mix malevoli con probabilità `f³`. Con `f = 0,1` è 1 su 1000. Un client emette migliaia di frame al giorno, quindi qualche percorso intero verrà tracciato. Per collegare mittente e destinatario di uno stesso blob occorre tracciare sia un DEPOSIT sia un FETCH dello stesso slot e controllare quella casella: circa 1 su 7000 per messaggio *(stima, con f = 0,1 e circa 17 letture per replica)*. Su migliaia di messaggi non è un evento raro.
+**I mix malevoli contano.** Se una frazione `f` dei mix di ogni strato è controllata dall'avversario, un frame attraversa solo mix malevoli con probabilità `f³`. Con `f = 0,1` è 1 su 1000. Un client emette migliaia di frame al giorno, quindi qualche percorso intero verrà tracciato. Per collegare mittente e destinatario di uno stesso blob occorre controllare la casella che lo ospita **e** tracciare sia un DEPOSIT sia un FETCH dello stesso slot. Se la casella è già controllata, la probabilità è circa 1 su 7000 per messaggio *(stima, con f = 0,1 e circa 17 letture per replica)*. Su migliaia di messaggi non è un evento raro.
 
 **Il tempo gioca contro.** Chi osserva a lungo chi è online e quali slot si riempiono può restringere i candidati con attacchi di intersezione. Su una rete reale come Nym, classificatori di flusso hanno raggiunto circa il 26–28% di veri positivi con l'1% di falsi positivi [MIXMATCH]. La difesa più efficace è restare online sempre, anche quando non si scrive.
 
@@ -119,7 +119,7 @@ Esiste un limite teorico: contro un avversario globale un sistema può avere sol
 
 Una richiesta e la sua risposta attraversano sei mix. Ogni strato è scelto a caso in modo indipendente a ogni frame.
 
-**SW-010.** Un nodo NON DEVE comparire in più di uno strato, e il documento d'epoca DEVE indicare l'operatore di ogni nodo. Il client NON DEVE costruire un percorso in cui due nodi qualsiasi, edge compresi, abbiano lo stesso operatore. Servono quindi almeno cinque operatori.
+**SW-010.** Un nodo NON DEVE comparire in più di uno strato, e il documento d'epoca DEVE indicare l'operatore di ogni nodo. Il client sceglie i tre mix in modo uniforme tra le terne con operatori tutti diversi, **senza considerare** gli operatori del gateway e della casella. Se escludesse quello del gateway, la casella vedrebbe quali operatori non compaiono mai come ultimo mix e ne ricaverebbe i gateway del client.
 
 **SW-011.** Il client DEVE usare **due gateway fissi**, di operatori diversi, con due flussi di frame indipendenti e di uguale frequenza. Ne cambia uno solo se resta irraggiungibile per più di 24 ore o esce dal documento d'epoca. Cambiarli spesso mostra l'utente a più osservatori.
 
@@ -151,8 +151,8 @@ La regola funziona perché due finestre consecutive si sovrappongono per 1800 s,
 
 | Caso peggiore | Istante | Limite | Margine |
 |---|---|---|---|
-| Ultimo invio con `E`, la risposta arriva dopo 1200 s | `fine(E) + 600` | `fine(E) + 900` | 300 s |
-| Primo invio con `E+1`, nodo indietro di 120 s | `inizio(E+1) − 720` | `inizio(E+1) − 900` | 180 s |
+| Ultimo invio con `E`, risposta dopo 1200 s, client indietro e nodo avanti di 120 s | `fine(E) + 840` | `fine(E) + 900` | 60 s |
+| Primo invio con `E+1`, client avanti e nodo indietro di 120 s | `inizio(E+1) − 840` | `inizio(E+1) − 900` | 60 s |
 
 **SW-022.** Alla fine della finestra il nodo DEVE cancellare insieme la chiave privata dell'epoca e il relativo insieme anti-replay. Mai uno senza l'altra: un insieme cancellato prima riapre il replay.
 
@@ -168,7 +168,7 @@ Contiene: epoca, hash del documento precedente, versione e suite del protocollo,
 
 **SW-024.** È valido solo se almeno 4 delle 5 autorità lo hanno firmato, ciascuna con **due** firme valide sugli stessi byte: Ed25519 e ML-DSA-65. Con quattro firme su cinque, due documenti diversi per la stessa epoca richiedono almeno tre autorità disoneste.
 
-**SW-025.** Il client DEVE rifiutare un documento con epoca inferiore all'ultima accettata, o che non si colleghi per hash alla catena nota. DEVE scaricarlo sempre per intero: chiedere solo alcuni nodi rivelerebbe i percorsi.
+**SW-025.** Il client DEVE rifiutare un documento con epoca inferiore all'ultima accettata, o che non si colleghi per hash alla catena nota. Il primo documento di ogni giorno UTC contiene anche l'hash del primo documento del giorno prima: chi torna dopo un'assenza verifica solo quelli, al massimo 14 invece di 336. Dopo più di 14 giorni valgono solo le firme, e il client lo segnala. DEVE scaricarlo sempre per intero: chiedere solo alcuni nodi rivelerebbe i percorsi.
 
 **SW-026.** L'insieme delle caselle del giorno `D` è fissato alle 12:00 UTC di `D−1` e non cambia più. Mittente e destinatario calcolano così le stesse posizioni anche se una casella cade.
 
@@ -311,7 +311,7 @@ Chi risponde cifra `zero (16) ‖ cella` con la chiave derivata da `ks`, mette l
 
 `HKDF-Expand(ks, "SigyloWire/1/surb", 192)` produce la chiave LIONESS.
 
-**SW-038.** Un SURB vale una volta sola. Il client DEVE cancellarne le chiavi all'arrivo della risposta o alla fine della finestra dell'epoca, e scartare in silenzio `surb_id` ignoti o già usati. `session_id` è casuale, scelto dal client a ogni connessione al gateway.
+**SW-038.** Un SURB vale una volta sola. Il client DEVE cancellarne le chiavi all'arrivo della risposta o un'ora dopo la fine della finestra dell'epoca, e scartare in silenzio `surb_id` ignoti o già usati. `session_id` è casuale, scelto dal client a ogni connessione al gateway.
 
 ### 6.6 Blob e padding
 
@@ -345,7 +345,7 @@ L'ordine è normativo:
 
 **SW-043.** Ogni scarto è silenzioso e identico verso l'esterno. Il nodo può contare le cause in forma aggregata, mai per collegamento o per frame.
 
-Dimensionamento: con un limite di 500 frame al secondo per nodo, una finestra di 5400 s contiene 2,7 milioni di tag, cioè 86 MB di soli dati. Il pool di attesa contiene in media 500 × 60 × 16 KB, circa 490 MB.
+Dimensionamento: con un limite di 500 frame al secondo per nodo, una finestra di 5400 s contiene 2,7 milioni di tag, cioè 86 MB di soli dati. Il pool di attesa contiene in media 500 × 60 × 16 KB, circa 490 MB, ma va dimensionato sul caso peggiore: con tutti i ritardi a 600 s servono **4,9 GB**. Un nodo con meno memoria DEVE abbassare il proprio limite di frequenza in proporzione.
 
 ## 7. Identità, slot e indirizzamento
 
@@ -367,17 +367,21 @@ Il contatto nasce da un invito monouso, consegnato fuori banda (codice QR o cana
 
 Sono 74 byte. Il bundle PQXDH, troppo grande per un QR, sta in uno slot derivato da `inv`:
 
-1. Alice genera l'invito e deposita il bundle, con 32 byte casuali `ra`, nel flusso `inv/A`. Lo ripete ogni giorno fino alla scadenza.
+1. Alice genera l'invito e deposita il bundle, con 32 byte casuali `ra`, nel flusso `inv/A`. Lo ripete ogni giorno fino alla scadenza, sempre con `n = 0`.
 2. Bruno lo legge, verifica l'impronta, avvia PQXDH e deposita il primo messaggio, con `rb`, nel flusso `inv/B`.
 3. Entrambi derivano le radici dei due flussi definitivi e abbandonano quelli dell'invito.
 
 ```
+pinv        = HKDF-Extract(salt = "SigyloWire/1/invite", ikm = inv)
+R[inv/A, D] = HKDF-Expand(pinv, "SigyloWire/1/flow/inv-A" ‖ D, 32)
+R[inv/B, D] = HKDF-Expand(pinv, "SigyloWire/1/flow/inv-B" ‖ D, 32)
+D0          = slot_day del primo messaggio di Bruno
 base        = HKDF-Extract(salt = inv, ikm = ra ‖ rb)
 R[A→B, D0]  = HKDF-Expand(base, "SigyloWire/1/flow/A>B" ‖ D0, 32)
 R[B→A, D0]  = HKDF-Expand(base, "SigyloWire/1/flow/B>A" ‖ D0, 32)
 ```
 
-`rb` viaggia dentro PQXDH. `ra` è cifrato con una chiave derivata da `inv`.
+I flussi dell'invito non hanno catena giornaliera: chi legge può così calcolare un giorno qualunque fino alla scadenza. Alice conosce `D0` perché è il giorno dello slot in cui trova la risposta. `rb` viaggia dentro PQXDH. `ra` è cifrato con una chiave derivata da `inv`.
 
 **SW-050.** Un invito vale per una sola risposta. Bundle assente, impronta errata o prekey PQ mancante significano nessuna sessione, senza ripiego. Il client DEVE offrire il confronto di un codice di sicurezza: chi intercetta l'invito può rispondere per primo.
 
@@ -441,11 +445,12 @@ Ogni comando è una cella dentro un frame, e ogni richiesta porta un SURB e rice
 | 456 | 6144 | blob |
 | 6600 | 120 | zero |
 
-La casella controlla, in quest'ordine: campi riservati, giorno, prova di lavoro, token, slot. Poi:
+La casella controlla, in quest'ordine: campi riservati, giorno, prova di lavoro, validità del token (firma, chiave, contesto), slot. Se il token è già speso lo verifica **solo quando lo slot è libero**, nella stessa transazione della scrittura. Altrimenti chi ripete un DEPOSIT dopo una risposta persa riceverebbe REFUSED per un blob già scritto.
 
 | Condizione | Esito | Effetto |
 |---|---|---|
-| slot libero | OK | scrive blob e consuma il token, insieme |
+| slot libero, token non speso | OK | scrive blob e consuma il token, insieme |
+| slot libero, token già speso | REFUSED | nessuno |
 | slot occupato dallo stesso blob | OK | nessuno, il token non viene consumato |
 | slot occupato da un altro blob | REFUSED | nessuno |
 | slot cancellato | OK | nessuno: il blob viene scartato |
@@ -482,7 +487,7 @@ ACK_DELETE libera spazio. Non è una garanzia di cancellazione: una casella curi
 
 Il corpo è zero. La risposta contiene `epoch` (4) e SHA-256 del documento d'epoca (32) che la casella sta usando.
 
-**SW-063.** Il client DEVE eseguire EPOCH_SYNC almeno ogni 6 ore verso una casella scelta a caso, tramite il mixnet. Poiché la casella non sa chi chiede, un gateway che serve a un solo utente un documento diverso o vecchio viene scoperto. Se per la stessa epoca gli hash differiscono, il client smette di inviare, conserva entrambi i documenti e avvisa l'utente.
+**SW-063.** Il client DEVE eseguire EPOCH_SYNC almeno ogni 6 ore verso una casella scelta a caso, tramite il mixnet. Poiché la casella non sa chi chiede, un gateway che serve a un solo utente un documento diverso o vecchio viene scoperto. Se per la stessa epoca gli hash differiscono, l'hash da solo non prova nulla: una casella può mentire. Il client interroga altre due caselle di operatori diversi e scarica il documento anche dall'altro gateway, continuando intanto a inviare allo stesso ritmo. Smette di inviare **solo** se ottiene due documenti diversi per la stessa epoca, ciascuno con 4 firme valide. In quel caso li conserva e avvisa l'utente. Se resta solo la discordanza degli hash, la segnala senza fermarsi.
 
 ### 8.5 Frame DIR
 
@@ -570,11 +575,15 @@ Il client emette frame con due processi di Poisson uguali e indipendenti, uno pe
 | Deposito | 1 ogni 180 s | 480 | Un DEPOSIT in coda. Se non c'è, un deposito su un flusso finto |
 | Lettura | 1 ogni 45 s | 1920 | FETCH, ACK_DELETE o EPOCH_SYNC |
 | Loop | 1 ogni 360 s | 240 | Frame che torna al client stesso |
-| **Totale** | 1 ogni 32,7 s | **2640** | **43 MB per direzione** |
+| **Totale** | 1 ogni 32,7 s | **2640** | **43 MB in salita, 54 MB in discesa** |
 
 **SW-080.** La scelta del tipo e gli istanti di invio NON DEVONO dipendere dalla presenza di posta, dalla coda o dall'uso dell'interfaccia. Nessuna azione dell'utente può causare un invio immediato.
 
-**SW-081.** Ogni gateway invia al client un frame per ogni frame ricevuto, e usa PAD se non ha risposte in attesa. L'osservatore locale vede due flussi di uguale volume.
+**SW-081.** Ogni gateway invia al client un frame a intervalli fissi, 1,25 volte più spesso della frequenza media di salita: uno ogni 52 s circa. Usa PAD se non ha risposte in attesa. Il margine serve perché ogni richiesta genera una risposta: a parità di frequenza la coda crescerebbe senza limite. La coda aggiunge in media circa 2,6 minuti *(stima)* e ha un massimo di 200 frame per connessione, oltre il quale si scarta il nuovo.
+
+**SW-087.** I frame DIR hanno istanti propri, uguali per tutti i client e fissati dal documento d'epoca. NON DEVONO occupare i posti dei due processi di salita né quelli della discesa.
+
+L'osservatore locale vede così due flussi che non dipendono dall'attività.
 
 **SW-082. Letture finte.** Il client mantiene un numero di flussi arrotondato a 32, 64, 128 o 256. Quelli in eccesso sono finti: li scrive da sé, tramite il mixnet, e li legge come gli altri. Leggere slot casuali mai scritti non basterebbe, perché la casella li riconoscerebbe dall'assenza di posta.
 
@@ -584,7 +593,9 @@ Il client emette frame con due processi di Poisson uguali e indipendenti, uno pe
 
 **SW-085. Loop.** Client e mix inviano loop a sé stessi. Se in un'ora ne torna meno del 70%, il client segnala un possibile attacco e NON DEVE aumentare la frequenza degli invii. La soglia andrà tarata nel simulatore.
 
-**Latenza** *(stima)*. In attesa di spedizione circa 3 minuti, transito medio 3 minuti, poi il destinatario deve arrivare a leggere quel flusso: con 32 flussi, ogni flusso è visitato ogni 30–45 minuti. Un messaggio breve arriva tipicamente in **30–60 minuti**, con entrambi i client online. Un messaggio da 64 frammenti impiega oltre 6 ore solo per partire. Dopo 14 giorni offline, il recupero richiede circa 7 ore.
+**Latenza** *(stima)*. In attesa di spedizione circa 3 minuti, transito medio 3 minuti, poi il destinatario deve arrivare a leggere quel flusso: con 32 flussi, ogni flusso è visitato ogni 30–45 minuti. Un messaggio breve arriva tipicamente in **30–60 minuti**, con entrambi i client online. Un flusso riceve circa 45 letture al giorno, e ogni lettura ritira al massimo un blob: un messaggio da 64 frammenti richiede quindi **due giorni**. Dopo 14 giorni offline, il recupero richiede circa 7 ore.
+
+**SW-086.** Il mittente scrive al massimo 32 slot al giorno per flusso, circa 126 KB. Le altre letture servono per i giorni precedenti e per gli slot vuoti. Oltre quel ritmo il destinatario resterebbe indietro fino alla scadenza dei blob.
 
 Un profilo quattro volte più veloce costa quattro volte la banda. Il profilo è visibile al gateway, quindi i profili DEVONO essere pochi e definiti dal documento d'epoca. La v0.1 ne ha uno.
 
@@ -610,7 +621,9 @@ Ogni DEPOSIT ha uno spazio per una soluzione Equi-X, legata a `slot_day ‖ Node
 
 ### 11.3 Limiti
 
-**SW-092.** Un gateway accetta da un client solo la frequenza del profilo, con un margine di 60 frame. Ogni nodo ha un limite di frequenza per collegamento, applicato prima della decapsulazione.
+**SW-092.** Per un gateway, «client» significa una connessione TLS: non ha altro modo di riconoscerlo. Ogni connessione parte con **credito zero**, matura un frame alla frequenza del profilo e ne accumula al massimo 60. Il gateway limita le connessioni simultanee e quelle nuove per prefisso IP (/32 IPv4, /56 IPv6), con una quota separata e complessiva per gli indirizzi di uscita Tor. Divide in parti uguali tra le connessioni attive la propria capacità verso i mix L1. Riconnettersi non dà quindi alcun vantaggio.
+
+**SW-094.** Ogni nodo ha un limite di frequenza per collegamento, applicato prima della decapsulazione, e assegna a ogni collegamento in ingresso una quota del pool.
 
 **SW-093.** A pool, insieme anti-replay o archivio pieno si rifiuta il nuovo. Non si espelle mai il vecchio, altrimenti riempiendo un nodo si potrebbero cancellare i messaggi altrui.
 
@@ -702,7 +715,7 @@ Versioni lette il 2026-12-29. «Audit» significa verifica indipendente pubblica
 | Partizione: autorità divise | Senza 4 firme nessun nuovo documento. Dopo circa 3 ore la rete si ferma | SW-024, SW-027 |
 | Partizione: gateway isolato o disonesto | Documento vecchio o diverso: scoperto da firme, catena ed EPOCH_SYNC | SW-063 |
 | Casella che nega un blob esistente | L'altra replica. Se entrambe mentono, il mittente non riceve conferme e ritrasmette in un altro slot | SW-051 |
-| Risposta persa | La richiesta si ripete con frame e SURB nuovi, mai prima di 25 minuti | SW-033 |
+| Risposta persa | La richiesta si ripete con frame e SURB nuovi, mai prima di 40 minuti | SW-033 |
 | Arresto tra cifratura e invio | Blob e ratchet sono già salvati insieme | SW-052 |
 | Ripristino da backup | Sessioni nuove | SW-075 |
 | Client offline oltre 14 giorni | I blob sono scaduti. Il mittente vede la mancata conferma | SW-023 |
@@ -714,13 +727,15 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 
 | Test | Requisiti |
 |---|---|
+| Alice e Bruno, con giorni di lettura diversi, derivano le stesse radici; vettori fissi per `inv`, `ra`, `rb`, `D0` | §7.2 |
 | Lunghezze 0, 1, 16383, 16385 e massima: scarto, nessuna allocazione proporzionale | SW-030 |
 | Ogni bit dei byte 0–7 invertito, uno alla volta: scarto | SW-030, SW-031 |
 | Ogni `kind` su ogni collegamento: accettati solo quelli in tabella | SW-030 |
 | `dest` alterato: scarto prima della decapsulazione, contando le chiamate al KEM | SW-032 |
 | Epoca ai bordi: `inizio−901`, `inizio−900`, `fine+899`, `fine+900` | SW-020 |
-| Per ogni secondo di due epoche: andata e ritorno di 1200 s con scarto ±120 s sempre accettati | SW-021 |
+| Per ogni secondo di due epoche: andata e ritorno di 1200 s, con client e nodo sfasati ciascuno di ±120 s in ogni combinazione, sempre accettati | SW-021 |
 | Chiave e insieme anti-replay spariscono insieme | SW-022 |
+| Ritorno dopo 14 giorni: al massimo 14 documenti giornalieri più quello corrente | SW-025 |
 | Documento con 3 firme, con una firma PQ mancante, con epoca precedente: rifiutato | SW-024, SW-025 |
 | Vettori X-Wing della bozza 11 | SW-100 |
 | Bit-flip in `ct`, routing cifrato e tag: errore AEAD, stato invariato | SW-034, SW-040 |
@@ -739,9 +754,11 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | Arresto simulato tra ogni coppia di passi dell'invio: nessun blob diverso nello stesso slot | SW-052 |
 | FETCH dopo ACK_DELETE: OK fino a mezzanotte, poi MISS | SW-062 |
 | ACK_DELETE su slot mai scritto: OK, memoria invariata | §8.3 |
-| Traccia del client con 0 e con 1000 messaggi in coda: stesse distribuzioni di istanti e taglie | SW-080, SW-081 |
-| La casella vede la stessa distribuzione di esiti per flussi veri e finti | SW-082, SW-083 |
-| Token riusato, di un altro giorno, di un'altra casella o con chiave non pubblicata: REFUSED | SW-090 |
+| Traccia del client con 0 e con 1000 messaggi in coda: stesse distribuzioni di istanti e taglie | SW-080, SW-081, SW-087 |
+| Simulazione di 30 giorni con frame DIR: coda di discesa limitata, nessuna risposta persa per coda piena | SW-081, SW-087 |
+| Per un singolo slot, la casella vede la stessa distribuzione di richieste e di esiti nei flussi veri e finti. Le differenze sulla storia intera sono il limite L3, da misurare nel simulatore | SW-082, SW-083 |
+| Stesso DEPOSIT ripetuto con lo stesso token: OK, un solo blob e un solo token speso | §8.1 |
+| Token riusato su un altro slot, di un altro giorno, di un'altra casella o con chiave non pubblicata: REFUSED | SW-090 |
 | Sessione senza prekey PQ o senza SPQR: rifiutata | SW-050, SW-070 |
 | Dimensione dei messaggi libsignal su almeno 600 scambi: al massimo 6102 | SW-071 |
 | Salto di ratchet di 2001: rifiutato senza derivazioni | SW-074 |
@@ -750,21 +767,23 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | Segno in ogni byte del riempimento: assente nell'uscita del nodo onesto, per j = 1, 2, 3 | SW-035 |
 | `delay_ms` 600.000 accettato, 600.001 scartato | SW-044 |
 | FETCH vuota, poi DEPOSIT: nessun ACK_DELETE, il blob resta | SW-061 |
-| 10.000 percorsi casuali su una rete piccola: nessun operatore ripetuto, nessuna casella raggiunta dal gateway dello stesso operatore | SW-010, SW-011, SW-013 |
+| 10.000 percorsi casuali su una rete piccola: nessun operatore ripetuto tra i mix, scelta dei mix indipendente dai gateway, nessuna casella raggiunta dal gateway dello stesso operatore | SW-010, SW-011, SW-013 |
 | Server TLS che offre solo X25519, o certificato diverso dall'impronta: connessione rifiutata | SW-012 |
 | Giorno di slot ai bordi della mezzanotte ± 120 s; scadenza a `slot_day + 15` | SW-023, SW-053 |
 | Insieme delle caselle cambiato a metà giorno: posizioni invariate | SW-026 |
-| Nessun documento valido, o hash discordante da EPOCH_SYNC: nessun invio | SW-027, SW-063 |
+| Nessun documento valido: nessun invio. Hash discordante da una casella: gli invii continuano. Due documenti con 4 firme valide per la stessa epoca: nessun invio | SW-027, SW-063 |
 | Orologio spostato di 121 s: correzione prima del primo invio, nessun orario nei messaggi | SW-028 |
 | Il tipo della richiesta FETCH contiene un solo slot | SW-060 |
 | Documento con `total` 257, parti incoerenti o doppie: scartato con memoria limitata | SW-064 |
 | Messaggi della stessa classe: stesso numero di frame | SW-072 |
 | Ripristino da backup: le sessioni precedenti non cifrano più | SW-075 |
 | Controllo con allocatore di test: nessuna chiave nei blocchi liberati | SW-076 |
+| 64 frammenti in coda per un contatto: 32 slot il primo giorno, 32 il secondo, e il destinatario simulato li ritira tutti | SW-086 |
 | 100.000 ritardi estratti: somma mai oltre 600 s, media coerente | SW-084 |
 | Loop bloccati al 50%: avviso, frequenza di invio invariata | SW-085 |
 | Quantità di token ritirata identica con 0 e con 1000 messaggi | SW-091 |
-| Client oltre la frequenza: scarto senza chiamate al KEM; archivio pieno: i blob esistenti restano | SW-092, SW-093 |
+| Client oltre la frequenza: scarto senza chiamate al KEM; archivio pieno: i blob esistenti restano | SW-092, SW-093, SW-094 |
+| 1000 riconnessioni di fila: nessun frame oltre il credito maturato, gli altri client mantengono la propria quota | SW-092 |
 | Stima di 99 client online: avviso visibile | SW-001 |
 | Rapporto del simulatore pubblicato con parametri e risultati | SW-002 |
 | Fuzzing di frame, cella, documento e contenuto: nessun panic | tutti |
@@ -785,7 +804,7 @@ Ogni test si scrive **prima** del codice che verifica. I vettori deterministici 
 | L6 | Tre autorità disoneste possono dividere la rete; quattro possono sostituirla |
 | L7 | L'emettitore può rifiutare i token, quindi censurare. Non può identificare chi li usa |
 | L8 | La non falsificabilità dei token non è PQ |
-| L9 | 43 MB al giorno per direzione e lavoro continuo: pesante su rete mobile e batteria. Chi resta offline spesso ha meno protezione |
+| L9 | Quasi 100 MB al giorno tra salita e discesa e lavoro continuo: pesante su rete mobile e batteria. Chi resta offline spesso ha meno protezione |
 
 ### Questioni aperte
 
