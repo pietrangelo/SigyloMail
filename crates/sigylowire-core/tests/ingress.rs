@@ -75,14 +75,14 @@ fn every_command_round_trips_from_client_to_node() {
         (Command::EpochSync, 4),
     ];
     for (command, code) in commands {
-        let sent = request(command, b"ciao");
+        let sent = request(command, b"hey!");
         assert_eq!(sent.as_bytes()[..5], [code, 0, 0, 0, 0x33]);
         let wire = hop.seal(NOW, u32::from(code), sent.as_bytes());
         let (epoch, received) = delivered(node.accept(now(), &wire[..], &mut rng()));
         assert_eq!(epoch, NOW);
         assert_eq!(received.command(), Ok(command));
         assert!(received.surb() == [0x33; SURB_LEN]);
-        assert_eq!(received.body()[..5], *b"ciao\0");
+        assert_eq!(received.body()[..5], *b"hey!\0");
         assert!(received.as_bytes() == sent.as_bytes());
     }
 }
@@ -391,7 +391,7 @@ mod adversary {
         );
     }
 
-    /// SW-030, SW-031, SW-034, SW-040 (trappola D01). Exhaustive over every bit of
+    /// SW-030, SW-031, SW-034, SW-040 (trap D01). Exhaustive over every bit of
     /// prefix, destination and own header layer: a flip is discarded and leaves no
     /// trace, so the genuine frame is still accepted afterwards.
     #[test]
@@ -478,7 +478,7 @@ mod adversary {
         }
     }
 
-    /// SW-036 (trappola D07). The known limit of layered routing: a hop that only forwards
+    /// SW-036 (trap D07). The known limit of layered routing: a hop that only forwards
     /// vouches for its header. A changed payload travels on until the last hop.
     #[test]
     fn a_transit_hop_detects_a_flip_in_the_header_but_not_in_the_payload() {
@@ -536,7 +536,7 @@ mod adversary {
         assert_eq!(spy.headers_opened.get(), 1);
     }
 
-    /// SW-041. Trappola D02.
+    /// SW-041. Trap D02.
     #[test]
     fn concurrent_copies_of_one_frame_are_accepted_once() {
         let wire = TestHop::new(7).deposit(NOW, 1, b"x");
@@ -626,7 +626,7 @@ mod adversary {
         fn forget_before(&mut self, _: Epoch) {}
     }
 
-    /// SW-043 (trappola M05). One frame per cause. Inside the node the causes differ; the
+    /// SW-043 (trap M05). One frame per cause. Inside the node the causes differ; the
     /// text that could end up in a reply or in a generic log does not.
     #[test]
     fn every_discard_cause_looks_the_same_from_outside() {

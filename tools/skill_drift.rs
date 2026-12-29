@@ -1,5 +1,5 @@
-//! Anti-deriva: AGENTS.md e `.claude/skills/` restano brevi, navigabili e coerenti.
-//! Solo `std`: si lancia con `sh tools/check-skills.sh`, dalla radice del repository.
+//! Anti-drift: AGENTS.md and `.claude/skills/` stay short, navigable and consistent.
+//! Only `std`: run it with `sh tools/check-skills.sh`, from the repository root.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +9,7 @@ const SKILLS: &str = ".claude/skills";
 const TRAPS: &str = ".claude/skills/sigylowire/references/traps.md";
 const SPEC: &str = "rfcs/0001-sigylowire-v0.1.md";
 
-/// Tetto in byte. Spazio finito? Taglia o sposta in `references/`, non alzare il tetto.
+/// Limit in bytes. Out of space? Cut or move to `references/`, do not raise the limit.
 fn budget(page: &Path) -> usize {
     if page.ends_with("SKILL.md") || page.ends_with("AGENTS.md") {
         8 * 1024
@@ -49,7 +49,7 @@ fn skill_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Destinazioni dei link Markdown `[testo](destinazione)`.
+/// Targets of the Markdown links `[text](target)`.
 fn links(text: &str) -> Vec<&str> {
     text.split("](")
         .skip(1)
@@ -86,13 +86,13 @@ fn every_skill_declares_its_own_name_and_when_to_use_it() {
         assert_eq!(field("name:"), dir.file_name().unwrap().to_str().unwrap());
         let description = field("description:");
         assert!(
-            description.contains("Usala"),
-            "{}: manca quando usarla",
+            description.contains("Use it"),
+            "{}: does not say when to use it",
             dir.display()
         );
         assert!(
             description.chars().count() <= 1024,
-            "{}: description lunga",
+            "{}: description too long",
             dir.display()
         );
     }
@@ -102,7 +102,7 @@ fn every_skill_declares_its_own_name_and_when_to_use_it() {
 fn every_page_stays_within_its_budget() {
     for page in pages() {
         let size = read(&page).len();
-        assert!(size <= budget(&page), "{}: {size} byte", page.display());
+        assert!(size <= budget(&page), "{}: {size} bytes", page.display());
     }
 }
 
@@ -115,7 +115,7 @@ fn every_relative_link_leads_somewhere() {
             .filter(|l| !l.starts_with("http") && !l.starts_with('#'))
         {
             let target = page.parent().unwrap().join(link.split('#').next().unwrap());
-            assert!(target.exists(), "{}: link rotto {link}", page.display());
+            assert!(target.exists(), "{}: broken link {link}", page.display());
         }
     }
 }
@@ -127,13 +127,13 @@ fn agents_md_routes_to_every_skill() {
         let skill = dir.join("SKILL.md");
         assert!(
             links(&agents).iter().any(|l| Path::new(l) == skill),
-            "manca {}",
+            "missing {}",
             skill.display()
         );
     }
 }
 
-/// Requisiti `SW-nnn` citati in un testo.
+/// `SW-nnn` requirements cited in a text.
 fn requirements(text: &str) -> BTreeSet<&str> {
     text.match_indices("SW-")
         .filter_map(|(at, _)| text.get(at..at + 6))
@@ -149,7 +149,7 @@ fn every_cited_requirement_exists_in_the_spec() {
         for id in requirements(&read(&page)) {
             assert!(
                 known.contains(id),
-                "{}: requisito ignoto {id}",
+                "{}: unknown requirement {id}",
                 page.display()
             );
         }
@@ -166,7 +166,7 @@ fn trap_ids_are_unique_and_every_cited_trap_exists() {
         .collect();
     let known: BTreeSet<&str> = rows.iter().copied().collect();
     assert!(!known.is_empty());
-    assert_eq!(rows.len(), known.len(), "ID ripetuto");
+    assert_eq!(rows.len(), known.len(), "duplicate ID");
 
     let mut sources = files(Path::new(SKILLS), "rs");
     if Path::new("crates").is_dir() {
@@ -174,11 +174,11 @@ fn trap_ids_are_unique_and_every_cited_trap_exists() {
     }
     for source in sources {
         let text = read(&source);
-        for line in text.lines().filter(|l| l.contains("Trappola")) {
+        for line in text.lines().filter(|l| l.contains("Trap")) {
             for id in trap_ids(line) {
                 assert!(
                     known.contains(id),
-                    "{}: trappola ignota {id}",
+                    "{}: unknown trap {id}",
                     source.display()
                 );
             }

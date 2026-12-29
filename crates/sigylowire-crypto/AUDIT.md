@@ -1,80 +1,80 @@
-# Checklist di audit: `sigylowire-crypto`
+# Audit checklist: `sigylowire-crypto`
 
-Riferimento: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3 e §13. È una revisione interna: test e codice sono stati scritti da agenti diversi, entrambi interni al progetto. **Non è un audit indipendente.**
+Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3 and §13. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
-Nessuna primitiva è scritta qui. La composizione però è nostra, e delle librerie crittografiche usate solo `chacha20` ha un audit noto, del 2020 e su una versione precedente. **Prima di un uso reale serve la revisione di un crittografo esterno, su questo crate e sulle librerie, a partire da `x-wing`, `ml-kem` e `lioness-rs`.**
+No primitive is written here. The composition is ours, though, and of the cryptographic libraries used only `chacha20` has a known audit, from 2020 and on an earlier version. **Before any real use, a review by an external cryptographer is needed, on this crate and on the libraries, starting with `x-wing`, `ml-kem` and `lioness-rs`.**
 
-Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggendo il codice · ⚠️ limite aperto
+Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the code · ⚠️ open limit
 
-## Primitive
+## Primitives
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | X-Wing riproduce i tre vettori ufficiali della bozza 11, in incapsulazione e decapsulazione (SW-100) | `encapsulation_reproduces_…`, `decapsulation_reproduces_the_official_vectors_of_draft_11` |
-| ✅ | HKDF-Expand, SHA-256, ChaCha20 e HMAC riproducono i vettori di RFC 5869, FIPS 180-4, RFC 8439 e RFC 4231 | `tests/primitives.rs` |
-| ✅ | HKDF-Extract coincide con l'HMAC che lo definisce. I vettori di RFC 5869 non hanno segreti di 32 byte e non passano dalla porta | `extraction_is_the_hmac_that_rfc_5869_defines` |
-| ✅ | LIONESS coincide con una seconda composizione, che riproduce il vettore pubblicato di 512 byte, e con quella in Python su un payload intero | `the_payload_cipher_agrees_with_a_composition_that_passes_the_published_vector` |
-| ⚠️ | Per LIONESS con ChaCha20 e BLAKE2b non esiste un vettore pubblicato di 11.576 byte | `payload.rs` |
+| ✅ | X-Wing reproduces the three official vectors of draft 11, in encapsulation and decapsulation (SW-100) | `encapsulation_reproduces_…`, `decapsulation_reproduces_the_official_vectors_of_draft_11` |
+| ✅ | HKDF-Expand, SHA-256, ChaCha20 and HMAC reproduce the vectors of RFC 5869, FIPS 180-4, RFC 8439 and RFC 4231 | `tests/primitives.rs` |
+| ✅ | HKDF-Extract matches the HMAC that defines it. The vectors of RFC 5869 have no 32-byte secrets and do not fit through the port | `extraction_is_the_hmac_that_rfc_5869_defines` |
+| ✅ | LIONESS matches a second composition, which reproduces the published 512-byte vector, and the one in Python on a whole payload | `the_payload_cipher_agrees_with_a_composition_that_passes_the_published_vector` |
+| ⚠️ | For LIONESS with ChaCha20 and BLAKE2b there is no published vector of 11,576 bytes | `payload.rs` |
 
-## Uso delle primitive
+## Use of the primitives
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | Entrambe le metà del ciphertext contano: cambiare solo ML-KEM o solo X25519 cambia il segreto (D13) | `changing_only_one_half_of_the_ciphertext_changes_the_secret`, `halves_of_two_ciphertexts_do_not_combine` |
-| ✅ | Una quota X25519 di ordine basso è rifiutata, anche se il MAC del frame è giusto (SW-046) | `an_x25519_share_that_contributes_nothing_is_refused`, `a_header_built_on_a_share_that_contributes_nothing_is_refused` |
-| ✅ | Una chiave pubblica con la metà ML-KEM non canonica è rifiutata. La metà X25519 non è giudicata | `a_public_key_that_is_not_canonical_is_refused` |
-| ✅ | Se il MAC è falso, l'header resta cifrato. Contano tutti i 256 bit del MAC | `a_forged_header_is_refused_and_left_encrypted` |
-| 👁 | Il MAC si verifica con `verify` di `hmac`, che confronta in tempo costante, prima di decifrare | `header.rs` |
-| ✅ | Un bit cambiato nel payload rende casuale tutto il contenuto (SW-036) | `one_flipped_bit_makes_the_whole_payload_random` |
-| 👁 | Ogni errore di `hkdf` e `lioness-rs` diventa `SuiteFailure`: nessuna chiave di zeri e nessun payload non cifrato | `kdf.rs`, `payload.rs` |
+| ✅ | Both halves of the ciphertext count: changing only ML-KEM or only X25519 changes the secret (D13) | `changing_only_one_half_of_the_ciphertext_changes_the_secret`, `halves_of_two_ciphertexts_do_not_combine` |
+| ✅ | A low-order X25519 share is refused, even if the frame's MAC is right (SW-046) | `an_x25519_share_that_contributes_nothing_is_refused`, `a_header_built_on_a_share_that_contributes_nothing_is_refused` |
+| ✅ | A public key with a non-canonical ML-KEM half is refused. The X25519 half is not judged | `a_public_key_that_is_not_canonical_is_refused` |
+| ✅ | If the MAC is forged, the header stays encrypted. All 256 bits of the MAC count | `a_forged_header_is_refused_and_left_encrypted` |
+| 👁 | The MAC is verified with `verify` of `hmac`, which compares in constant time, before decrypting | `header.rs` |
+| ✅ | One changed bit in the payload makes the whole content random (SW-036) | `one_flipped_bit_makes_the_whole_payload_random` |
+| 👁 | Every error of `hkdf` and `lioness-rs` becomes `SuiteFailure`: no key of zeros and no unencrypted payload | `kdf.rs`, `payload.rs` |
 
-## Memoria
+## Memory
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ✅ | `Debug` non mostra chiavi, nemmeno quelle pubbliche | `debug_output_never_shows_a_key` |
-| 👁 | La chiave privata è un seme di 32 byte sullo heap, che `x-wing` azzera alla distruzione. Non si può copiare né rileggere | `kem.rs` |
-| 👁 | Gli stati di hash, HMAC e ChaCha20 e le sottochiavi di LIONESS si azzerano grazie alle feature `zeroize`. `sha3` e `shake` sono nel manifest solo per attivarle dentro `x-wing` e `ml-kem` | `Cargo.toml` |
-| ⚠️ | `NodePrivateKey::from_seed` lascia una copia del seme sullo stack: lo ha confermato una sonda interna. Vale anche per `generate`. Per evitarlo `x-wing` dovrebbe costruire la chiave direttamente nello heap | `kem.rs` |
-| ⚠️ | La stessa sonda ha trovato sullo stack, dopo `wrap`, il segreto dello strato del primo hop e la sua casualità ML-KEM; dopo `open_header`, il segreto dello strato, la chiave del MAC e il tag di replay | librerie, `lib.rs` |
-| ⚠️ | `x-wing` 0.1.1 non azzera il seme ML-KEM espanso (64 byte), la copia temporanea della chiave X25519 e il segreto ML-KEM prima del combinatore | libreria |
-| ⚠️ | `ml-kem` 0.3.7 azzera la chiave privata, ma non il messaggio decifrato, la casualità ricavata, il segreto di rifiuto e i polinomi intermedi, compreso `s` prima della trasformata | libreria |
-| ⚠️ | `hkdf` 0.13 non azzera i blocchi di uscita, cioè pezzi di chiave. `hmac` 0.13 non azzera la chiave estesa al blocco | libreria |
-| ⚠️ | `lioness-rs` 0.2.0 azzera sottochiavi e chiavi di giro. Restano possibili le copie temporanee del costruttore e quelle del compilatore | libreria |
+| ✅ | `Debug` does not show keys, not even public ones | `debug_output_never_shows_a_key` |
+| 👁 | The private key is a 32-byte seed on the heap, which `x-wing` wipes on drop. It can be neither copied nor read back | `kem.rs` |
+| 👁 | The states of hash, HMAC and ChaCha20 and the subkeys of LIONESS are wiped thanks to the `zeroize` features. `sha3` and `shake` are in the manifest only to enable them inside `x-wing` and `ml-kem` | `Cargo.toml` |
+| ⚠️ | `NodePrivateKey::from_seed` leaves a copy of the seed on the stack: an internal probe confirmed it. The same goes for `generate`. To avoid it, `x-wing` would have to build the key directly on the heap | `kem.rs` |
+| ⚠️ | The same probe found on the stack, after `wrap`, the layer secret of the first hop and its ML-KEM randomness; after `open_header`, the layer secret, the MAC key and the replay tag | libraries, `lib.rs` |
+| ⚠️ | `x-wing` 0.1.1 does not wipe the expanded ML-KEM seed (64 bytes), the temporary copy of the X25519 key or the ML-KEM secret before the combiner | library |
+| ⚠️ | `ml-kem` 0.3.7 wipes the private key, but not the decrypted message, the derived randomness, the rejection secret or the intermediate polynomials, including `s` before the transform | library |
+| ⚠️ | `hkdf` 0.13 does not wipe the output blocks, that is, pieces of key. `hmac` 0.13 does not wipe the key extended to the block | library |
+| ⚠️ | `lioness-rs` 0.2.0 wipes subkeys and round keys. Temporary copies made by the constructor and by the compiler remain possible | library |
 
-Nessun test osserva l'azzeramento: servirebbe leggere memoria liberata, cioè `unsafe`. I punti ⚠️ vengono dalla lettura del codice delle versioni in `Cargo.lock`.
+No test observes the wiping: that would require reading freed memory, that is, `unsafe`. The ⚠️ points come from reading the code of the versions in `Cargo.lock`.
 
-## Tempi
+## Timing
 
-| | Punto | Dove |
+| | Point | Where |
 |---|---|---|
-| ⚠️ | Il tempo costante **non è stato misurato**, né qui né sul codice compilato delle librerie. Ci si affida a come sono scritte | |
-| ⚠️ | Una quota X25519 di ordine basso è scartata da 7 a 9 µs prima di un MAC falso, perché il nodo non deriva le chiavi. Chi la invia sa già di averla scelta: la differenza non dipende da un segreto | `kem.rs` |
-| ⚠️ | Ogni decapsulazione espande di nuovo la chiave dal seme: `x-wing` conserva solo quello. È circa il 42% del suo tempo, speso a ogni frame anche falso, e rimette ogni volta in memoria gli intermedi elencati sopra | `kem.rs` |
-| 👁 | `open_header` più `open_payload` richiedono circa **0,2 ms per frame**: da 196 a 231 µs secondo la posizione, media di 5.000 aperture | `tests/timing.rs` |
+| ⚠️ | Constant time **has not been measured**, neither here nor on the compiled code of the libraries. We rely on how they are written | |
+| ⚠️ | A low-order X25519 share is discarded 7 to 9 µs earlier than a forged MAC, because the node does not derive the keys. Whoever sends it already knows they chose it: the difference does not depend on a secret | `kem.rs` |
+| ⚠️ | Every decapsulation expands the key from the seed again: `x-wing` keeps only that. It is about 42% of its time, spent on every frame, even a forged one, and it puts the intermediates listed above back in memory every time | `kem.rs` |
+| 👁 | `open_header` plus `open_payload` take about **0.2 ms per frame**: from 196 to 231 µs depending on the position, average of 5,000 openings | `tests/timing.rs` |
 
-La misura è una sola, su **una sola macchina** virtuale (Intel Xeon a 2,30 GHz, un thread, `--release`, rustc 1.100.1). Indica l'ordine di grandezza, non le prestazioni di un nodo: mancano rete, filtro anti-replay e riempimento. Per ripeterla:
+There is only one measurement, on **a single machine**, a virtual one (Intel Xeon at 2.30 GHz, one thread, `--release`, rustc 1.100.1). It indicates the order of magnitude, not the performance of a node: network, anti-replay filter and filler are missing. To repeat it:
 
 ```sh
 cargo test --release -p sigylowire-crypto --test timing -- --ignored --nocapture
 ```
 
-## Limiti da sapere
+## Limits to know
 
-- **La crittografia è solo quella degli strati di una richiesta.** SURB, comando `0x03`, handshake, ratchet, firme e credenziali non ci sono.
-- **X-Wing è ancora una bozza.** Se la versione finale cambia, cambia la suite, e con essa il formato.
-- **Una libreria che fallisce ferma l'operazione** con `SuiteFailure`, senza dire quale. Che l'operazione si fermi è verificato con una suite finta in `sigylowire-mix`. Con le librerie vere un test fa fallire HKDF (`an_expansion_beyond_the_limit_of_hkdf_is_a_failure`), ma non `lioness-rs`: lì la conversione dell'errore è solo letta.
-- **Il generatore casuale è fidato.** Lo fornisce chi chiama: se si ripete, i segreti di due frame coincidono.
-- **Chi chiama `from_seed`** possiede il seme e deve azzerarlo.
+- **The cryptography is only that of the layers of a request.** SURB, command `0x03`, handshake, ratchet, signatures and credentials are not there.
+- **X-Wing is still a draft.** If the final version changes, the suite changes, and with it the format.
+- **A library that fails stops the operation** with `SuiteFailure`, without saying which one. That the operation stops is verified with a fake suite in `sigylowire-mix`. With the real libraries, a test makes HKDF fail (`an_expansion_beyond_the_limit_of_hkdf_is_a_failure`), but not `lioness-rs`: there the error conversion has only been read.
+- **The random generator is trusted.** The caller provides it: if it repeats itself, the secrets of two frames coincide.
+- **Whoever calls `from_seed`** owns the seed and must wipe it.
 
-## Dipendenze
+## Dependencies
 
-| Crate | Perché | Audit |
+| Crate | Why | Audit |
 |---|---|---|
-| `x-wing` 0.1 (con `ml-kem` 0.3) | KEM ibrido, bozza 11 | nessuno noto |
-| `lioness-rs` 0.2 | cifrario a blocco largo | nessuno noto |
-| `blake2` 0.11 | hash con chiave dentro LIONESS | nessuno noto |
-| `chacha20` 0.10 | header, LIONESS | NCC Group, 2020, versione precedente: lo dichiara il README |
-| `hmac` 0.13, `hkdf` 0.13, `sha2` 0.11 | header, derivazione, impronte | nessuno noto |
-| `sha3` 0.12, `shake` 0.1 | usate da `x-wing` e `ml-kem`; nel manifest solo per attivare `zeroize` | nessuno noto |
-| `rand_core`, `thiserror`, `zeroize` | trait del generatore, errori, azzeramento | |
+| `x-wing` 0.1 (with `ml-kem` 0.3) | hybrid KEM, draft 11 | none known |
+| `lioness-rs` 0.2 | wide-block cipher | none known |
+| `blake2` 0.11 | keyed hash inside LIONESS | none known |
+| `chacha20` 0.10 | header, LIONESS | NCC Group, 2020, earlier version: stated by the README |
+| `hmac` 0.13, `hkdf` 0.13, `sha2` 0.11 | header, derivation, fingerprints | none known |
+| `sha3` 0.12, `shake` 0.1 | used by `x-wing` and `ml-kem`; in the manifest only to enable `zeroize` | none known |
+| `rand_core`, `thiserror`, `zeroize` | generator trait, errors, wiping | |

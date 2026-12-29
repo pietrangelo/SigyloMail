@@ -1,42 +1,42 @@
-# Vocabolario del dominio
+# Domain vocabulary
 
-Un termine, un tipo, un proprietario. Nel codice si usa il nome nella prima colonna, senza sinonimi. La specifica prevale su questa pagina.
+One term, one type, one owner. The code uses the name in the first column, without synonyms. The specification prevails over this page.
 
-Se una riga nomina più crate, il primo è il proprietario; gli altri implementano o usano il termine, come indicato.
+If a row names several crates, the first is the owner; the others implement or use the term, as stated.
 
-| Termine | Significato | Invariante | Crate |
+| Term | Meaning | Invariant | Crate |
 |---|---|---|---|
-| `Frame` | Unità trasmessa: prefisso, routing opaco, body | dimensione identica per ogni comando | `sigylowire-core` |
-| `Epoch` | Epoca del mixnet: validità delle chiavi dei nodi e dei tag di replay | la finestra accettata non torna mai indietro | `sigylowire-core` |
-| `SlotDay` | Periodo da cui si derivano gli slot | mai scambiabile con `Epoch` | `sigylowire-core` |
-| `ReplayTag` | Impronta di un frame per un solo hop | derivata dal segreto dell'hop, mai nel frame | `sigylowire-core` |
-| `ReplayGuard` | Memoria dei tag accettati | controllo e inserimento in un'unica operazione | porta in `sigylowire-core`, persistenza in `sigylowire-runtime` |
-| `FrameOpener` | Porta che autentica e apre uno strato | non restituisce nulla se il MAC è errato | porta in `sigylowire-core`, realizzata da `sigylowire-mix` tramite le porte crittografiche che `sigylowire-crypto` implementa |
-| `KeyDerivation` | Porta per derivare chiavi e impronte: HKDF e SHA-256 | stessi ingressi, stesso risultato; etichette diverse danno risultati indipendenti | porta in `sigylowire-core`, implementata da `sigylowire-crypto` |
-| `Action` | Esito dell'apertura: `Forward` o `Deliver` | un nodo intermedio non vede padding né comando | `sigylowire-core` |
-| `SlotId` | Nome di un posto monouso in una casella | non collegabile ad altri slot dello stesso client | tipo in `sigylowire-core`, vita dello slot in `sigylowire-mailbox` |
-| `SlotChain` | Derivazione degli slot da un segreto condiviso | nessuno slot rivela il successivo | `sigylomail-client` |
-| `WriteCap`, `DeleteCap` | Diritto di depositare, diritto di cancellare | tipi distinti; la lettura non ne richiede una, FETCH mostra solo lo `SlotId` | `sigylowire-core` |
-| `Blob` | Contenuto cifrato di uno slot | dimensione fissa, opaco per la casella | `sigylowire-core` |
-| Cella | Payload del frame, consegnato all'ultimo hop | contiene un comando a offset fissi | `sigylowire-core` |
-| SURB | Percorso di ritorno monouso | mai riusato | `sigylowire-mix` |
-| `Edge` | Nodo che fa insieme da gateway e da casella | una richiesta entra da un operatore diverso da quello della casella (SW-013) | `sigylowire-node` |
-| Flusso | Sequenza di slot in una sola direzione tra due contatti | mai visibile in rete | `sigylomail-client` |
-| Flusso finto | Flusso che il client scrive e legge da sé | per la casella è identico a uno vero, cancellazioni comprese (SW-082) | `sigylomail-client` |
+| `Frame` | Transmitted unit: prefix, opaque routing, body | identical size for every command | `sigylowire-core` |
+| `Epoch` | Mixnet epoch: validity of the node keys and of the replay tags | the accepted window never moves back | `sigylowire-core` |
+| `SlotDay` | Period from which the slots are derived | never interchangeable with `Epoch` | `sigylowire-core` |
+| `ReplayTag` | Fingerprint of a frame for a single hop | derived from the hop's secret, never in the frame | `sigylowire-core` |
+| `ReplayGuard` | Memory of the accepted tags | check and insertion in a single operation | port in `sigylowire-core`, persistence in `sigylowire-runtime` |
+| `FrameOpener` | Port that authenticates and opens a layer | returns nothing if the MAC is wrong | port in `sigylowire-core`, realised by `sigylowire-mix` through the cryptographic ports that `sigylowire-crypto` implements |
+| `KeyDerivation` | Port for deriving keys and fingerprints: HKDF and SHA-256 | same inputs, same result; different labels give independent results | port in `sigylowire-core`, implemented by `sigylowire-crypto` |
+| `Action` | Outcome of the opening: `Forward` or `Deliver` | an intermediate node sees neither padding nor command | `sigylowire-core` |
+| `SlotId` | Name of a single-use place in a mailbox | not linkable to other slots of the same client | type in `sigylowire-core`, slot lifetime in `sigylowire-mailbox` |
+| `SlotChain` | Derivation of the slots from a shared secret | no slot reveals the next one | `sigylomail-client` |
+| `WriteCap`, `DeleteCap` | Right to deposit, right to delete | distinct types; reading does not require one, FETCH shows only the `SlotId` | `sigylowire-core` |
+| `Blob` | Encrypted content of a slot | fixed size, opaque to the mailbox | `sigylowire-core` |
+| Cell | Payload of the frame, delivered to the last hop | contains one command at fixed offsets | `sigylowire-core` |
+| SURB | Single-use return path | never reused | `sigylowire-mix` |
+| `Edge` | Node that acts as both gateway and mailbox | a request enters through an operator different from the mailbox's one (SW-013) | `sigylowire-node` |
+| Flow | Sequence of slots in a single direction between two contacts | never visible on the network | `sigylomail-client` |
+| Dummy flow | Flow that the client writes and reads by itself | to the mailbox it is identical to a real one, deletions included (SW-082) | `sigylomail-client` |
 
-## Comandi
+## Commands
 
-| Comando | Fa | Non deve rivelare |
+| Command | Does | Must not reveal |
 |---|---|---|
-| DEPOSIT | scrive un `Blob` in uno slot | mittente, IP |
-| FETCH | legge un solo slot per richiesta | se c'era posta attesa, quali slot sono dello stesso client |
-| ACK_DELETE | cancella uno slot dopo che il suo `Blob` è stato aperto, su flussi veri e finti (SW-061); ha effetto a mezzanotte UTC (SW-062) | quali flussi sono veri, a che ora la posta è stata ritirata |
-| EPOCH_SYNC | allinea l'epoca | l'identità del client, tramite un'epoca servita solo a lui |
+| DEPOSIT | writes a `Blob` to a slot | sender, IP |
+| FETCH | reads a single slot per request | whether mail was expected, which slots belong to the same client |
+| ACK_DELETE | deletes a slot after its `Blob` has been opened, on real and dummy flows (SW-061); takes effect at midnight UTC (SW-062) | which flows are real, at what time the mail was collected |
+| EPOCH_SYNC | aligns the epoch | the client's identity, through an epoch served only to it |
 
-## Confini tra contesti
+## Boundaries between contexts
 
-- **Trasporto** (`core`, `mix`) non conosce conversazioni.
-- **Casella** (`mailbox`) conosce slot e blob, non utenti.
-- **Conversazione** (`client`) conosce i contatti e non li espone mai agli altri due.
+- **Transport** (`core`, `mix`) knows no conversations.
+- **Mailbox** (`mailbox`) knows slots and blobs, not users.
+- **Conversation** (`client`) knows the contacts and never exposes them to the other two.
 
-Un tipo che attraversa un confine portando con sé conoscenza dell'altro lato è un difetto di progetto, anche se compila.
+A type that crosses a boundary carrying knowledge of the other side with it is a design defect, even if it compiles.

@@ -93,7 +93,7 @@ impl fmt::Debug for HeaderKeys {
 mod tests {
     use super::*;
 
-    /// Trappola R03.
+    /// Trap R03.
     #[test]
     fn debug_output_never_shows_a_secret() {
         let shown = [

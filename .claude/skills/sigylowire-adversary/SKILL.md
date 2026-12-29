@@ -1,58 +1,58 @@
 ---
 name: sigylowire-adversary
-description: Attaccare una specifica, un design o un diff di SigyloWire e SigyloMail e consegnare finding verificati. Usala per revisioni di sicurezza, red-team, controllo di una pull request o quando si chiede cosa può imparare un osservatore.
+description: Attack a specification, a design or a diff of SigyloWire and SigyloMail and deliver verified findings. Use it for security reviews, red-teaming, checking a pull request or when someone asks what an observer can learn.
 ---
 
-# Revisione avversaria
+# Adversarial review
 
-Parti dal presupposto che il lavoro sia sbagliato e cerca di dimostrarlo. Chi revisiona e chi verifica lo decide la regola [Agenti isolati](../../../AGENTS.md#agenti-isolati).
+Start from the assumption that the work is wrong and try to prove it. Who reviews and who verifies is decided by the rule [Isolated agents](../../../AGENTS.md#isolated-agents).
 
-## Procedura
+## Procedure
 
-1. **Scegli l'avversario** e scrivi cosa vede e cosa controlla.
-2. **Confronta due mondi.** Con posta e senza, contatto A o contatto B, frame valido o falso: cosa cambia in dimensione, numero, ordine, tempo o errore? Ogni differenza è un candidato.
-3. **Passa le [trappole](../sigylowire/references/traps.md)** una per una sul testo o sul diff.
-4. **Verifica.** Chi revisiona consegna i finding come «ipotesi». Chi coordina affida la verifica a un altro agente. Sul codice è confermato solo con un test che fallisce. Su un documento, con la frase che lo permette e la sequenza di passi dell'attacco. Il resto si chiama «ipotesi».
-5. **Consegna** nel formato qui sotto e proponi le trappole nuove. La correzione segue il ciclo di [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
+1. **Choose the adversary** and write down what they see and what they control.
+2. **Compare two worlds.** With mail and without, contact A or contact B, valid or forged frame: what changes in size, number, order, time or error? Every difference is a candidate.
+3. **Go through the [traps](../sigylowire/references/traps.md)** one by one on the text or the diff.
+4. **Verify.** The reviewer delivers the findings as "hypothesis". The coordinator gives the verification to another agent. On code, a finding is confirmed only with a failing test. On a document, with the sentence that allows it and the sequence of steps of the attack. The rest is called "hypothesis".
+5. **Deliver** in the format below and propose the new traps. The fix follows the cycle of [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 
-Per una modifica grande o prima di un rilascio servono più revisori, ognuno su un'area.
+For a large change or before a release, several reviewers are needed, each on one area.
 
-## Avversari
+## Adversaries
 
-| Avversario | Vede o controlla | Domanda |
+| Adversary | Sees or controls | Question |
 |---|---|---|
-| Osservatore locale | il collegamento di un client | capisce quando arriva posta? |
-| Casella curiosa | slot, blob, orari, cancellazioni | collega due slot, o un DEPOSIT a una FETCH? |
-| Mix malevolo | un hop, può scartare, ritardare, marcare | riconosce il pacchetto più avanti? |
-| Collusione | mix e casella insieme | cosa ottiene in più della somma? |
-| Contatto curioso | conosce gli slot che scrive e può rileggerli | capisce quando l'altro è attivo? |
-| Client ostile | invia byte arbitrari | esaurisce memoria, slot o filtro? |
-| Chi registra oggi e decifra domani | tutto il traffico, poi un computer quantistico | quale strato è solo classico, e cosa espone? |
-| Chi ruba il dispositivo | stato salvato e backup | legge il passato? E il futuro? |
+| Local observer | the link of one client | can they tell when mail arrives? |
+| Curious mailbox | slots, blobs, times, deletions | does it link two slots, or a DEPOSIT to a FETCH? |
+| Malicious mix | one hop, can discard, delay, tag | does it recognise the packet further on? |
+| Collusion | mix and mailbox together | what do they gain beyond the sum? |
+| Curious contact | knows the slots they write and can read them again | can they tell when the other person is active? |
+| Hostile client | sends arbitrary bytes | does it exhaust memory, slots or filter? |
+| Whoever records today and decrypts tomorrow | all the traffic, then a quantum computer | which layer is classical only, and what does it expose? |
+| Whoever steals the device | saved state and backups | can they read the past? And the future? |
 
-Un avversario fuori ambito va dichiarato tale nella specifica. «Non deterministico» non è una garanzia: chiedi quanto vantaggio resta.
+An out-of-scope adversary must be declared as such in the specification. "Non-deterministic" is not a guarantee: ask how much advantage remains.
 
-## Formato di un finding
+## Format of a finding
 
 ```text
-[gravità] titolo: cosa ottiene l'avversario
-Stato: confermato | ipotesi
-Dove: sezione della specifica, oppure tipo o funzione
-Avversario e passi: ...
-Mitigazione: la modifica concreta
-Test di regressione: nome e asserzione
-Trappola: ID esistente, oppure nuova
+[severity] title: what the adversary gains
+Status: confirmed | hypothesis
+Where: section of the specification, or type or function
+Adversary and steps: ...
+Mitigation: the concrete change
+Regression test: name and assertion
+Trap: existing ID, or new
 ```
 
-| Gravità | Quando |
+| Severity | When |
 |---|---|
-| Critica | contenuto o identità esposti, o chiave riusata |
-| Alta | mittente e destinatario collegabili, anche se serve collusione, o nodo fermato da un solo client |
-| Media | altra perdita di metadati che richiede collusione, tempo lungo o una condizione rara |
-| Bassa | indebolisce una difesa senza aprire un attacco |
+| Critical | content or identity exposed, or key reused |
+| High | sender and recipient linkable, even if collusion is needed, or node stopped by a single client |
+| Medium | other metadata leak that requires collusion, a long time or a rare condition |
+| Low | weakens a defence without opening an attack |
 
-## Regole
+## Rules
 
-- Chi riceve il finding lo corregge oppure lo rifiuta con un motivo scritto. Il silenzio non chiude nulla.
-- Non proporre crittografia nuova come mitigazione: indica una costruzione nota e una libreria.
-- «Nessun problema trovato» è un esito valido solo con l'elenco di ciò che hai provato.
+- Whoever receives the finding fixes it or refuses it with a written reason. Silence closes nothing.
+- Do not propose new cryptography as a mitigation: point to a known construction and a library.
+- "No problem found" is a valid outcome only with the list of what you tried.

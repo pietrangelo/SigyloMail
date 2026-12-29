@@ -1,7 +1,7 @@
 version: 2
 
-# L'attesa di 7 giorni evita di adottare una versione compromessa appena pubblicata.
-# Non si applica agli aggiornamenti di sicurezza, che arrivano subito.
+# The 7-day wait avoids adopting a compromised version that has just been published.
+# It does not apply to security updates, which arrive at once.
 updates:
   - package-ecosystem: cargo
     directory: /
@@ -10,7 +10,7 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      cargo-minori:
+      cargo-minor:
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions
