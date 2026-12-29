@@ -159,6 +159,9 @@ pub struct Relay {
     /// How long to hold it first.
     pub delay: HopDelay,
     /// How much of `header` means something.
+    ///
+    /// It must come from the layer just authenticated, because the pipeline cannot
+    /// check it: too high lets old filler through, too low erases valid layers.
     pub hops_left: HopsLeft,
     /// The next layers, from the start of the field. The rest is overwritten.
     pub header: Box<[u8; HEADER_LEN]>,
