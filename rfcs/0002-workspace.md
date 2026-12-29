@@ -70,6 +70,8 @@ Only `runtime` is asynchronous. `testkit` is a separate crate and not a Cargo fe
 
 Only four libraries enter the domain: `thiserror`, `subtle`, `zeroize` and the traits of `rand_core`. They do no I/O and contain no primitives.
 
+Labels such as "trap D01" in the comments of the crates are internal; the public reference is the `SW-nnn` requirement of RFC 0001.
+
 Three boundaries deserve attention.
 
 - **The ratchet is not enough by itself.** The header of Signal messages contains the ratchet key in the clear. The mailbox would see it and link the slots of a conversation. For this reason every blob has a second layer of encryption, with a key derived from the slot.
