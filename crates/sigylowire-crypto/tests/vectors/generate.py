@@ -44,7 +44,7 @@ No key, tag or MAC covers them: to open hops 2..4 any filler gives the values ab
         draws               everything a builder draws, in this order: surb_id, ks,
                             then the 64-byte eseeds for j = 4, 3, 2, 1
         surb                the 4836 bytes of section 6.5
-        cell                the response cell (11560 bytes)
+        cell                the response cell (11560 bytes): OK to a FETCH, with its blob
         frame               the complete MIX frame the mailbox sends to the first hop
         hop<j>.seed .pk .id .eseed      inputs, as in layered_frame_v1.txt
         hop<j>.routing      the 40 bytes the node must read
@@ -66,7 +66,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from kyber_py.ml_kem import ML_KEM_768
 
 FRAME, HEADER, LAYER, PAYLOAD, CELL, HOPS = 16384, 4768, 1192, 11576, 11560, 4
-SURB = 4836
+SURB, BLOB = 4836, 6144
 FORWARD, TO_MAILBOX, TO_CLIENT, DEPOSIT, FETCH, RESPONSE = 1, 2, 3, 1, 2, 0x80
 MAX_TOTAL_DELAY_MS = 540_000
 XWING_LABEL = bytes.fromhex("5c2e2f2f5e5c")
@@ -300,11 +300,12 @@ def layered_frame():
 # The SURB and its response, RFC 0001 section 6.5.
 
 def response_cell():
-    """OK to a FETCH, two reserved zeros, then a pattern of period 241 over the whole body.
+    """A valid OK to a FETCH (sections 6.4 and 8.2): the blob, then zeros.
 
-    The pattern makes a misplaced byte visible. A real FETCH response ends with zeros.
+    The blob is a pattern of period 241, which makes a misplaced byte visible. It is not real ciphertext.
     """
-    return bytes([FETCH | RESPONSE, 0, 0, 0]) + bytes((i * 11 + 5) % 241 for i in range(CELL - 4))
+    blob = bytes((i * 11 + 5) % 241 for i in range(BLOB))
+    return (bytes([FETCH | RESPONSE, 0, 0, 0]) + blob).ljust(CELL, b"\0")
 
 
 def response_key(ks):
