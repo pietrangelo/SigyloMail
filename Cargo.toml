@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/sigylowire-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license-file = "LICENSE"
+repository = "https://github.com/pietrangelo/SigyloMail"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+cast_possible_truncation = "deny"
+
+[profile.release]
+overflow-checks = true
+# Not "abort": keys and plaintexts are wiped by destructors.
+panic = "unwind"
+
+# The exhaustive bit-flip tests run a real AEAD over 131,072 frames: too slow
+# without optimisation. Overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
