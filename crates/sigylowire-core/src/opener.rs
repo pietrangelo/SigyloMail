@@ -1,11 +1,15 @@
 use std::{fmt, time::Duration};
 
+use rand_core::CryptoRng;
 use thiserror::Error;
 
 use crate::{
     epoch::Epoch,
-    frame::Frame,
-    layout::{FRAME_LEN, MAX_HOP_DELAY_MS, NODE_ID_LEN, REQUEST_LEN},
+    frame::{Frame, Kind},
+    layout::{
+        FRAME_LEN, HEADER_LAYER_LEN, HEADER_LEN, MAX_HOP_DELAY_MS, MAX_HOPS, NODE_ID_LEN,
+        PAYLOAD_LEN, REQUEST_LEN,
+    },
     plaintext::Plaintext,
     replay::{ReplayError, ReplayGuard, ReplayTag},
 };
@@ -90,7 +94,7 @@ impl<I> Opened<I> {
 /// What the routing header asks a node to do.
 pub enum Action {
     /// Pass the frame on.
-    Forward(Forward),
+    Forward(Relay),
     /// This node is the destination: the payload without its check zeros.
     Deliver(Plaintext<REQUEST_LEN>),
 }
@@ -130,6 +134,56 @@ impl HopDelay {
     #[must_use]
     pub const fn get(self) -> Duration {
         Duration::from_millis(self.0 as u64)
+    }
+}
+
+/// Header layers still to be opened after this hop: at least one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HopsLeft(usize);
+
+impl HopsLeft {
+    /// The number of layers, or `None` if no route has that many left here.
+    #[must_use]
+    pub const fn new(layers: usize) -> Option<Self> {
+        if layers >= 1 && layers < MAX_HOPS { Some(Self(layers)) } else { None }
+    }
+}
+
+/// What a forwarding hop found under its layer.
+///
+/// It is not a frame yet. The pipeline builds the frame, so that no
+/// [`FrameOpener`] can address it to the wrong node or leave old filler in it.
+pub struct Relay {
+    /// Where it goes.
+    pub next: NodeId,
+    /// How long to hold it first.
+    pub delay: HopDelay,
+    /// How much of `header` means something.
+    pub hops_left: HopsLeft,
+    /// The next layers, from the start of the field. The rest is overwritten.
+    pub header: Box<[u8; HEADER_LEN]>,
+    /// The payload without this hop's layer.
+    pub payload: Box<[u8; PAYLOAD_LEN]>,
+}
+
+impl Relay {
+    /// Replaces the whole filler, including what the previous hop wrote: any of
+    /// it left in place would let two colluding hops mark a frame through an
+    /// honest one.
+    pub(crate) fn into_forward(mut self, epoch: Epoch, rng: &mut impl CryptoRng) -> Forward {
+        let meaningful = self.hops_left.0.saturating_mul(HEADER_LAYER_LEN);
+        if let Some(filler) = self.header.get_mut(meaningful..) {
+            rng.fill_bytes(filler);
+        }
+        let wire = Frame {
+            kind: Kind::Mix,
+            epoch,
+            dest: self.next.as_bytes(),
+            header: &self.header,
+            payload: &self.payload,
+        }
+        .to_bytes();
+        Forward { next: self.next, delay: self.delay, wire }
     }
 }
 

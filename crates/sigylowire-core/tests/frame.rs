@@ -77,6 +77,13 @@ fn every_undefined_prefix_value_is_rejected() {
     }
 }
 
+#[test]
+fn debug_output_shows_neither_route_nor_bytes() {
+    let bytes = unhex(VECTOR);
+    let frame = Frame::parse(&bytes).unwrap();
+    assert_eq!(format!("{frame:?}"), "Frame(Mix, Epoch(16909060), <redacted>)");
+}
+
 /// Parsing cannot notice a flipped bit in an opaque field: it hands the changed
 /// value on faithfully. Noticing is the job of `FrameOpener` (see `ingress.rs`).
 #[test]

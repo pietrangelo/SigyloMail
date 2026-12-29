@@ -1,3 +1,5 @@
+use thiserror::Error;
+
 use crate::layout::{EPOCH_SECONDS, EPOCH_TOLERANCE_SECONDS, SENDER_LEAD_SECONDS};
 
 /// Seconds since the Unix epoch, as told by the caller's clock.
@@ -43,6 +45,10 @@ impl Epoch {
         Self::containing(UnixTime(now.0.saturating_add(SENDER_LEAD_SECONDS)))
     }
 
+    const fn after(self, epochs: u32) -> Self {
+        Self(self.0.saturating_add(epochs))
+    }
+
     /// First epoch acceptable at `now`: it ended less than a tolerance ago.
     fn oldest_at(now: UnixTime) -> Self {
         Self::containing(UnixTime(now.0.saturating_sub(EPOCH_TOLERANCE_SECONDS)))
@@ -72,12 +78,16 @@ impl EpochWindow {
         Self { now, oldest: Epoch::oldest_at(now) }
     }
 
-    /// A window for a node that restarted and lost its replay tags. It refuses
-    /// every epoch already open at `now`, because the node could have accepted
-    /// frames in it before.
+    /// A window for a node that restarted, lost its replay tags and kept its
+    /// keys. `last_opened` is what its [`EpochLog`] holds: without it, the node
+    /// must generate new keys and use [`starting_at`](Self::starting_at).
+    ///
+    /// It refuses that epoch, those open according to `now`, and all before. The
+    /// clock alone is not enough: slightly slow after the restart, it would make
+    /// an epoch already used look as if it had never opened.
     #[must_use]
-    pub fn resuming_without_history(now: UnixTime) -> Self {
-        Self { now, oldest: Epoch(Epoch::newest_at(now).0.saturating_add(1)) }
+    pub fn resuming_after(last_opened: Epoch, now: UnixTime) -> Self {
+        Self { now, oldest: last_opened.max(Epoch::newest_at(now)).after(1) }
     }
 
     /// Moves the window to `now`, unless that would move it back.
@@ -89,7 +99,13 @@ impl EpochWindow {
     /// Whether frames of `epoch` are admissible.
     #[must_use]
     pub fn accepts(&self, epoch: Epoch) -> bool {
-        self.oldest <= epoch && epoch <= Epoch::newest_at(self.now)
+        self.oldest <= epoch && epoch <= self.newest()
+    }
+
+    /// The last epoch opened so far.
+    #[must_use]
+    pub fn newest(&self) -> Epoch {
+        Epoch::newest_at(self.now)
     }
 
     /// The first epoch still admissible. Keys and tags before it can go.
@@ -98,3 +114,19 @@ impl EpochWindow {
         self.oldest
     }
 }
+
+/// Port: remembers on disk the last epoch a node opened, across restarts.
+pub trait EpochLog {
+    /// Records that every epoch up to `newest` has been open. Success means that
+    /// it would survive a crash.
+    ///
+    /// # Errors
+    ///
+    /// [`EpochLogUnavailable`]: no frame is accepted until it works again.
+    fn record_opened(&mut self, newest: Epoch) -> Result<(), EpochLogUnavailable>;
+}
+
+/// The epoch log could not be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("epoch log unavailable")]
+pub struct EpochLogUnavailable;

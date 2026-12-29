@@ -1,6 +1,6 @@
 # Checklist di audit: `sigylowire-core`
 
-Riferimento: [RFC 0001](https://github.com/pietrangelo/SigyloMail/pull/3). È una revisione interna fatta da chi ha scritto il codice, non un audit indipendente.
+Riferimento: [RFC 0001](https://github.com/pietrangelo/SigyloMail/pull/3). È una revisione interna fatta da chi ha scritto il codice, più una revisione avversaria interna. Non è un audit indipendente.
 
 Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggendo il codice · ⚠️ limite aperto
 
@@ -19,7 +19,8 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 | | Punto | Dove |
 |---|---|---|
 | ✅ | Ogni scarto ha lo stesso testo e nessuna causa collegata. La causa si legge solo con `reason()`, per metriche aggregate | `every_discard_cause_looks_the_same_from_outside` |
-| ✅ | `Debug` non mostra testi in chiaro, richieste o percorso | `debug_output_never_shows_*` |
+| ✅ | `Debug` non mostra testi in chiaro, richieste, destinazione o byte del frame. `NodeId` da solo resta stampabile | `debug_output_*` |
+| ✅ | Il frame inoltrato lo costruisce il core: destinazione uguale a `next`, riempimento riscritto per intero (SW-035) | `a_forwarded_frame_carries_the_next_layers_and_only_new_filler` |
 | ✅ | Nessuna chiave viene usata per frame già esclusi dai campi pubblici | `no_key_is_used_for_another_node_another_link_or_a_closed_epoch` |
 | ✅ | Il tag si registra solo dopo l'autenticazione dell'header, e il payload si apre solo dopo la registrazione. Il tipo `Opened` impedisce di saltare il passaggio | `a_flip_in_any_authenticated_bit_…`, `a_copy_with_a_changed_payload_burns_the_tag` |
 | 👁 | L'unpadding legge sempre tutto il blocco e confronta con `subtle`. Il tempo reale non è stato misurato | `padding.rs` |
@@ -52,7 +53,9 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 - **Un payload alterato si scopre solo all'ultimo nodo**, e il riempimento dell'header non è autenticato. Lo prevede il formato (SW-035, SW-036).
 - **Chi altera il payload lungo la strada brucia il tag del frame vero.** Segue dall'ordine normativo del §6.7. Chi può farlo potrebbe anche scartare il frame.
 - **L'orologio è fidato.** Se salta in avanti, il nodo distrugge le chiavi delle epoche in corso e la finestra non torna indietro: evita i replay, ma ferma il nodo. Il controllo dell'ora spetta a chi chiama.
-- **Il filtro è in memoria.** Dopo un riavvio si usa `EpochWindow::resuming_without_history`, che rifiuta tutto fino alla chiave successiva, per circa un'ora al massimo.
+- **Il filtro è in memoria.** Dopo un riavvio si usa `EpochWindow::resuming_after` con l'epoca salvata da `EpochLog` (SW-042): il nodo rifiuta tutto fino alla chiave successiva, per circa un'ora. Se quel numero manca, chi chiama deve generare chiavi nuove: il core non può accorgersene.
+- **Senza traffico** va chiamato `NodeIngress::advance_to` almeno una volta per epoca, altrimenti le chiavi scadute restano in memoria.
+- **Manca la consegna al client.** L'ultimo hop di una risposta (`cmd` 0x03 della RFC, dal gateway al client) non è ancora un'azione di `FrameOpener`.
 - **Il limite di frequenza per collegamento** (§6.7, passo 3) spetta a chi chiama `accept`.
 
 ## Dipendenze
@@ -60,6 +63,7 @@ Legenda: ✅ verificato da un test o dal compilatore · 👁 controllato leggend
 | Crate | Perché |
 |---|---|
 | `thiserror` 2 | errori tipizzati senza codice ripetitivo |
+| `rand_core` 0.10 | solo il trait `CryptoRng`: il generatore lo fornisce chi chiama |
 | `subtle` 2.6 | confronti senza salti condizionati, invece di maschere scritte a mano |
 | `zeroize` 1.9 | azzeramento che il compilatore non può eliminare |
-| `chacha20poly1305`, `hkdf`, `sha2` | solo nei test |
+| `chacha20`, `chacha20poly1305`, `hkdf`, `sha2` | solo nei test |

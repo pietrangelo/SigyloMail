@@ -5,9 +5,13 @@
 //! hop and the payload only at the last one.
 //!
 //! Only the first header layer means something, as at the last hop of a route:
-//! unique (4) | role (1) | ... | tag (16). The rest is filler.
+//! unique (4) | hops left (1) | ... | tag (16). The rest is filler.
 #![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use std::sync::{Arc, Mutex};
+
+use chacha20::ChaCha20Rng;
+use chacha20::rand_core::SeedableRng;
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit,
     aead::{AeadInOut, Nonce, Tag},
@@ -15,11 +19,11 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use sha2::Sha256;
 use sigylowire_core::{
-    Action, AuthenticationFailed, Command, EPOCH_SECONDS, Epoch, EpochWindow, FRAME_LEN, Forward,
-    Frame, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay, InMemoryReplayGuard, Kind,
-    NODE_ID_LEN, NodeId, NodeIngress, Opened, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, Plaintext,
-    REPLAY_TAG_LEN, REQUEST_BODY_LEN, REQUEST_LEN, ReplayGuard, ReplayTag, Request, SURB_LEN,
-    UnixTime,
+    Action, AuthenticationFailed, Command, EPOCH_SECONDS, Epoch, EpochLog, EpochLogUnavailable,
+    EpochWindow, FRAME_LEN, Frame, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay, HopsLeft,
+    InMemoryReplayGuard, Kind, NODE_ID_LEN, NodeId, NodeIngress, Opened, PAYLOAD_CHECK_LEN,
+    PAYLOAD_LEN, Plaintext, REPLAY_TAG_LEN, REQUEST_BODY_LEN, REQUEST_LEN, Relay, ReplayGuard,
+    ReplayTag, Request, SURB_LEN, UnixTime,
 };
 
 /// Epoch in the middle of which most tests take place.
@@ -28,8 +32,6 @@ pub const NODE: NodeId = NodeId::new([7; NODE_ID_LEN]);
 pub const NEXT_HOP: NodeId = NodeId::new([9; NODE_ID_LEN]);
 pub const HOP_DELAY_MS: u32 = 250;
 const MAC_AT: usize = HEADER_LAYER_LEN - 16;
-const DELIVER: u8 = 0;
-const FORWARD: u8 = 1;
 
 pub type Wire = Box<[u8; FRAME_LEN]>;
 
@@ -63,11 +65,11 @@ impl TestHop {
         ChaCha20Poly1305::new(&self.derive::<32>(header, label).into())
     }
 
-    fn seal_as(&self, role: u8, epoch: Epoch, unique: u32, plaintext: &[u8]) -> Wire {
+    fn seal_as(&self, hops_left: u8, epoch: Epoch, unique: u32, plaintext: &[u8]) -> Wire {
         let nonce = Nonce::<ChaCha20Poly1305>::default();
         let mut header = [0x5a; HEADER_LEN];
         header[..4].copy_from_slice(&unique.to_be_bytes());
-        header[4] = role;
+        header[4] = hops_left;
         // The tag takes the place of the check zeros of the real cipher.
         let mut payload = [0; PAYLOAD_LEN];
         let (check, sealed) = payload.split_at_mut(PAYLOAD_CHECK_LEN);
@@ -95,12 +97,12 @@ impl TestHop {
 
     /// A frame this hop delivers.
     pub fn seal(&self, epoch: Epoch, unique: u32, plaintext: &[u8; REQUEST_LEN]) -> Wire {
-        self.seal_as(DELIVER, epoch, unique, plaintext)
+        self.seal_as(0, epoch, unique, plaintext)
     }
 
-    /// A frame this hop passes on to `NEXT_HOP`.
-    pub fn seal_transit(&self, epoch: Epoch, unique: u32) -> Wire {
-        self.seal_as(FORWARD, epoch, unique, &[0; REQUEST_LEN])
+    /// A frame this hop passes on to `NEXT_HOP`, with 1 to 3 layers to go.
+    pub fn seal_transit(&self, epoch: Epoch, unique: u32, hops_left: u8) -> Wire {
+        self.seal_as(hops_left, epoch, unique, &[0; REQUEST_LEN])
     }
 
     pub fn deposit(&self, epoch: Epoch, unique: u32, body: &[u8]) -> Wire {
@@ -127,12 +129,18 @@ impl FrameOpener for TestHop {
         Ok(Opened::new(frame.epoch, ReplayTag::new(replay_tag), header[4]))
     }
 
-    fn open_payload(&self, role: u8, frame: &Frame<'_>) -> Result<Action, AuthenticationFailed> {
-        let action = if role == FORWARD {
-            Action::Forward(Forward {
+    fn open_payload(
+        &self,
+        hops_left: u8,
+        frame: &Frame<'_>,
+    ) -> Result<Action, AuthenticationFailed> {
+        let action = if let Some(hops_left) = HopsLeft::new(hops_left.into()) {
+            Action::Forward(Relay {
                 next: NEXT_HOP,
                 delay: HopDelay::from_millis(HOP_DELAY_MS).unwrap(),
-                wire: frame.to_bytes(),
+                hops_left,
+                header: Box::new(*frame.header),
+                payload: Box::new(*frame.payload),
             })
         } else {
             let (check, sealed) = frame.payload.split_at(PAYLOAD_CHECK_LEN);
@@ -154,15 +162,48 @@ impl FrameOpener for TestHop {
     fn forget_before(&mut self, _: Epoch) {}
 }
 
+/// The same bytes at every call: tests that need two draws keep the generator.
+pub fn rng() -> ChaCha20Rng {
+    ChaCha20Rng::from_seed([42; 32])
+}
+
+/// Stands in for a file that outlives the node.
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<Epoch>>>);
+
+impl Log {
+    pub fn entries(&self) -> Vec<Epoch> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn last(&self) -> Option<Epoch> {
+        self.entries().last().copied()
+    }
+}
+
+impl EpochLog for Log {
+    fn record_opened(&mut self, newest: Epoch) -> Result<(), EpochLogUnavailable> {
+        self.0.lock().unwrap().push(newest);
+        Ok(())
+    }
+}
+
 pub fn guard(capacity: usize) -> InMemoryReplayGuard {
     InMemoryReplayGuard::new(capacity.try_into().unwrap())
 }
 
-pub fn node_with<G: ReplayGuard>(guard: G, now: UnixTime) -> NodeIngress<TestHop, G> {
-    NodeIngress::new(NODE, TestHop::new(7), guard, EpochWindow::starting_at(now))
+pub fn node_with<G: ReplayGuard>(guard: G, now: UnixTime) -> NodeIngress<TestHop, G, Log> {
+    NodeIngress::new(NODE, TestHop::new(7), guard, Log::default(), EpochWindow::starting_at(now))
 }
 
-pub fn node() -> NodeIngress<TestHop, InMemoryReplayGuard> {
+pub fn node_logging_to(
+    log: Log,
+    window: EpochWindow,
+) -> NodeIngress<TestHop, InMemoryReplayGuard, Log> {
+    NodeIngress::new(NODE, TestHop::new(7), guard(8), log, window)
+}
+
+pub fn node() -> NodeIngress<TestHop, InMemoryReplayGuard, Log> {
     node_with(guard(1_024), middle_of(NOW))
 }
 

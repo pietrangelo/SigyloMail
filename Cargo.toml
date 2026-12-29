@@ -23,6 +23,11 @@ indexing_slicing = "deny"
 arithmetic_side_effects = "deny"
 cast_possible_truncation = "deny"
 
+[profile.release]
+overflow-checks = true
+# Not "abort": keys and plaintexts are wiped by destructors.
+panic = "unwind"
+
 # The exhaustive bit-flip tests run a real AEAD over 131,072 frames: too slow
 # without optimisation. Overflow checks stay on.
 [profile.dev]

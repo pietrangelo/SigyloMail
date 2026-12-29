@@ -36,6 +36,7 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures",
+ "rand_core",
 ]
 
 [[package]]
@@ -223,8 +224,10 @@ dependencies = [
 name = "sigylowire-core"
 version = "0.1.0"
 dependencies = [
+ "chacha20",
  "chacha20poly1305",
  "hkdf",
+ "rand_core",
  "sha2",
  "subtle",
  "thiserror",

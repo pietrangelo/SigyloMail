@@ -1,9 +1,10 @@
 use std::fmt;
 
+use rand_core::CryptoRng;
 use thiserror::Error;
 
 use crate::{
-    epoch::{Epoch, EpochWindow, UnixTime},
+    epoch::{Epoch, EpochLog, EpochLogUnavailable, EpochWindow, UnixTime},
     frame::{Frame, FrameError, Kind},
     opener::{Action, AuthenticationFailed, Forward, FrameOpener, NodeId},
     replay::{ReplayError, ReplayGuard},
@@ -71,6 +72,9 @@ pub enum DiscardReason {
     /// Forged, altered, or meant for another key.
     #[error(transparent)]
     Authentication(#[from] AuthenticationFailed),
+    /// Authentic, but a restart could not prove later that it was accepted.
+    #[error(transparent)]
+    EpochLog(#[from] EpochLogUnavailable),
     /// Seen before, or impossible to prove fresh.
     #[error(transparent)]
     Replay(#[from] ReplayError),
@@ -87,30 +91,53 @@ pub enum DiscardReason {
 ///    its tag: whoever can do that on the way could also just drop the frame.
 ///
 /// Limiting the rate of each link comes before all this and is up to the caller.
-pub struct NodeIngress<O, G> {
+pub struct NodeIngress<O, G, L> {
     id: NodeId,
     opener: O,
     guard: G,
+    log: L,
+    /// What this run has already written to `log`.
+    recorded: Option<Epoch>,
     window: EpochWindow,
 }
 
-impl<O: FrameOpener, G: ReplayGuard> NodeIngress<O, G> {
+impl<O: FrameOpener, G: ReplayGuard, L: EpochLog> NodeIngress<O, G, L> {
     /// Assembles a node. The window must match what the guard remembers: see
     /// the two constructors of [`EpochWindow`].
-    pub const fn new(id: NodeId, opener: O, guard: G, window: EpochWindow) -> Self {
-        Self { id, opener, guard, window }
+    pub fn new(id: NodeId, opener: O, guard: G, log: L, window: EpochWindow) -> Self {
+        let mut node = Self { id, opener, guard, log, recorded: None, window };
+        node.close_epochs();
+        node
     }
 
-    /// Admits or discards the bytes of one frame, received at `now`.
+    /// Moves time on and destroys keys and tags of the epochs that closed.
+    ///
+    /// [`accept`](Self::accept) does it too, but a node without traffic must
+    /// call this at least once per epoch, or expired keys stay in memory.
+    pub fn advance_to(&mut self, now: UnixTime) {
+        self.window.advance_to(now);
+        self.close_epochs();
+    }
+
+    fn close_epochs(&mut self) {
+        // Keys first: an old key without its tags would allow replays.
+        self.opener.forget_before(self.window.oldest());
+        self.guard.forget_before(self.window.oldest());
+    }
+
+    /// Admits or discards the bytes of one frame, received at `now`. `rng` writes
+    /// the filler of forwarded frames.
     ///
     /// # Errors
     ///
     /// [`Discarded`]: the caller drops the frame and stays silent.
-    pub fn accept(&mut self, now: UnixTime, bytes: &[u8]) -> Result<Admitted, Discarded> {
-        self.window.advance_to(now);
-        // Keys first: an old key without its tags would allow replays.
-        self.opener.forget_before(self.window.oldest());
-        self.guard.forget_before(self.window.oldest());
+    pub fn accept(
+        &mut self,
+        now: UnixTime,
+        bytes: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> Result<Admitted, Discarded> {
+        self.advance_to(now);
 
         let frame = Frame::parse(bytes)?;
         if frame.kind != Kind::Mix {
@@ -122,15 +149,27 @@ impl<O: FrameOpener, G: ReplayGuard> NodeIngress<O, G> {
         if !self.window.accepts(frame.epoch) {
             return Err(DiscardReason::OutsideWindow.into());
         }
-        let instructions = self.opener.open_header(&frame)?.accept(&mut self.guard)?;
+        let opened = self.opener.open_header(&frame)?;
+        self.record_open_epochs()?;
+        let instructions = opened.accept(&mut self.guard)?;
 
         Ok(match self.opener.open_payload(instructions, &frame)? {
-            Action::Forward(forward) => Admitted::Forward(forward),
+            Action::Forward(relay) => Admitted::Forward(relay.into_forward(frame.epoch, rng)),
             Action::Deliver(plaintext) => Admitted::Deliver {
                 epoch: frame.epoch,
                 request: Request::from_plaintext(plaintext),
             },
         })
+    }
+
+    /// Writes to disk once per epoch, and only for an authentic frame.
+    fn record_open_epochs(&mut self) -> Result<(), EpochLogUnavailable> {
+        let newest = Some(self.window.newest());
+        if self.recorded < newest {
+            self.log.record_opened(self.window.newest())?;
+            self.recorded = newest;
+        }
+        Ok(())
     }
 
     /// The replay guard, for metrics.

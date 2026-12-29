@@ -69,9 +69,9 @@ pub trait ReplayGuard {
 ///
 /// An exact set, not a Bloom filter: false positives would silently lose good
 /// mail, and an attacker who fills the filter would raise their number. Its tags
-/// are lost on restart; see [`EpochWindow::resuming_without_history`].
+/// are lost on restart; see [`EpochWindow::resuming_after`].
 ///
-/// [`EpochWindow::resuming_without_history`]: crate::EpochWindow::resuming_without_history
+/// [`EpochWindow::resuming_after`]: crate::EpochWindow::resuming_after
 pub struct InMemoryReplayGuard {
     seen: BTreeMap<Epoch, HashSet<ReplayTag>>,
     capacity_per_epoch: NonZeroUsize,

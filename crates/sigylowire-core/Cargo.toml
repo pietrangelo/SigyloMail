@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 # Typed errors without hand-written boilerplate.
 thiserror = "2.0.27"
+# The caller's random generator, as a trait. No generator is included.
+rand_core = "0.10.1"
 # Branch-free comparisons, instead of hand-rolled masks the compiler may undo.
 subtle = { version = "2.6.1", default-features = false }
 # Wipes decrypted blocks when they are dropped.
@@ -22,6 +24,7 @@ zeroize = "1.9.2"
 [dev-dependencies]
 # Test-only adapter for the FrameOpener port: a real AEAD, so that the
 # bit-flip tests exercise real authentication. NOT the production choice.
+chacha20 = { version = "0.10.2", features = ["rng"] }
 chacha20poly1305 = "0.11.0"
 hkdf = "0.13.0"
 sha2 = "0.11.3"

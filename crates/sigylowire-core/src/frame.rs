@@ -1,3 +1,5 @@
+use std::fmt;
+
 use thiserror::Error;
 
 use crate::{
@@ -41,8 +43,8 @@ impl Kind {
 ///
 /// `dest`, `header` and `payload` are opaque here. A parsed frame is well
 /// formed, not authentic: only a [`FrameOpener`](crate::FrameOpener) can tell
-/// the latter.
-#[derive(Clone, Copy, Debug)]
+/// the latter. `Debug` shows neither the destination nor the opaque bytes.
+#[derive(Clone, Copy)]
 pub struct Frame<'a> {
     /// What the frame is for.
     pub kind: Kind,
@@ -55,6 +57,12 @@ pub struct Frame<'a> {
     pub header: &'a [u8; HEADER_LEN],
     /// Encrypted payload.
     pub payload: &'a [u8; PAYLOAD_LEN],
+}
+
+impl fmt::Debug for Frame<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Frame({:?}, {:?}, <redacted>)", self.kind, self.epoch)
+    }
 }
 
 /// Why some bytes are not a frame.

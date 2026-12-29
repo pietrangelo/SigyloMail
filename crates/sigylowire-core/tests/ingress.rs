@@ -10,14 +10,16 @@ mod support;
 
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Mutex, thread, time::Duration};
 
+use sigylowire_core::HopsLeft;
 use sigylowire_core::{
-    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochWindow,
-    FRAME_LEN, Frame, FrameError, FrameOpener, HEADER_LAYER_LEN, HEADER_LEN, HopDelay,
-    MalformedRequest, NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN, ReplayError, ReplayGuard,
-    ReplayTag, Request, SURB_LEN, UnixTime,
+    Action, Admitted, AuthenticationFailed, Command, DiscardReason, Discarded, Epoch, EpochLog,
+    EpochLogUnavailable, EpochWindow, FRAME_LEN, Frame, FrameError, FrameOpener, HEADER_LAYER_LEN,
+    HEADER_LEN, HopDelay, MalformedRequest, NODE_ID_LEN, NodeIngress, Opened, PREFIX_LEN,
+    ReplayError, ReplayGuard, ReplayTag, Request, SURB_LEN, UnixTime,
 };
 use support::{
-    HOP_DELAY_MS, NEXT_HOP, NODE, NOW, TestHop, Wire, guard, middle_of, node, node_with, request,
+    HOP_DELAY_MS, Log, NEXT_HOP, NODE, NOW, TestHop, Wire, guard, middle_of, node, node_logging_to,
+    node_with, request, rng,
 };
 
 const HEADER_AT: usize = PREFIX_LEN + NODE_ID_LEN;
@@ -76,7 +78,7 @@ fn every_command_round_trips_from_client_to_node() {
         let sent = request(command, b"ciao");
         assert_eq!(sent.as_bytes()[..5], [code, 0, 0, 0, 0x33]);
         let wire = hop.seal(NOW, u32::from(code), sent.as_bytes());
-        let (epoch, received) = delivered(node.accept(now(), &wire[..]));
+        let (epoch, received) = delivered(node.accept(now(), &wire[..], &mut rng()));
         assert_eq!(epoch, NOW);
         assert_eq!(received.command(), Ok(command));
         assert!(received.surb() == [0x33; SURB_LEN]);
@@ -94,7 +96,7 @@ fn a_malformed_request_is_delivered_with_its_reply_block() {
         let mut plaintext = *request(Command::Fetch, b"").as_bytes();
         plaintext[offset] = value;
         let wire = hop.seal(NOW, unique, &plaintext);
-        let (_, received) = delivered(node.accept(now(), &wire[..]));
+        let (_, received) = delivered(node.accept(now(), &wire[..], &mut rng()));
         assert_eq!(received.command(), Err(MalformedRequest));
         assert!(received.surb() == [0x33; SURB_LEN]);
     }
@@ -102,17 +104,17 @@ fn a_malformed_request_is_delivered_with_its_reply_block() {
 
 #[test]
 fn a_transit_frame_is_forwarded_once() {
-    let wire = TestHop::new(7).seal_transit(NOW, 1);
+    let wire = TestHop::new(7).seal_transit(NOW, 1, 1);
     let mut node = node();
-    match node.accept(now(), &wire[..]).unwrap() {
+    match node.accept(now(), &wire[..], &mut rng()).unwrap() {
         Admitted::Forward(forward) => {
             assert_eq!(forward.next, NEXT_HOP);
             assert_eq!(Some(forward.delay), HopDelay::from_millis(HOP_DELAY_MS));
-            assert!(forward.wire == wire);
+            assert_eq!(Frame::parse(&forward.wire[..]).unwrap().dest, NEXT_HOP.as_bytes());
         }
         Admitted::Deliver { .. } => panic!("expected a forward"),
     }
-    assert_eq!(reason(node.accept(now(), &wire[..])), REPLAYED);
+    assert_eq!(reason(node.accept(now(), &wire[..], &mut rng())), REPLAYED);
 }
 
 #[test]
@@ -120,7 +122,7 @@ fn a_truncated_frame_is_discarded() {
     let wire = TestHop::new(7).deposit(NOW, 1, b"x");
     let actual = FRAME_LEN - 1;
     assert_eq!(
-        reason(node().accept(now(), &wire[..actual])),
+        reason(node().accept(now(), &wire[..actual], &mut rng())),
         DiscardReason::Frame(FrameError::WrongLength { actual })
     );
 }
@@ -133,7 +135,7 @@ fn a_flip_in_any_authenticated_bit_is_discarded_and_burns_nothing() {
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     let mut node = node();
     for bit in 0..FILLER_AT * 8 {
-        let reason = reason(node.accept(now(), &flipped(&genuine, bit)[..]));
+        let reason = reason(node.accept(now(), &flipped(&genuine, bit)[..], &mut rng()));
         match bit / 8 {
             1 => assert!(matches!(
                 reason,
@@ -145,7 +147,7 @@ fn a_flip_in_any_authenticated_bit_is_discarded_and_burns_nothing() {
             _ => assert_eq!(reason, FORGED),
         }
     }
-    assert!(node.accept(now(), &genuine[..]).is_ok());
+    assert!(node.accept(now(), &genuine[..], &mut rng()).is_ok());
 }
 
 /// SW-035. The filler is authenticated by nobody, so changing it is not detected.
@@ -154,9 +156,9 @@ fn a_flip_in_any_authenticated_bit_is_discarded_and_burns_nothing() {
 fn a_flip_in_the_filler_does_not_make_a_copy_look_new() {
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     let mut node = node();
-    assert!(node.accept(now(), &flipped(&genuine, FILLER_AT * 8)[..]).is_ok());
+    assert!(node.accept(now(), &flipped(&genuine, FILLER_AT * 8)[..], &mut rng()).is_ok());
     for bit in FILLER_AT * 8..PAYLOAD_AT * 8 {
-        assert_eq!(reason(node.accept(now(), &flipped(&genuine, bit)[..])), REPLAYED);
+        assert_eq!(reason(node.accept(now(), &flipped(&genuine, bit)[..], &mut rng())), REPLAYED);
     }
 }
 
@@ -166,7 +168,7 @@ fn a_flip_in_the_filler_does_not_make_a_copy_look_new() {
 fn a_flip_in_any_payload_bit_is_discarded_on_delivery() {
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     for bit in PAYLOAD_AT * 8..FRAME_LEN * 8 {
-        assert_eq!(reason(node().accept(now(), &flipped(&genuine, bit)[..])), FORGED);
+        assert_eq!(reason(node().accept(now(), &flipped(&genuine, bit)[..], &mut rng())), FORGED);
     }
 }
 
@@ -175,8 +177,41 @@ fn a_flip_in_any_payload_bit_is_discarded_on_delivery() {
 fn a_copy_with_a_changed_payload_burns_the_tag() {
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     let mut node = node();
-    assert_eq!(reason(node.accept(now(), &flipped(&genuine, PAYLOAD_AT * 8)[..])), FORGED);
-    assert_eq!(reason(node.accept(now(), &genuine[..])), REPLAYED);
+    assert_eq!(
+        reason(node.accept(now(), &flipped(&genuine, PAYLOAD_AT * 8)[..], &mut rng())),
+        FORGED
+    );
+    assert_eq!(reason(node.accept(now(), &genuine[..], &mut rng())), REPLAYED);
+}
+
+/// SW-035. The test adapter hands back the old filler untouched, as a careless
+/// one would. None of it may leave the node, whoever wrote it.
+#[test]
+fn a_forwarded_frame_carries_the_next_layers_and_only_new_filler() {
+    for hops_left in 1..=3 {
+        let wire = TestHop::new(7).seal_transit(NOW, 1, hops_left);
+        let mut rng = rng();
+        let [first, second] =
+            [(); 2].map(|()| match node().accept(now(), &wire[..], &mut rng).unwrap() {
+                Admitted::Forward(forward) => forward.wire,
+                Admitted::Deliver { .. } => panic!("expected a forward"),
+            });
+        let filler_at = HEADER_AT + usize::from(hops_left) * HEADER_LAYER_LEN;
+        assert!(first[..PREFIX_LEN] == wire[..PREFIX_LEN]);
+        assert!(first[HEADER_AT..filler_at] == wire[HEADER_AT..filler_at]);
+        assert!(first[PAYLOAD_AT..] == wire[PAYLOAD_AT..]);
+        for block in (filler_at..PAYLOAD_AT).step_by(16) {
+            let block = block..(block + 16).min(PAYLOAD_AT);
+            assert!(first[block.clone()] != wire[block.clone()]);
+            assert!(first[block.clone()] != second[block]);
+        }
+    }
+}
+
+#[test]
+fn a_forwarding_hop_has_one_to_three_layers_left() {
+    let valid: Vec<_> = (0..6).filter(|n| HopsLeft::new(*n).is_some()).collect();
+    assert_eq!(valid, [1, 2, 3]);
 }
 
 /// SW-036 (trappola D07). The known limit of layered routing: a hop that only forwards
@@ -184,26 +219,26 @@ fn a_copy_with_a_changed_payload_burns_the_tag() {
 #[test]
 fn a_transit_hop_detects_a_flip_in_the_header_but_not_in_the_payload() {
     let hop = TestHop::new(7);
-    let mut header = hop.seal_transit(NOW, 1);
+    let mut header = hop.seal_transit(NOW, 1, 1);
     header[FILLER_AT - 1] ^= 1;
-    let mut payload = hop.seal_transit(NOW, 1);
+    let mut payload = hop.seal_transit(NOW, 1, 1);
     payload[PAYLOAD_AT] ^= 1;
     let mut node = node();
-    assert_eq!(reason(node.accept(now(), &header[..])), FORGED);
-    assert!(matches!(node.accept(now(), &payload[..]), Ok(Admitted::Forward(_))));
+    assert_eq!(reason(node.accept(now(), &header[..], &mut rng())), FORGED);
+    assert!(matches!(node.accept(now(), &payload[..], &mut rng()), Ok(Admitted::Forward(_))));
 }
 
 #[test]
 fn a_replay_is_discarded_until_its_epoch_closes_and_after() {
     let wire = TestHop::new(7).deposit(NOW, 1, b"x");
     let mut node = node();
-    assert!(node.accept(now(), &wire[..]).is_ok());
+    assert!(node.accept(now(), &wire[..], &mut rng()).is_ok());
     for time in [now(), after_now(0), after_now(899)] {
-        assert_eq!(reason(node.accept(time, &wire[..])), REPLAYED);
+        assert_eq!(reason(node.accept(time, &wire[..], &mut rng())), REPLAYED);
     }
     // The last instant is in the past: a clock set back reopens nothing.
     for time in [after_now(900), now()] {
-        assert_eq!(reason(node.accept(time, &wire[..])), DiscardReason::OutsideWindow);
+        assert_eq!(reason(node.accept(time, &wire[..], &mut rng())), DiscardReason::OutsideWindow);
     }
 }
 
@@ -211,11 +246,11 @@ fn a_replay_is_discarded_until_its_epoch_closes_and_after() {
 fn a_frame_moved_to_another_open_epoch_or_key_is_a_forgery_not_a_replay() {
     let mut moved = TestHop::new(7).deposit(at(-1), 1, b"x");
     let mut node = node_with(guard(8), start_of_now());
-    assert!(node.accept(start_of_now(), &moved[..]).is_ok());
+    assert!(node.accept(start_of_now(), &moved[..], &mut rng()).is_ok());
     moved[4..8].copy_from_slice(&NOW.get().to_be_bytes());
     let foreign = TestHop::new(8).deposit(NOW, 1, b"x");
     for wire in [moved, foreign] {
-        assert_eq!(reason(node.accept(start_of_now(), &wire[..])), FORGED);
+        assert_eq!(reason(node.accept(start_of_now(), &wire[..], &mut rng())), FORGED);
     }
 }
 
@@ -226,11 +261,11 @@ fn frames_are_accepted_in_any_order_within_the_window() {
     let frames = [(0, 5), (-1, 0), (0, 3), (-1, 1), (0, 4), (0, 2)]
         .map(|(epoch, unique)| (unique, hop.deposit(at(epoch), unique, &unique.to_be_bytes())));
     for (unique, wire) in &frames {
-        let (_, request) = delivered(node.accept(start_of_now(), &wire[..]));
+        let (_, request) = delivered(node.accept(start_of_now(), &wire[..], &mut rng()));
         assert_eq!(request.body()[..4], unique.to_be_bytes());
     }
     for (_, wire) in &frames {
-        assert_eq!(reason(node.accept(start_of_now(), &wire[..])), REPLAYED);
+        assert_eq!(reason(node.accept(start_of_now(), &wire[..], &mut rng())), REPLAYED);
     }
 }
 
@@ -242,9 +277,9 @@ fn advancing_the_clock_frees_capacity() {
     for offset in 0..10 {
         let [first, second] = [1, 2].map(|unique| hop.deposit(at(offset), unique, b""));
         let time = middle_of(at(offset));
-        assert!(node.accept(time, &first[..]).is_ok());
+        assert!(node.accept(time, &first[..], &mut rng()).is_ok());
         assert_eq!(
-            reason(node.accept(time, &second[..])),
+            reason(node.accept(time, &second[..], &mut rng())),
             DiscardReason::Replay(ReplayError::Full)
         );
         assert_eq!(node.replay_guard().remembered(), 1);
@@ -278,9 +313,20 @@ impl FrameOpener for Spy {
 fn closing_an_epoch_destroys_its_keys_together_with_its_tags() {
     let spy = Spy::default();
     let window = EpochWindow::starting_at(now());
-    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), window);
-    assert!(node.accept(middle_of(at(3)), &[]).is_err());
+    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), Log::default(), window);
+    assert!(node.accept(middle_of(at(3)), &[], &mut rng()).is_err());
     assert_eq!(spy.oldest_key.get(), Some(at(3)));
+}
+
+/// SW-022. Expired keys must not wait for the next frame to disappear.
+#[test]
+fn keys_are_destroyed_at_start_and_without_traffic() {
+    let spy = Spy::default();
+    let window = EpochWindow::resuming_after(NOW, now());
+    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), Log::default(), window);
+    assert_eq!(spy.oldest_key.get(), Some(at(1)));
+    node.advance_to(middle_of(at(5)));
+    assert_eq!(spy.oldest_key.get(), Some(at(5)));
 }
 
 /// SW-032. Frames that public fields already rule out cost no private-key work.
@@ -288,13 +334,13 @@ fn closing_an_epoch_destroys_its_keys_together_with_its_tags() {
 fn no_key_is_used_for_another_node_another_link_or_a_closed_epoch() {
     let spy = Spy::default();
     let window = EpochWindow::starting_at(now());
-    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), window);
+    let mut node = NodeIngress::new(NODE, spy.clone(), guard(1), Log::default(), window);
     let genuine = TestHop::new(7).deposit(NOW, 1, b"x");
     for bit in (0..HEADER_AT).map(|byte| byte * 8) {
-        assert!(node.accept(now(), &flipped(&genuine, bit)[..]).is_err());
+        assert!(node.accept(now(), &flipped(&genuine, bit)[..], &mut rng()).is_err());
     }
     assert_eq!(spy.headers_opened.get(), 0);
-    assert!(node.accept(now(), &genuine[..]).is_err());
+    assert!(node.accept(now(), &genuine[..], &mut rng()).is_err());
     assert_eq!(spy.headers_opened.get(), 1);
 }
 
@@ -312,11 +358,74 @@ fn concurrent_copies_of_one_frame_are_accepted_once() {
     let node = Mutex::new(node());
     let accepted = thread::scope(|scope| {
         let workers: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| node.lock().unwrap().accept(now(), &wire[..]).is_ok()))
+            .map(|_| {
+                scope.spawn(|| node.lock().unwrap().accept(now(), &wire[..], &mut rng()).is_ok())
+            })
             .collect();
         workers.into_iter().map(|w| w.join().unwrap()).filter(|ok| *ok).count()
     });
     assert_eq!(accepted, 1);
+}
+
+/// SW-042. The clock reads 5 s after an epoch opens, then, after the restart,
+/// 5 s before it. The stored epoch keeps the frame out, then and later.
+#[test]
+fn a_restart_with_a_slow_clock_does_not_reopen_a_replay() {
+    let opens = |offset: u64| UnixTime::from_seconds(3_600 * 1_001 - 900 + offset);
+    let wire = TestHop::new(7).deposit(at(1), 1, b"x");
+    let log = Log::default();
+    let mut before = node_logging_to(log.clone(), EpochWindow::starting_at(opens(5)));
+    assert!(before.accept(opens(5), &wire[..], &mut rng()).is_ok());
+    drop(before);
+
+    let restarted = UnixTime::from_seconds(3_600 * 1_001 - 905);
+    let window = EpochWindow::resuming_after(log.last().unwrap(), restarted);
+    let mut after = node_logging_to(log, window);
+    for time in [restarted, opens(5), after_now(0), after_now(1_800)] {
+        assert_eq!(reason(after.accept(time, &wire[..], &mut rng())), DiscardReason::OutsideWindow);
+    }
+}
+
+/// SW-042. The write comes before the first frame of an epoch, once per epoch,
+/// and forged frames cannot cause any.
+#[test]
+fn opening_an_epoch_is_recorded_once_and_only_for_authentic_frames() {
+    let hop = TestHop::new(7);
+    let log = Log::default();
+    let mut node = node_logging_to(log.clone(), EpochWindow::starting_at(now()));
+    let forged = TestHop::new(8).deposit(NOW, 1, b"");
+    assert!(node.accept(now(), &forged[..], &mut rng()).is_err());
+    assert_eq!(log.entries(), []);
+    for unique in 1..4 {
+        assert!(node.accept(now(), &hop.deposit(NOW, unique, b"")[..], &mut rng()).is_ok());
+    }
+    assert_eq!(log.entries(), [NOW]);
+    let late = hop.deposit(NOW, 4, b"");
+    assert!(node.accept(after_now(0), &late[..], &mut rng()).is_ok());
+    assert_eq!(log.entries(), [NOW, at(1)]);
+}
+
+struct BrokenLog;
+
+impl EpochLog for BrokenLog {
+    fn record_opened(&mut self, _: Epoch) -> Result<(), EpochLogUnavailable> {
+        Err(EpochLogUnavailable)
+    }
+}
+
+/// Failing to write must not burn the tag either: the frame may come again.
+#[test]
+fn no_frame_is_accepted_while_the_epoch_log_is_broken() {
+    let window = EpochWindow::starting_at(now());
+    let mut node = NodeIngress::new(NODE, TestHop::new(7), guard(1), BrokenLog, window);
+    let wire = TestHop::new(7).deposit(NOW, 1, b"x");
+    for _ in 0..2 {
+        assert_eq!(
+            reason(node.accept(now(), &wire[..], &mut rng())),
+            DiscardReason::EpochLog(EpochLogUnavailable)
+        );
+    }
+    assert_eq!(node.replay_guard().remembered(), 0);
 }
 
 struct BrokenStore;
@@ -340,18 +449,18 @@ fn every_discard_cause_looks_the_same_from_outside() {
         wire
     };
     let mut node = node();
-    node.accept(now(), &good[..]).unwrap();
+    node.accept(now(), &good[..], &mut rng()).unwrap();
 
     let discards = [
-        node.accept(now(), &[]),
-        node.accept(now(), &with(1, 2)[..]),
-        node.accept(now(), &with(1, 3)[..]),
-        node.accept(now(), &with(1, 4)[..]),
-        node.accept(now(), &hop.deposit(at(1), 1, b"")[..]),
-        node.accept(now(), &with(PREFIX_LEN, 0)[..]),
-        node.accept(now(), &with(HEADER_AT, 1)[..]),
-        node.accept(now(), &good[..]),
-        node_with(BrokenStore, now()).accept(now(), &good[..]),
+        node.accept(now(), &[], &mut rng()),
+        node.accept(now(), &with(1, 2)[..], &mut rng()),
+        node.accept(now(), &with(1, 3)[..], &mut rng()),
+        node.accept(now(), &with(1, 4)[..], &mut rng()),
+        node.accept(now(), &hop.deposit(at(1), 1, b"")[..], &mut rng()),
+        node.accept(now(), &with(PREFIX_LEN, 0)[..], &mut rng()),
+        node.accept(now(), &with(HEADER_AT, 1)[..], &mut rng()),
+        node.accept(now(), &good[..], &mut rng()),
+        node_with(BrokenStore, now()).accept(now(), &good[..], &mut rng()),
     ]
     .map(Result::unwrap_err);
 
@@ -378,8 +487,8 @@ fn every_discard_cause_looks_the_same_from_outside() {
 fn debug_output_never_shows_route_or_request() {
     let hop = TestHop::new(7);
     let mut node = node();
-    let forward = node.accept(now(), &hop.seal_transit(NOW, 1)[..]).unwrap();
-    let delivery = node.accept(now(), &hop.deposit(NOW, 2, b"x")[..]).unwrap();
+    let forward = node.accept(now(), &hop.seal_transit(NOW, 1, 1)[..], &mut rng()).unwrap();
+    let delivery = node.accept(now(), &hop.deposit(NOW, 2, b"x")[..], &mut rng()).unwrap();
     assert_eq!(format!("{forward:?}"), "Forward(Forward(<redacted>))");
     assert_eq!(
         format!("{delivery:?}"),

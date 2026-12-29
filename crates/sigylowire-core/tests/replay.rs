@@ -78,15 +78,19 @@ fn the_window_saturates_at_both_ends_of_time() {
     assert!(!last.accepts(Epoch::new(0)));
 }
 
-/// SW-042 (trappola D03). Before the restart the node could have accepted 9 and 10.
+/// SW-042 (trappola D03). Neither the stored epoch nor those open by the clock.
 #[test]
-fn restarting_without_history_refuses_every_epoch_already_open() {
-    let mut window = EpochWindow::resuming_without_history(time(0));
-    assert!(accepted_by(&window).is_empty());
-    window.advance_to(time(2_699));
-    assert!(accepted_by(&window).is_empty());
-    window.advance_to(time(2_700));
-    assert_eq!(accepted_by(&window), [11]);
+fn restarting_refuses_the_stored_epoch_and_every_open_one() {
+    let first_accepted = |stored, offset| {
+        let mut window = EpochWindow::resuming_after(Epoch::new(stored), time(offset));
+        assert!(accepted_by(&window).is_empty());
+        window.advance_to(time(2_699));
+        assert!(!window.accepts(E));
+        window.oldest()
+    };
+    assert_eq!(first_accepted(10, 0), Epoch::new(11));
+    assert_eq!(first_accepted(3, 0), Epoch::new(11));
+    assert_eq!(first_accepted(10, -36_000), Epoch::new(11));
 }
 
 #[test]
