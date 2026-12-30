@@ -1,14 +1,15 @@
-//! The invitation of RFC 0001, §7.2, up to the point where a session can start:
+//! The invitation of RFC 0001, §7.2, up to the session that it opens:
 //! the code of the inviter, the reply card of the replier, the check of the block
 //! and the safety code.
 //!
 //! **This code has not been audited.**
 //!
 //! ```text
-//! IssuedInvitation::issue -> NewInvitation -> commit -> IssuedInvitation
+//! IssuedInvitation::issue, which saves -> its code, its offer
 //! ReceivedInvitation::open -> prepare, which saves -> Replier, its card
-//! IssuedInvitation::scan -> First | Same | Different -> commit
-//! Replier::verify -> VerifiedBlock
+//! IssuedInvitation::scan, which saves -> Ready | Cancelled
+//! Replier::reply + offer -> Used | UnsavedReply -> commit -> Session, Envelope
+//! IssuedInvitation::accept + envelope -> AcceptedReply -> commit -> Session, Plaintext
 //! ```
 //!
 //! What a caller cannot write is part of the contract. Each example below is
@@ -69,70 +70,159 @@
 //! }
 //! ```
 //!
-//! The inviter saves an invitation before showing it. This compiles:
+//! The inviter has an invitation to show only once it is saved: none is made without a
+//! store.
+//!
+//! ```compile_fail,E0061
+//! use sigylomail_client::{invitation::*, session::*};
+//! fn unsaved<S: InvitationSchedule + DiffieHellman + SessionKem>(
+//!     suite: &S, day: sigylowire_core::SlotDay, rng: &mut impl rand_core::CryptoRng,
+//! ) {
+//!     let _ = IssuedInvitation::issue(suite, Mode::Remote, day, day, rng);
+//! }
+//! ```
+//!
+//! Scanning a card and accepting a reply take the invitation. A refusal gives it back
+//! (SW-132, SW-141):
+//!
+//! ```no_run
+//! use sigylomail_client::{invitation::*, session::SessionSuite};
+//! fn next_after_a_refusal<S: InvitationSchedule + SessionSuite, T: InvitationStore>(
+//!     issued: IssuedInvitation, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//! ) {
+//!     let Err(ScanError::Refused { invitation, .. }) =
+//!         issued.scan(suite, store, &[1], Source::Camera, today)
+//!     else { return };
+//!     let Err(refused) = invitation.accept(suite, &[1], today) else { return };
+//!     let _ = refused.invitation.accept(suite, &[2], today);
+//! }
+//! ```
+//!
+//! After any other scan it is not there to accept a reply:
+//!
+//! ```compile_fail,E0382
+//! use sigylomail_client::{invitation::*, session::SessionSuite};
+//! fn after<S: InvitationSchedule + SessionSuite, T: InvitationStore>(
+//!     issued: IssuedInvitation, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//! ) {
+//!     let _ = issued.scan(suite, store, &[1], Source::Camera, today);
+//!     let _ = issued.accept(suite, &[1], today);
+//! }
+//! ```
+//!
+//! nor to accept two:
+//!
+//! ```compile_fail,E0382
+//! use sigylomail_client::{invitation::*, session::SessionSuite};
+//! fn twice<S: InvitationSchedule + SessionSuite>(
+//!     issued: IssuedInvitation, suite: &S, today: sigylowire_core::SlotDay,
+//! ) {
+//!     let _ = issued.accept(suite, &[1], today);
+//!     let _ = issued.accept(suite, &[2], today);
+//! }
+//! ```
+//!
+//! A cancellation that is not saved can only be saved:
 //!
 //! ```no_run
 //! use sigylomail_client::invitation::*;
-//! fn after<T: InvitationStore>(new: NewInvitation, store: &mut T) -> Result<Mode, T::Error> {
-//!     Ok(new.commit(store)?.invitation().mode())
-//! }
-//! ```
-//!
-//! Before the commit there is nothing to show:
-//!
-//! ```compile_fail,E0599
-//! use sigylomail_client::invitation::*;
-//! fn before(new: &NewInvitation) -> Mode {
-//!     new.invitation().mode()
-//! }
-//! ```
-//!
-//! nor to deposit:
-//!
-//! ```compile_fail,E0599
-//! use sigylomail_client::invitation::*;
-//! fn before(new: &NewInvitation) {
-//!     let _ = new.offer();
-//! }
-//! ```
-//!
-//! Scanning a card takes the invitation. A refused card gives it back (SW-141):
-//!
-//! ```no_run
-//! use sigylomail_client::invitation::*;
-//! fn next_after_a_refusal<S: InvitationSchedule>(issued: IssuedInvitation, suite: &S) {
-//!     if let Err(refused) = issued.scan(suite, &[1], Source::Camera) {
-//!         let _ = refused.invitation.scan(suite, &[2], Source::Camera);
+//! fn again<T: InvitationStore>(ended: Cancellation, store: &mut T) {
+//!     if let Err(failed) = ended.commit(store) {
+//!         let _ = failed.cancellation.commit(store);
 //!     }
 //! }
 //! ```
 //!
-//! After any other outcome it is not there to accept a reply:
+//! It accepts no reply:
 //!
-//! ```compile_fail,E0382
+//! ```compile_fail,E0599
+//! use sigylomail_client::{invitation::*, session::SessionSuite};
+//! fn cancelled<S: InvitationSchedule + SessionSuite>(
+//!     ended: Cancellation, suite: &S, today: sigylowire_core::SlotDay,
+//! ) {
+//!     let _ = ended.accept(suite, &[1], today);
+//! }
+//! ```
+//!
+//! and gives back neither the invitation:
+//!
+//! ```compile_fail,E0599
+//! fn cancelled(ended: &sigylomail_client::invitation::Cancellation) {
+//!     let _ = ended.invitation();
+//! }
+//! ```
+//!
+//! nor what to deposit, nor its saved form:
+//!
+//! ```compile_fail,E0599
+//! fn cancelled(ended: &sigylomail_client::invitation::Cancellation) {
+//!     let _ = ended.offer();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn cancelled(ended: &sigylomail_client::invitation::Cancellation) {
+//!     let _ = ended.export();
+//! }
+//! ```
+//!
+//! The secret of the handshake does not come out of the inviter:
+//!
+//! ```compile_fail,E0599
 //! use sigylomail_client::{invitation::*, session::Envelope};
-//! fn after<S: InvitationSchedule>(issued: IssuedInvitation, suite: &S, reply: &Envelope) {
-//!     let _ = issued.scan(suite, &[1], Source::Camera);
+//! fn secret<S: InvitationSchedule>(issued: &IssuedInvitation, suite: &S, reply: &Envelope) {
 //!     let _ = issued.secret_for(suite, reply);
 //! }
 //! ```
 //!
-//! A card that is not saved yet accepts no reply:
+//! nor out of the replier:
 //!
 //! ```compile_fail,E0599
-//! use sigylomail_client::{invitation::*, session::Envelope};
-//! fn before<S: InvitationSchedule>(scan: &NewScan, suite: &S, reply: &Envelope) {
-//!     let _ = scan.secret_for(suite, reply);
+//! use sigylomail_client::invitation::*;
+//! fn secret<S: InvitationSchedule>(replier: &Replier, suite: &S) {
+//!     let _ = replier.secret(suite);
 //! }
 //! ```
 //!
-//! and a different card leaves an invitation that accepts none, ever:
+//! which answers once (SW-132):
 //!
-//! ```compile_fail,E0599
-//! use sigylomail_client::{invitation::*, session::Envelope};
-//! fn cancelled<S: InvitationSchedule>(ended: &Cancellation, suite: &S, reply: &Envelope) {
-//!     let _ = ended.secret_for(suite, reply);
+//! ```compile_fail,E0382
+//! use sigylomail_client::{invitation::*, session::*};
+//! fn twice<S: InvitationSchedule + SessionSuite>(
+//!     replier: Replier, suite: &S, first: &Plaintext, today: sigylowire_core::SlotDay,
+//!     rng: &mut impl rand_core::CryptoRng,
+//! ) {
+//!     let _ = replier.reply(suite, &[1], first, today, rng);
+//!     let _ = replier.reply(suite, &[2], first, today, rng);
 //! }
+//! ```
+//!
+//! What is not saved yet has to be. This compiles, because `let _` says it is dropped
+//! on purpose:
+//!
+//! ```no_run
+//! #![deny(unused_must_use)]
+//! use sigylomail_client::invitation::*;
+//! fn dropped(a: fn() -> Cancellation, b: fn() -> AcceptedReply, c: fn() -> UnsavedReply) {
+//!     let _ = (a(), b(), c());
+//! }
+//! ```
+//!
+//! A cancellation, an accepted reply and a reply are not forgotten in silence:
+//!
+//! ```compile_fail
+//! #![deny(unused_must_use)]
+//! fn forgotten(make: fn() -> sigylomail_client::invitation::Cancellation) { make(); }
+//! ```
+//!
+//! ```compile_fail
+//! #![deny(unused_must_use)]
+//! fn forgotten(make: fn() -> sigylomail_client::invitation::AcceptedReply) { make(); }
+//! ```
+//!
+//! ```compile_fail
+//! #![deny(unused_must_use)]
+//! fn forgotten(make: fn() -> sigylomail_client::invitation::UnsavedReply) { make(); }
 //! ```
 //!
 //! The two secrets behind `oob_secret` do not swap:
@@ -159,8 +249,8 @@
 //! macro_rules! lack_both { ($($name:ty),*) => { $(<$name as Lacks<_>>::check();)* } }
 //! lack_both!(
 //!     InvitationSecret, InviterRandom, CardSecret, InvitationFlowSecret, Invitation, ReplyCard,
-//!     NewInvitation, IssuedInvitation, NewScan, Cancellation, ReceivedInvitation, Preparation,
-//!     Replier
+//!     IssuedInvitation, Scanned, Cancellation, AcceptedReply, ReceivedInvitation, Preparation,
+//!     Replier, Answer, UnsavedReply
 //! );
 //! ```
 //!
@@ -199,7 +289,10 @@ pub use crate::core::invitation::{
     },
 };
 pub use inviter::{
-    Cancellation, IssuedInvitation, NewInvitation, NewScan, NotSaved, RefusedCard, Scanned,
+    AcceptedReply, Cancellation, IssueError, IssuedInvitation, NotCancelled, ScanError, Scanned,
+    Unaccepted,
 };
 pub use ports::{InvitationChange, InvitationSchedule, InvitationStore, Known};
-pub use replier::{Found, Preparation, PrepareError, ReceivedInvitation, Replier};
+pub use replier::{
+    Answer, Preparation, PrepareError, ReceivedInvitation, Replier, Unanswered, UnsavedReply,
+};

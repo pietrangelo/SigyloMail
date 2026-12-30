@@ -3,12 +3,16 @@ use std::fmt;
 use rand_core::CryptoRng;
 use sigylowire_core::SlotDay;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use super::ports::{InvitationChange, InvitationSchedule, InvitationStore};
 use crate::{
     application::{
         draw,
-        session::{DiffieHellman, InvitationKeys, SessionKem},
+        session::{
+            DiffieHellman, InvitationKeys, NewAcceptance, NotAccepted, Session, SessionKem,
+            SessionStore, SessionSuite,
+        },
     },
     core::{
         invitation::{
@@ -20,11 +24,11 @@ use crate::{
             values::{InvitationFlowSecret, InvitationSecret, InviterRandom, Mode, Source},
         },
         session::{
-            codec::{Kind, Reader, join, save},
+            codec::{Kind, Reader, join_secret, save},
             envelope::Envelope,
             outcome::CorruptRecord,
             record::Record,
-            values::OobSecret,
+            values::Plaintext,
         },
     },
 };
@@ -42,19 +46,19 @@ pub struct IssuedInvitation {
 
 impl IssuedInvitation {
     /// A new invitation, with secrets and keys of its own (SW-131). Draws `inv`,
-    /// `ra`, then the keys of the block.
+    /// `ra`, then the keys of the block, then saves: nobody sees it before that.
     ///
     /// # Errors
     ///
-    /// [`InvalidExpiry`] unless `expiry` is at least 30 and from `today` to 29 days
-    /// later (SW-130).
-    pub fn issue<S: InvitationSchedule + DiffieHellman + SessionKem>(
+    /// [`IssueError`]. Nothing of the invitation is left.
+    pub fn issue<S: InvitationSchedule + DiffieHellman + SessionKem, T: InvitationStore>(
         suite: &S,
+        store: &mut T,
         mode: Mode,
         expiry: SlotDay,
         today: SlotDay,
         rng: &mut impl CryptoRng,
-    ) -> Result<NewInvitation, InvalidExpiry> {
+    ) -> Result<Self, IssueError<T::Error>> {
         let expiry = Expiry::new(expiry)
             .filter(|expiry| expiry.may_be_issued(today))
             .ok_or(InvalidExpiry)?;
@@ -64,7 +68,9 @@ impl IssuedInvitation {
         let block = keys.block().encode();
         let auth = suite.auth_hash(mode.version_and_flags(), expiry.day(), &random, &block);
         let invitation = Invitation { mode, expiry, secret, auth };
-        Ok(NewInvitation(Self { invitation, random, keys, card: None }))
+        let issued = Self { invitation, random, keys, card: None };
+        store.commit(InvitationChange::Issued(&issued.export())).map_err(IssueError::Store)?;
+        Ok(issued)
     }
 
     /// What to show or to send.
@@ -73,36 +79,56 @@ impl IssuedInvitation {
         &self.invitation
     }
 
-    /// `ra | block`, the same bytes every time (SW-131).
+    /// `ra | block`, the same bytes every time (SW-131). `ra` is secret: the copy is
+    /// wiped when it is dropped.
     #[must_use]
-    pub fn offer(&self) -> Box<[u8; OFFER_LEN]> {
-        join(&[self.random.as_bytes(), self.keys.block().encode().as_slice()])
+    pub fn offer(&self) -> Box<Zeroizing<[u8; OFFER_LEN]>> {
+        join_secret(&[self.random.as_bytes(), self.keys.block().encode().as_slice()])
     }
 
-    /// Takes a scanned reply card. A different one from the card already scanned
-    /// ends the invitation (SW-141).
+    /// Takes a scanned reply card and saves what it changes. A different one from the
+    /// card already scanned ends the invitation (SW-141).
     ///
     /// # Errors
     ///
-    /// [`RefusedCard`], with the invitation unchanged.
-    pub fn scan(
+    /// [`ScanError`]. The checks are, in this order: day, mode, source, card.
+    pub fn scan<T: InvitationStore>(
         self,
         suite: &impl InvitationSchedule,
+        store: &mut T,
         card: &[u8],
         source: Source,
-    ) -> Result<Scanned, RefusedCard> {
-        let card = match self.read_card(suite, card, source) {
+        today: SlotDay,
+    ) -> Result<Scanned, ScanError<T::Error>> {
+        let card = match self.read_card(suite, card, source, today) {
             Ok(card) => card,
-            Err(cause) => return Err(RefusedCard { invitation: self, cause }),
+            Err(cause) => return Err(ScanError::Refused { invitation: self, cause }),
         };
-        Ok(match &self.card {
-            None => Scanned::First(NewScan(Self { card: Some(card), ..self })),
-            Some(first) if first.matches(&card) => Scanned::Same(self),
+        match &self.card {
+            None => {
+                let scanned = Self { card: Some(card), ..self };
+                match store.commit(InvitationChange::CardScanned(&scanned.export())) {
+                    Ok(()) => Ok(Scanned::Ready(scanned)),
+                    Err(error) => {
+                        let invitation = Self { card: None, ..scanned };
+                        Err(ScanError::NotSaved { invitation, error })
+                    }
+                }
+            }
+            Some(first) if first.matches(&card) => Ok(Scanned::Ready(self)),
             Some(_) => {
                 let flows = suite.flow_secret(&self.invitation.secret);
-                Scanned::Different(Cancellation { invitation: self, flows })
+                let ended = Cancellation { flows, expiry: self.invitation.expiry() };
+                // The keys, `inv` and `conf` go, whatever the store answers.
+                drop(self);
+                match ended.commit(store) {
+                    Ok(()) => Ok(Scanned::Cancelled),
+                    Err(NotCancelled { cancellation, error }) => {
+                        Err(ScanError::NotCancelled { cancellation, error })
+                    }
+                }
             }
-        })
+        }
     }
 
     fn read_card(
@@ -110,7 +136,11 @@ impl IssuedInvitation {
         suite: &impl InvitationSchedule,
         card: &[u8],
         source: Source,
+        today: SlotDay,
     ) -> Result<ReplyCard, CardRefusal> {
+        if self.is_over(today) {
+            return Err(CardRefusal::Over);
+        }
         if self.invitation.mode == Mode::Remote {
             return Err(CardRefusal::Remote);
         }
@@ -120,28 +150,57 @@ impl IssuedInvitation {
         ReplyCard::parse(suite, card, &self.invitation.auth).map_err(|_| CardRefusal::Malformed)
     }
 
-    /// The secret for the handshake with this reply, which must be of step 0. In
-    /// person it exists only for the keys of the card already scanned (SW-141), and
-    /// the missing card is the first thing checked.
+    /// Opens a session with a message read in `inv/B`. All the checks and the handshake
+    /// are on these same bytes, and in person only the keys of the scanned card pass
+    /// (SW-141). The order is: day, a card scanned, envelope of step 0, its keys, the
+    /// handshake.
+    ///
+    /// The session comes out as it is. For now the caller must keep a remote contact
+    /// pending until the safety code is compared (SW-143): the type that enforces it
+    /// comes with the next slice.
     ///
     /// # Errors
     ///
-    /// [`RefusedReply`]. The invitation is not consumed.
-    pub fn secret_for(
+    /// [`Unaccepted`], with the invitation unchanged.
+    pub fn accept<S: InvitationSchedule + SessionSuite>(
+        self,
+        suite: &S,
+        message: &[u8],
+        today: SlotDay,
+    ) -> Result<AcceptedReply, Unaccepted<RefusedReply>> {
+        if let Err(error) = self.check_reply(suite, message, today) {
+            return Err(Unaccepted { invitation: self, error });
+        }
+        let Self { invitation, random, keys, card } = self;
+        let oob = invitation.oob_secret(suite, card.as_ref());
+        let accepted = Session::accept(suite, *keys, &invitation.auth, &oob, message, today);
+        let rest = WithoutKeys { invitation, random, card };
+        match accepted {
+            Ok(session) => Ok(AcceptedReply { session, rest }),
+            Err(NotAccepted { keys, error }) => {
+                Err(Unaccepted { invitation: rest.with(keys), error: error.into() })
+            }
+        }
+    }
+
+    fn check_reply(
         &self,
         suite: &impl InvitationSchedule,
-        reply: &Envelope,
-    ) -> Result<OobSecret, RefusedReply> {
+        message: &[u8],
+        today: SlotDay,
+    ) -> Result<(), RefusedReply> {
+        if self.is_over(today) {
+            return Err(RefusedReply::Over);
+        }
         if self.invitation.mode == Mode::InPerson && self.card.is_none() {
             return Err(RefusedReply::NoCardYet);
         }
+        let reply = Envelope::parse(message).map_err(|_| RefusedReply::NotAReply)?;
         let (identity, ephemeral) = reply.replier_keys().ok_or(RefusedReply::NotAReply)?;
-        if let Some(card) = &self.card
-            && !card.digest.matches(&suite.card_digest(&identity, &ephemeral))
-        {
+        if self.card.as_ref().is_some_and(|card| !card.is_of(suite, &identity, &ephemeral)) {
             return Err(RefusedReply::NotTheCard);
         }
-        Ok(self.invitation.oob_secret(suite, self.card.as_ref()))
+        Ok(())
     }
 
     /// Whether the day after the expiry day has ended: the keys must go (SW-132).
@@ -184,103 +243,154 @@ impl IssuedInvitation {
     }
 }
 
-/// An invitation that nobody has seen, because it is not saved yet.
-pub struct NewInvitation(IssuedInvitation);
-
-impl NewInvitation {
-    /// Saves it. Only now it can be shown and deposited.
-    ///
-    /// # Errors
-    ///
-    /// That of the store. Nothing of the invitation is left.
-    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<IssuedInvitation, T::Error> {
-        store.commit(InvitationChange::Issued(&self.0.export()))?;
-        Ok(self.0)
-    }
+/// Why no invitation was issued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum IssueError<E> {
+    /// The expiry day is below 30, in the past or more than 29 days away (SW-130).
+    #[error(transparent)]
+    Expiry(#[from] InvalidExpiry),
+    /// The store did not save.
+    #[error("the store failed")]
+    Store(#[source] E),
 }
 
-/// A valid reply card.
+/// What a valid reply card has done. It is saved.
+#[must_use = "without the invitation no reply is accepted"]
 pub enum Scanned {
-    /// The first one: to be saved before any reply is read.
-    First(NewScan),
-    /// The one already scanned. Nothing changes.
-    Same(IssuedInvitation),
-    /// Another one: the invitation ends here (SW-141).
-    Different(Cancellation),
+    /// The invitation accepts the reply of this card, scanned now or before.
+    Ready(IssuedInvitation),
+    /// It was a different card: the invitation has ended (SW-141).
+    Cancelled,
 }
 
-/// The first card of an invitation, not saved yet.
-pub struct NewScan(IssuedInvitation);
+/// Why a scan did not complete. Its `Debug` shows only the cause.
+#[derive(Error)]
+pub enum ScanError<E> {
+    /// The card changes nothing.
+    #[error("reply card refused")]
+    Refused {
+        /// The invitation, as it was.
+        invitation: IssuedInvitation,
+        /// The cause.
+        #[source]
+        cause: CardRefusal,
+    },
+    /// The first card was not saved.
+    #[error("the store did not save the card")]
+    NotSaved {
+        /// The invitation, still without a card.
+        invitation: IssuedInvitation,
+        /// The cause.
+        #[source]
+        error: E,
+    },
+    /// The invitation has ended, but the store still has it.
+    #[error("the store did not cancel the invitation")]
+    NotCancelled {
+        /// To be committed again.
+        cancellation: Cancellation,
+        /// The cause.
+        #[source]
+        error: E,
+    },
+}
 
-impl NewScan {
-    /// Saves the card. Only now the invitation accepts its reply.
-    ///
-    /// # Errors
-    ///
-    /// [`NotSaved`], with the invitation as it was before the scan.
-    pub fn commit<T: InvitationStore>(
-        self,
-        store: &mut T,
-    ) -> Result<IssuedInvitation, NotSaved<T::Error>> {
-        match store.commit(InvitationChange::CardScanned(&self.0.export())) {
-            Ok(()) => Ok(self.0),
-            Err(error) => {
-                let invitation = IssuedInvitation { card: None, ..self.0 };
-                Err(NotSaved { invitation, error })
-            }
-        }
+impl<E: fmt::Debug> fmt::Debug for ScanError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, cause): (_, &dyn fmt::Debug) = match self {
+            Self::Refused { cause, .. } => ("Refused", cause),
+            Self::NotSaved { error, .. } => ("NotSaved", error),
+            Self::NotCancelled { error, .. } => ("NotCancelled", error),
+        };
+        f.debug_struct(name).field("cause", cause).finish_non_exhaustive()
     }
 }
 
-/// An invitation that a different card has ended, not deleted yet.
+/// An invitation that a different card has ended, and that the store has not deleted
+/// yet. Neither keys, nor `inv`, nor `conf` are left in it (SW-141).
+#[must_use = "until `commit` the store still has the invitation"]
 pub struct Cancellation {
-    invitation: IssuedInvitation,
     flows: InvitationFlowSecret,
+    expiry: SlotDay,
 }
 
 impl Cancellation {
-    /// Deletes the keys of the block, `inv` and `conf`. Only `pinv` and the expiry
-    /// day remain (SW-141).
+    /// Deletes the invitation. Only `pinv` and the expiry day remain.
     ///
     /// # Errors
     ///
-    /// [`NotSaved`], with the invitation as it was before the scan.
-    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<(), NotSaved<T::Error>> {
-        let Self { invitation, flows } = self;
-        let expiry = invitation.invitation.expiry();
-        store
-            .commit(InvitationChange::Cancelled { flows: &flows, expiry })
-            .map_err(|error| NotSaved { invitation, error })
+    /// [`NotCancelled`]: try again.
+    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<(), NotCancelled<T::Error>> {
+        let change = InvitationChange::Cancelled { flows: &self.flows, expiry: self.expiry };
+        store.commit(change).map_err(|error| NotCancelled { cancellation: self, error })
     }
 }
 
-/// A card that changes nothing. Its `Debug` shows only the cause.
-#[derive(Error)]
-#[error("reply card refused")]
-pub struct RefusedCard {
-    /// The invitation, as it was.
-    pub invitation: IssuedInvitation,
+/// A cancellation that the store did not save. Its `Debug` shows only the error.
+pub struct NotCancelled<E> {
+    /// To be committed again.
+    pub cancellation: Cancellation,
     /// The cause.
-    #[source]
-    pub cause: CardRefusal,
+    pub error: E,
 }
 
-impl fmt::Debug for RefusedCard {
+impl<E: fmt::Debug> fmt::Debug for NotCancelled<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RefusedCard").field("cause", &self.cause).finish_non_exhaustive()
+        f.debug_struct("NotCancelled").field("error", &self.error).finish_non_exhaustive()
     }
 }
 
-/// A scan that the store did not save. Its `Debug` shows only the error.
-pub struct NotSaved<E> {
-    /// The invitation, as it was before the scan.
+/// What is left of an invitation while its keys are in the handshake.
+struct WithoutKeys {
+    invitation: Invitation,
+    random: InviterRandom,
+    card: Option<ReplyCard>,
+}
+
+impl WithoutKeys {
+    fn with(self, keys: InvitationKeys) -> IssuedInvitation {
+        let Self { invitation, random, card } = self;
+        IssuedInvitation { invitation, random, keys: Box::new(keys), card }
+    }
+}
+
+/// A reply that opens a session, not saved yet. It shows neither of them.
+#[must_use = "without `commit` there is no session"]
+pub struct AcceptedReply {
+    session: NewAcceptance,
+    rest: WithoutKeys,
+}
+
+impl AcceptedReply {
+    /// Saves the session and the first message, then releases them. The invitation
+    /// ends here: the transaction does the deletions of SW-138.
+    ///
+    /// # Errors
+    ///
+    /// [`Unaccepted`] with the error of the store, and the invitation as it was.
+    pub fn commit<T: SessionStore>(
+        self,
+        store: &mut T,
+    ) -> Result<(Session, Plaintext), Unaccepted<T::Error>> {
+        let Self { session, rest } = self;
+        session.commit(store).map_err(|NotAccepted { keys, error }| Unaccepted {
+            invitation: rest.with(keys),
+            error,
+        })
+    }
+}
+
+/// An invitation that opened no session, and why. It is still good. Its `Debug` shows
+/// only the cause.
+pub struct Unaccepted<E> {
+    /// The invitation, as it was.
     pub invitation: IssuedInvitation,
     /// The cause.
     pub error: E,
 }
 
-impl<E: fmt::Debug> fmt::Debug for NotSaved<E> {
+impl<E: fmt::Debug> fmt::Debug for Unaccepted<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NotSaved").field("error", &self.error).finish_non_exhaustive()
+        f.debug_struct("Unaccepted").field("error", &self.error).finish_non_exhaustive()
     }
 }

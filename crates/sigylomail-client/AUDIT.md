@@ -1,6 +1,6 @@
 # Audit checklist: `sigylomail-client`
 
-Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §7.2, [RFC 0003](../../rfcs/0003-e2e-session.md) and [RFC 0002](../../rfcs/0002-workspace.md), §6.4. For now this crate holds the invitation, up to the verified block, and the end-to-end session.
+Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §7.2, [RFC 0003](../../rfcs/0003-e2e-session.md) and [RFC 0002](../../rfcs/0002-workspace.md), §6.4. For now this crate holds the invitation, up to the session it opens, and the end-to-end session.
 
 **The ratchet is our own. It has not been audited, no published proof covers it, and it is not ready to protect real people. Before any real use it needs a review by an external cryptographer**, starting from the questions in §13 of RFC 0003. This page is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
@@ -29,17 +29,25 @@ Tests without a path are in `src/`, next to the code or in the `tests.rs` of `ap
 |---|---|---|
 | ✅ | Every bit of an invitation and of a card counts. Another length is refused before anything is computed, and of all versions and flags only those of the specification pass (SW-130, SW-139, SW-141, trap A01) | `every_bit_of_an_invitation_matters`, `every_bit_of_a_card_matters_and_a_refused_card_changes_nothing`, `a_code_of_another_length_is_refused_before_any_work`, `of_256_*` |
 | ✅ | The days hold at both ends of the calendar, without overflow (SW-130, SW-132) | `expiry.rs`, `an_expiry_day_at_the_ends_of_the_calendar_neither_passes_nor_overflows`, `one_day_outside_the_window_nothing_is_opened_and_nothing_is_verified` |
-| ✅ | `auth_hash` is computed over the raw bytes, and a block is parsed only if it matches. Every bit of `ra ‖ block` counts (SW-050, SW-130) | `every_bit_of_the_random_and_of_the_block_matters`, `a_malformed_block_is_judged_only_once_it_is_authentic` |
+| ✅ | `auth_hash` is computed over the raw bytes, and a block is parsed only if it matches. Every bit of `ra ‖ block` counts, and before the match nothing is drawn (SW-050, SW-130) | `every_bit_of_the_random_and_of_the_block_matters`, `a_malformed_block_is_judged_only_once_it_is_authentic`, `an_auth_hash_that_differs_in_any_bit_is_not_the_one_of_the_block` |
 | ✅ | The marker is told by its length and bytes, before any hash, and changes nothing (SW-147, SW-148) | `a_marker_with_another_bit_or_length_is_no_marker`, `the_marker_is_a_notice_and_the_block_is_still_accepted_afterwards` |
 | ✅ | A code in person, and its card, come only from the camera. The caller says where a code comes from, and is believed (SW-139) | `an_in_person_invitation_is_taken_only_from_the_camera`, `a_card_that_does_not_come_from_the_camera_is_refused` |
-| ✅ | There is no card before the keys are saved, and a second scan shows the same one. A store that fails, or a corrupt record, never leads to new keys (SW-140) | `a_second_scan_finds_the_same_keys_and_draws_nothing`, `a_store_that_fails_or_a_corrupt_record_never_leads_to_a_new_card`; `compile_fail` examples of `invitation` |
+| ✅ | Nobody sees an invitation or a card before it is saved, and a second scan shows the same card. A store that fails, or a corrupt record, never leads to new keys (SW-140) | `an_issued_invitation_is_already_saved_as_it_is`, `an_invitation_or_a_card_that_is_not_saved_is_not_shown`, `a_second_scan_finds_the_same_keys_and_draws_nothing`, `a_store_that_fails_or_a_corrupt_record_never_leads_to_a_new_card`; `compile_fail` examples of `invitation` |
+| ✅ | A saved card that is not that of the saved keys, or a remote record with a card, is corrupt (SW-139, SW-140) | `a_saved_card_that_is_not_the_one_of_the_saved_keys_is_corrupt`, `a_remote_record_with_a_card_is_corrupt` |
 | ✅ | The same `inv` with other fields does not replace the first invitation, and an answered one is not prepared again (SW-132) | `a_known_secret_with_any_other_field_changed_conflicts_and_changes_nothing`, `an_answered_invitation_is_never_prepared_again` |
-| ✅ | In person no reply gets the secret of the handshake before the card is saved, nor with other keys than those of the card (SW-141, trap D18) | `before_a_card_no_reply_gets_a_secret`, `a_reply_with_other_keys_than_those_of_the_card_gets_no_secret`, `the_secret_in_person_is_not_the_one_of_the_invitation` |
-| ✅ | A different valid card ends the invitation, in either order, and only `pinv` and the expiry day are left to the store (SW-141) | `a_different_valid_card_ends_the_invitation_in_either_order`, `a_cancellation_leaves_only_the_secret_of_the_flows_and_the_expiry_day` |
+| ✅ | In person no reply is accepted before the card is saved, nor with other keys than those of the card, nor without `conf` (SW-141, trap D18) | `before_a_card_no_reply_is_accepted_whatever_it_is`, `a_reply_with_other_keys_than_those_of_the_card_is_refused_before_the_handshake`, `a_reply_made_without_the_secret_of_the_card_is_refused` |
+| ✅ | The card is checked on the same bytes that open the session: a genuine reply makes no other envelope acceptable (SW-141) | `a_genuine_reply_makes_no_envelope_of_somebody_else_acceptable`; *crypto*, `in_person_whoever_has_only_the_code_opens_no_session` |
+| ✅ | The secret of the handshake does not come out of the module | `compile_fail` examples of `invitation` |
+| ✅ | A refused reply, a library that fails or a failed save consume neither the invitation nor the replier (SW-125, SW-132) | `a_reply_with_a_bit_changed_is_refused_and_the_genuine_one_then_accepted`, `a_library_that_fails_costs_neither_the_replier_nor_the_invitation`, `a_session_that_the_inviter_does_not_save_gives_the_invitation_back`, `a_session_that_the_replier_does_not_save_is_answered_again_from_the_store` |
+| ✅ | From the second day after the expiry day neither cards nor replies are taken (SW-132) | `an_invitation_that_is_over_takes_neither_cards_nor_replies` |
+| ✅ | A different valid card ends the invitation, in either order, and only `pinv` and the expiry day are left to the store. If the save fails, what comes back can only be saved again (SW-141) | `a_different_valid_card_ends_the_invitation_in_either_order`, `a_cancellation_leaves_only_the_secret_of_the_flows_and_the_expiry_day`, `a_cancellation_that_is_not_saved_can_be_committed_until_it_is` |
+| ⚠️ | A crash before the cancellation is saved leaves the invitation in the store: after the restart the first card is valid until a different one is scanned again (SW-141) | `inviter.rs` |
 | ✅ | The safety code has the 60 digits of the specification, and a suite that fails gives none (SW-133) | `safety.rs`, `a_suite_that_fails_gives_no_safety_code`; *crypto*, `invitation_vectors.rs` |
 | 👁 | `auth_hash`, the digest of a card, whole cards and whole invitations are compared with `subtle`. The checksums are not: they only find reading errors | `values.rs`, `card.rs`, `offered.rs`, `codes.rs` |
 | ⚠️ | Nothing deletes the keys when the days end: `is_over` only says that it is time. Deleting them, and keeping them and `conf` out of a backup, is up to the client, still to be written (SW-132, SW-142) | `inviter.rs` |
-| ⚠️ | Accepting the reply, the pending contact, deposits and notices are not written (SW-138, SW-143 to SW-148) | |
+| ⚠️ | **The session comes out bare.** Nothing holds back a remote contact before the safety code is compared, so until the pending contact is written the session must not be used for remote contacts (SW-143) | `inviter.rs`, `replier.rs` |
+| ⚠️ | The transaction that saves the session gets `flow_seed`, but neither `ra` nor `oob_secret`, which the roots of the flows also need (RFC 0001, §7.2) | `machine.rs` |
+| ⚠️ | The deletions of SW-138 and SW-142 are up to the store, still to be written. The pending contact, the deposits and the notices are not written either (SW-143 to SW-148) | |
 | ✅ | The keys of an invitation in memory open a single session: `accept` takes them, a refusal or a failed save gives them back, a `commit` ends them (SW-125) | `an_invitation_consumed_by_a_commit_opens_no_second_session`; `compile_fail` example of `session` |
 | 👁 | A `NewAcceptance` dropped without `commit` loses the keys in memory, not the saved ones | `machine.rs` |
 
@@ -73,7 +81,7 @@ Tests without a path are in `src/`, next to the code or in the `tests.rs` of `ap
 |---|---|---|
 | ✅ | Secrets have no `Clone` and no `==`, and `Debug` does not show them | `debug_output_never_shows_a_secret`, `debug_output_never_shows_a_secret_of_an_invitation`, `debug_output_shows_neither_codes_nor_keys` and, for every secret type, saved form, key pair, session and state of an invitation, the `Lacks` examples of `session` and `invitation` |
 | 👁 | Secrets live on the heap and are wiped on drop. The buffer of a saved form is measured first, so it never grows (trap R06) | `values.rs`, `codec.rs` |
-| 👁 | Every operation works on a copy of the whole state, secrets included, through a trait private to the crate. The copy that loses is wiped | `values.rs` |
+| 👁 | Every operation works on a copy of the whole state, secrets included, through a trait private to the crate. The copy that loses is wiped. The handshake of the replier gets a copy of its keys in the same way | `values.rs` |
 | ⚠️ | Building a secret takes its bytes by value: copies may remain on the stack. The same goes for reading a saved form | `values.rs`, `codec.rs` |
 | ⚠️ | No test observes the wiping: that would require reading freed memory, that is, `unsafe` | |
 
@@ -83,7 +91,7 @@ Tests without a path are in `src/`, next to the code or in the `tests.rs` of `ap
 - **All the limits of RFC 0003, §12, apply.**
 - **Constant time has not been measured.**
 - **The day and the random generator are trusted.** The caller provides both.
-- **`VerifiedBlock::assume_verified` believes its caller.** In this crate `Replier::verify` calls it after the checks of SW-130, and `Session::accept` on the inviter's own block. It is public: anyone else can call it without those checks.
+- **`VerifiedBlock::assume_verified` believes its caller.** In this crate only `Replier::reply` calls it, after the checks of SW-130. It is public: anyone else can call it without them.
 - **The Quint model that RFC 0003 mentions is not in the repository yet,** and nothing compares it with this code.
 
 ## Dependencies

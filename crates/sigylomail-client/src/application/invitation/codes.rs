@@ -15,7 +15,7 @@ use crate::core::{
     session::{
         codec::join_secret,
         outcome::SuiteFailure,
-        values::{AuthHash, OobSecret, TranscriptHash},
+        values::{AuthHash, DhPublic, OobSecret, TranscriptHash},
     },
 };
 
@@ -80,6 +80,16 @@ impl ReplyCard {
     ) -> Box<Zeroizing<[u8; REPLY_CARD_LEN]>> {
         let head = self.head();
         join_secret(&[head.as_slice(), &suite.card_checksum(&head, auth)])
+    }
+
+    /// Whether its hash is that of these two keys, in constant time.
+    pub(super) fn is_of(
+        &self,
+        suite: &impl InvitationSchedule,
+        identity: &DhPublic,
+        ephemeral: &DhPublic,
+    ) -> bool {
+        self.digest.matches(&suite.card_digest(identity, ephemeral))
     }
 }
 

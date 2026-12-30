@@ -8,7 +8,7 @@ use crate::core::session::{
     layout::BLOCK_LEN,
     outcome::CorruptRecord,
     record::Record,
-    values::{DhPublic, DhSecret, KemSeed},
+    values::{DhPublic, DhSecret, Duplicate, KemSeed},
 };
 
 /// Stage one of the replier: `IK_B` and `EK_B`, before the block. In person they
@@ -66,6 +66,13 @@ impl ReplierKeys {
     pub(crate) fn read(reader: &mut Reader<'_>) -> Option<Self> {
         let mut pair = || Some((DhSecret::new(reader.secret()?), DhPublic::new(*reader.take()?)));
         Some(Self { identity: pair()?, ephemeral: pair()? })
+    }
+}
+
+impl Duplicate for ReplierKeys {
+    fn duplicate(&self) -> Self {
+        let pair = |(secret, public): &(DhSecret, DhPublic)| (secret.duplicate(), public.clone());
+        Self { identity: pair(&self.identity), ephemeral: pair(&self.ephemeral) }
     }
 }
 

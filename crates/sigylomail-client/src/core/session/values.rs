@@ -9,9 +9,10 @@ use super::{
     layout::{KEM_CIPHERTEXT_LEN, KEM_FIELD_LEN, KEM_PUBLIC_LEN, KEM_SEED_LEN, PLAINTEXT_LEN},
 };
 
-/// A copy that somebody asked for by name. It is private to this crate: only a
-/// session makes one, to work on a candidate state and leave itself unchanged
-/// (SW-121). Outside, secrets have no copies.
+/// A copy that somebody asked for by name. It is private to this crate: a session
+/// makes one to work on a candidate state and leave itself unchanged (SW-121), and a
+/// replier one of its keys, to have them back if the handshake fails. Outside, secrets
+/// have no copies.
 pub trait Duplicate {
     /// The copy.
     fn duplicate(&self) -> Self;

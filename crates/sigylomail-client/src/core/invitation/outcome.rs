@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::core::session::outcome::{ReceiveError, ReplyError};
+
 /// The bytes are not an invitation of this version. It does not say why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("malformed invitation")]
@@ -20,6 +22,9 @@ pub struct InvalidExpiry;
 /// Why a scanned card changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum CardRefusal {
+    /// The day after the expiry day has ended (SW-132).
+    #[error("the invitation is over")]
+    Over,
     /// A remote invitation has no card.
     #[error("the invitation is remote")]
     Remote,
@@ -31,18 +36,24 @@ pub enum CardRefusal {
     Malformed,
 }
 
-/// Why a reply does not get the secret of the handshake (SW-141).
+/// Why a reply opens no session. The invitation is not consumed (SW-132).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum RefusedReply {
+    /// The day after the expiry day has ended (SW-132).
+    #[error("the invitation is over")]
+    Over,
     /// In person, no reply is accepted before the card.
     #[error("no reply card scanned yet")]
     NoCardYet,
     /// `IK_B` and `EK_B` are not those of the card.
     #[error("the keys are not those of the reply card")]
     NotTheCard,
-    /// The envelope is not of step 0.
+    /// Not an envelope, or not of step 0.
     #[error("not a reply to an invitation")]
     NotAReply,
+    /// The handshake failed: whoever wrote it does not have the secrets.
+    #[error(transparent)]
+    Handshake(#[from] ReceiveError),
 }
 
 /// Why the replier does not take an invitation.
@@ -72,4 +83,8 @@ pub enum RefusedOffer {
     /// `auth_hash` does not match (SW-130).
     #[error("offer not authentic")]
     NotAuthentic,
+    /// The block is that of the invitation, but the handshake refuses its keys, or a
+    /// library failed.
+    #[error(transparent)]
+    Handshake(#[from] ReplyError),
 }

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use rand_core::CryptoRng;
 use sigylowire_core::SlotDay;
 use thiserror::Error;
@@ -7,7 +9,7 @@ use super::ports::{InvitationChange, InvitationSchedule, InvitationStore, Known}
 use crate::{
     application::{
         draw,
-        session::{DiffieHellman, ReplierKeys},
+        session::{DiffieHellman, NewReply, ReplierKeys, Session, SessionStore, SessionSuite},
     },
     core::{
         invitation::{
@@ -20,10 +22,11 @@ use crate::{
         session::{
             block::{PublicBlock, VerifiedBlock},
             codec::{Kind, Reader, part, save},
+            envelope::Envelope,
             layout::BLOCK_LEN,
             outcome::CorruptRecord,
             record::Record,
-            values::OobSecret,
+            values::{Duplicate, Plaintext},
         },
     },
 };
@@ -80,14 +83,14 @@ impl ReceivedInvitation {
             None => {}
             Some(Known::Answered) => return Ok(Preparation::Answered),
             Some(Known::Prepared(record)) => {
-                let saved = Replier::import(&record)?;
+                let saved = Replier::import(suite, &record)?;
                 if !saved.invitation.matches(&invitation) {
                     return Err(PrepareError::Conflicting);
                 }
                 return Ok(Preparation::Ready(saved));
             }
         }
-        let keys = ReplierKeys::generate(suite, rng);
+        let keys = Box::new(ReplierKeys::generate(suite, rng));
         let card = (invitation.mode == Mode::InPerson).then(|| ReplyCard {
             secret: CardSecret::new(draw(rng)),
             digest: suite.card_digest(keys.identity(), keys.ephemeral()),
@@ -126,7 +129,8 @@ pub enum PrepareError<E> {
 /// The replier with its keys saved, until it has a block.
 pub struct Replier {
     invitation: Invitation,
-    keys: ReplierKeys,
+    /// Boxed, because a refusal gives the whole replier back.
+    keys: Box<ReplierKeys>,
     /// In person, always. If remote, never.
     card: Option<ReplyCard>,
 }
@@ -142,25 +146,64 @@ impl Replier {
         self.card.as_ref().map(|card| card.encode(suite, &self.invitation.auth))
     }
 
-    /// Judges one message read in `inv/A`. The order is: days, length, marker,
-    /// `auth_hash` over the raw bytes and in constant time, and only then the block
-    /// (SW-130, SW-147).
+    /// Answers one message read in `inv/A`. The order is: days, length, marker,
+    /// `auth_hash` over the raw bytes and in constant time, then the block and its keys
+    /// (SW-130, SW-147). The handshake is with the keys of the card.
+    ///
+    /// The session comes out as it is. For now the caller must keep a remote contact
+    /// pending until the safety code is compared, and `first` must be filler (SW-143):
+    /// the type that enforces it comes with the next slice.
+    ///
+    /// Draws nothing before `auth_hash` matches, then what
+    /// [`Session::reply`](crate::session::Session::reply) draws.
     ///
     /// # Errors
     ///
-    /// [`RefusedOffer`]. No field of the block has been used.
-    pub fn verify(
+    /// [`Unanswered`], with the replier unchanged.
+    pub fn reply<S: InvitationSchedule + SessionSuite>(
+        self,
+        suite: &S,
+        message: &[u8],
+        first: &Plaintext,
+        today: SlotDay,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Answer, Unanswered> {
+        match self.answer(suite, message, first, today, rng) {
+            Ok(Some(reply)) => Ok(Answer::Reply(UnsavedReply(Box::new(reply)))),
+            Ok(None) => Ok(Answer::Used(self)),
+            Err(cause) => Err(Unanswered { replier: self, cause }),
+        }
+    }
+
+    /// The reply, or `None` to the used marker.
+    fn answer<S: InvitationSchedule + SessionSuite>(
+        &self,
+        suite: &S,
+        message: &[u8],
+        first: &Plaintext,
+        today: SlotDay,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Option<NewReply>, RefusedOffer> {
+        let Some(block) = self.verify(suite, message, today)? else { return Ok(None) };
+        let oob = self.invitation.oob_secret(suite, self.card.as_ref());
+        // The handshake consumes the keys even when it fails: it gets a copy.
+        let keys = self.keys.duplicate();
+        Ok(Some(Session::reply(suite, keys, &block, oob, first, today, rng)?))
+    }
+
+    /// The block of this invitation, or `None` for the used marker.
+    fn verify(
         &self,
         suite: &impl InvitationSchedule,
         message: &[u8],
         today: SlotDay,
-    ) -> Result<Found, RefusedOffer> {
+    ) -> Result<Option<VerifiedBlock>, RefusedOffer> {
         let Invitation { mode, expiry, auth, .. } = &self.invitation;
         if !expiry.admits(today) {
             return Err(RefusedOffer::OutOfDays);
         }
         if message == USED_MARKER {
-            return Ok(Found::Used);
+            return Ok(None);
         }
         let message: &[u8; OFFER_LEN] = message.try_into().map_err(|_| RefusedOffer::Malformed)?;
         let random = InviterRandom::new(Zeroizing::new(part::<0, 32, OFFER_LEN>(message)));
@@ -170,13 +213,7 @@ impl Replier {
             return Err(RefusedOffer::NotAuthentic);
         }
         let block = PublicBlock::parse(&block).map_err(|_| RefusedOffer::Malformed)?;
-        Ok(Found::Block { block: VerifiedBlock::assume_verified(block, found), random })
-    }
-
-    /// `oob_secret`: `inv` if remote, mixed with `conf` in person.
-    #[must_use]
-    pub fn secret(&self, suite: &impl InvitationSchedule) -> OobSecret {
-        self.invitation.oob_secret(suite, self.card.as_ref())
+        Ok(Some(VerifiedBlock::assume_verified(block, found)))
     }
 
     /// The form to save.
@@ -195,14 +232,22 @@ impl Replier {
     ///
     /// # Errors
     ///
-    /// [`CorruptRecord`] if this version did not write it.
-    pub fn import(record: &Record) -> Result<Self, CorruptRecord> {
-        Reader::whole(record, Kind::PreparedReplier, Self::read).ok_or(CorruptRecord)
+    /// [`CorruptRecord`] if this version did not write it, or if the card is not that
+    /// of the saved keys: the inviter would refuse the reply.
+    pub fn import(suite: &impl InvitationSchedule, record: &Record) -> Result<Self, CorruptRecord> {
+        Reader::whole(record, Kind::PreparedReplier, Self::read)
+            .filter(|replier| replier.has_its_card(suite))
+            .ok_or(CorruptRecord)
+    }
+
+    fn has_its_card(&self, suite: &impl InvitationSchedule) -> bool {
+        let (identity, ephemeral) = (self.keys.identity(), self.keys.ephemeral());
+        self.card.as_ref().is_none_or(|card| card.is_of(suite, identity, ephemeral))
     }
 
     fn read(reader: &mut Reader<'_>) -> Option<Self> {
         let invitation = Invitation::read(reader.take()?)?;
-        let keys = ReplierKeys::read(reader)?;
+        let keys = Box::new(ReplierKeys::read(reader)?);
         let card = match invitation.mode {
             Mode::InPerson => Some(ReplyCard::read(reader.take()?)?),
             Mode::Remote => None,
@@ -211,16 +256,45 @@ impl Replier {
     }
 }
 
-/// What a message in `inv/A` turned out to be.
-#[derive(Debug)]
-pub enum Found {
+/// What came of a message in `inv/A`.
+#[must_use = "the replier or its reply is in it"]
+pub enum Answer {
     /// The used marker. It is only a notice, and changes nothing (SW-148).
-    Used,
-    /// The block of this invitation.
-    Block {
-        /// What the handshake accepts.
-        block: VerifiedBlock,
-        /// `ra`.
-        random: InviterRandom,
-    },
+    Used(Replier),
+    /// The block of this invitation, and the reply to it.
+    Reply(UnsavedReply),
+}
+
+/// The single reply to an invitation (SW-132), not saved yet. It does not show it.
+#[must_use = "without `commit` there is no session"]
+pub struct UnsavedReply(Box<NewReply>);
+
+impl UnsavedReply {
+    /// Saves the session and its first envelope, then releases them. The transaction
+    /// deletes the keys, after which the store knows the invitation as answered.
+    ///
+    /// # Errors
+    ///
+    /// That of the store: nothing was saved. The keys in memory are gone, and the
+    /// [`Replier`] is read again from the store.
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error> {
+        self.0.commit(store)
+    }
+}
+
+/// A message that got no reply, and why. Its `Debug` shows only the cause.
+#[derive(Error)]
+#[error("no reply")]
+pub struct Unanswered {
+    /// The replier, as it was.
+    pub replier: Replier,
+    /// The cause.
+    #[source]
+    pub cause: RefusedOffer,
+}
+
+impl fmt::Debug for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Unanswered").field("cause", &self.cause).finish_non_exhaustive()
+    }
 }

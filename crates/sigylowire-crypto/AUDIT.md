@@ -61,7 +61,8 @@ The rules are in `sigylomail-client`. Here is only the port `InvitationSchedule`
 |---|---|---|
 | ✅ | Labels, order and lengths of the digests and derivations are those of RFC 0001, §7.2, checked against an implementation in Python written from the text | `tests/invitation_vectors.rs` |
 | ✅ | The checksum of a card depends on the `auth_hash` of its invitation (SW-141) | `a_card_does_not_pass_for_another_invitation` |
-| ✅ | With real keys, an invitation in person goes from the code to the verified block | `an_invitation_in_person_reaches_a_verified_block` |
+| ✅ | With real cryptography, in both modes, an invitation leads both sides to the same session and the same safety code | `an_invitation_leads_both_sides_to_the_same_session_in_both_modes` |
+| ✅ | In person, whoever has only the code opens no session, not even with the public keys of the card (SW-141) | `in_person_whoever_has_only_the_code_opens_no_session` |
 | 👁 | An error of `hkdf` becomes `SuiteFailure`: no safety code from bytes that were not derived | `invitation.rs` |
 
 ## Memory

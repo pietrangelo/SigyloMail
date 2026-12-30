@@ -7,14 +7,18 @@ mod support;
 
 use std::convert::Infallible;
 
+use rand_core::CryptoRng;
 use sigylomail_client::{
     invitation::{
-        CardDigest, CardSecret, Found, Invitation, InvitationChange, InvitationFlowSecret,
+        Answer, CardDigest, CardSecret, Invitation, InvitationChange, InvitationFlowSecret,
         InvitationSchedule, InvitationSecret, InvitationStore, InviterRandom, IssuedInvitation,
-        Known, MalformedCard, Mode, Preparation, ReceivedInvitation, ReplyCard, SafetyCode,
-        Scanned, Source,
+        Known, MalformedCard, Mode, Preparation, ReceivedInvitation, RefusedReply, Replier,
+        ReplyCard, SafetyCode, Scanned, Source,
     },
-    session::{AuthHash, DhPublic, TranscriptHash},
+    session::{
+        AuthHash, Change, DhPublic, Envelope, Plaintext, ReceiveError, Refusal, Role, Session,
+        SessionStore, TranscriptHash,
+    },
 };
 use sigylowire_core::SlotDay;
 use sigylowire_crypto::ClientSuite;
@@ -140,26 +144,74 @@ impl InvitationStore for Disk {
     }
 }
 
-/// SW-130, SW-140, SW-141 with real keys, from the code to the verified block.
-#[test]
-fn an_invitation_in_person_reaches_a_verified_block() {
-    let (today, mut rng) = (SlotDay::new(20_000), rng());
+impl SessionStore for Disk {
+    type Error = Infallible;
+
+    fn commit(&mut self, _: Change<'_>) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+const TODAY: SlotDay = SlotDay::new(20_000);
+
+fn first() -> Plaintext {
+    Plaintext::new(Zeroizing::new([0x42; 4_096]))
+}
+
+fn issued(mode: Mode, rng: &mut impl CryptoRng) -> IssuedInvitation {
     let expiry = SlotDay::new(EXPIRY);
-    let new = IssuedInvitation::issue(&ClientSuite, Mode::InPerson, expiry, today, &mut rng).ok();
-    let issued = new.unwrap().commit(&mut Disk).unwrap();
-    let code = issued.invitation().encode(&ClientSuite);
-    let opened = ReceivedInvitation::open(&ClientSuite, &code[..], Source::Camera, today).ok();
-    let prepared = opened.unwrap().prepare(&ClientSuite, &mut Disk, &mut rng);
+    IssuedInvitation::issue(&ClientSuite, &mut Disk, mode, expiry, TODAY, rng)
+        .unwrap_or_else(|error| panic!("a valid invitation was not issued: {error}"))
+}
+
+/// A replier that reads this code from the camera.
+fn prepared(code: &[u8], rng: &mut impl CryptoRng) -> Replier {
+    let opened = ReceivedInvitation::open(&ClientSuite, code, Source::Camera, TODAY).ok();
+    let prepared = opened.unwrap().prepare(&ClientSuite, &mut Disk, rng);
     let Ok(Preparation::Ready(replier)) = prepared else {
         panic!("a new invitation was not prepared")
     };
-    let card = replier.card(&ClientSuite).unwrap();
-    let Ok(Scanned::First(scan)) = issued.scan(&ClientSuite, &card[..], Source::Camera) else {
-        panic!("the genuine card was not taken")
-    };
-    let issued = scan.commit(&mut Disk).unwrap();
-    let found = replier.verify(&ClientSuite, &issued.offer()[..], today);
-    assert!(matches!(found, Ok(Found::Block { .. })));
+    replier
+}
+
+fn scanned(issued: IssuedInvitation, card: &[u8]) -> IssuedInvitation {
+    match issued.scan(&ClientSuite, &mut Disk, card, Source::Camera, TODAY) {
+        Ok(Scanned::Ready(issued)) => issued,
+        _ => panic!("the genuine card was not taken"),
+    }
+}
+
+fn reply(replier: Replier, offer: &[u8], rng: &mut impl CryptoRng) -> (Session, Envelope) {
+    match replier.reply(&ClientSuite, offer, &first(), TODAY, rng) {
+        Ok(Answer::Reply(reply)) => reply.commit(&mut Disk).unwrap(),
+        Ok(Answer::Used(_)) => panic!("an offer was taken for the marker"),
+        Err(error) => panic!("no reply to a genuine offer: {error:?}"),
+    }
+}
+
+/// SW-130, SW-133, SW-140, SW-141 with real cryptography: from the code to one session.
+#[test]
+fn an_invitation_leads_both_sides_to_the_same_session_in_both_modes() {
+    for (name, _, mode) in MODES {
+        let mut rng = rng();
+        let mut alice = issued(mode, &mut rng);
+        let bruno = prepared(&alice.invitation().encode(&ClientSuite)[..], &mut rng);
+        let card = bruno.card(&ClientSuite);
+        assert_eq!(card.is_some(), mode == Mode::InPerson);
+        if let Some(card) = card {
+            alice = scanned(alice, &card[..]);
+        }
+        let (theirs, envelope) = reply(bruno, &alice.offer()[..], &mut rng);
+        let accepted = alice.accept(&ClientSuite, envelope.as_bytes(), TODAY);
+        let accepted = accepted.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let (ours, text) = accepted.commit(&mut Disk).ok().unwrap();
+        assert!(text.as_bytes() == first().as_bytes(), "{name}");
+        assert_eq!((ours.role(), theirs.role()), (Role::Inviter, Role::Replier));
+        assert_eq!(ours.transcript_hash(), theirs.transcript_hash(), "{name}");
+        let [our_code, their_code] = [&ours, &theirs]
+            .map(|session| SafetyCode::of(&ClientSuite, session.transcript_hash()).unwrap());
+        assert_eq!(our_code, their_code, "{name}");
+    }
 }
 
 mod adversary {
@@ -173,6 +225,28 @@ mod adversary {
             |mode| ReplyCard::parse(&ClientSuite, vectors.bytes("card"), &auth(&vectors, mode));
         assert!(read("in_person").is_ok());
         assert_eq!(read("remote").err(), Some(MalformedCard));
+    }
+
+    /// SW-141 with real cryptography. Mallory has read the code, and finds the genuine
+    /// reply: her own is refused, also with the keys of the card in it.
+    #[test]
+    fn in_person_whoever_has_only_the_code_opens_no_session() {
+        let mut rng = rng();
+        let alice = issued(Mode::InPerson, &mut rng);
+        let code = alice.invitation().encode(&ClientSuite);
+        let [bruno, mallory] = [(); 2].map(|()| prepared(&code[..], &mut rng));
+        let alice = scanned(alice, &bruno.card(&ClientSuite).unwrap()[..]);
+        let (_, genuine) = reply(bruno, &alice.offer()[..], &mut rng);
+        let (_, hers) = reply(mallory, &alice.offer()[..], &mut rng);
+        // Bytes 80 to 144 are `IK_B` and `EK_B`.
+        let (genuine, hers) = (genuine.as_bytes(), hers.as_bytes());
+        let spliced = [&hers[..80], &genuine[80..144], &hers[144..]].concat();
+        let refused = alice.accept(&ClientSuite, &hers[..], TODAY).err().unwrap();
+        assert_eq!(refused.error, RefusedReply::NotTheCard);
+        let refused = refused.invitation.accept(&ClientSuite, &spliced, TODAY).err().unwrap();
+        let diverged = ReceiveError::Refused(Refusal::Diverged);
+        assert_eq!(refused.error, RefusedReply::Handshake(diverged));
+        assert!(refused.invitation.accept(&ClientSuite, &genuine[..], TODAY).is_ok());
     }
 
     /// SW-130 with the real checksum.

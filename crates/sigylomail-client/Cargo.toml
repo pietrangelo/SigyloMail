@@ -1,6 +1,6 @@
 [package]
 name = "sigylomail-client"
-description = "SigyloMail client domain. For now the invitation, up to the verified block, and the end-to-end session: handshake and hybrid ratchet. No I/O, no cryptographic primitives."
+description = "SigyloMail client domain. For now the invitation, up to the session it opens, and the end-to-end session: handshake and hybrid ratchet. No I/O, no cryptographic primitives."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

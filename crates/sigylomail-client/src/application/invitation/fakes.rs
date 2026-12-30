@@ -16,9 +16,11 @@ use super::{
     InvitationSecret, InvitationStore, InviterRandom, Known,
 };
 use crate::application::session::{
-    AuthHash, DhPublic, DhSecret, DhShared, DiffieHellman, InvalidKemPublic, KemCiphertext,
-    KemPublic, KemSeed, KemShared, NonContributory, OobSecret, Record, SessionKem, SuiteFailure,
-    TranscriptHash,
+    AuthHash, ChainKey, DhPublic, DhSecret, DhShared, DiffieHellman, Envelope, EnvelopeKeys,
+    FlowSeed, Fresh, FreshRandom, HandshakeSecrets, InvalidKemPublic, KemCiphertext, KemField,
+    KemPublic, KemSeed, KemShared, MessageCipher, MessageKey, NonContributory, OobSecret,
+    OpenError, Plaintext, PublicBlock, Record, RootContext, RootKey, RootSecrets, SessionKem,
+    SessionKeySchedule, StepDigest, SuiteFailure, Tag, TranscriptHash,
     fakes::{FakeSuite, Key, toy},
 };
 
@@ -62,10 +64,11 @@ pub enum Call {
     SafetyBytes,
 }
 
-/// A suite that writes down every use of [`InvitationSchedule`].
+/// A suite that writes down every use of [`InvitationSchedule`]. For the ports of the
+/// session it is a [`FakeSuite`].
 #[derive(Default)]
 pub struct FakeSchedule {
-    keys: FakeSuite,
+    pub session: FakeSuite,
     calls: RefCell<Vec<Call>>,
     /// The derivation that can fail does.
     pub broken: Cell<bool>,
@@ -127,21 +130,21 @@ impl InvitationSchedule for FakeSchedule {
 
 impl DiffieHellman for FakeSchedule {
     fn generate_dh(&self, rng: &mut impl CryptoRng) -> (DhSecret, DhPublic) {
-        self.keys.generate_dh(rng)
+        self.session.generate_dh(rng)
     }
 
     fn agree(&self, ours: &DhSecret, theirs: &DhPublic) -> Result<DhShared, NonContributory> {
-        self.keys.agree(ours, theirs)
+        self.session.agree(ours, theirs)
     }
 }
 
 impl SessionKem for FakeSchedule {
     fn generate_kem(&self, rng: &mut impl CryptoRng) -> (KemSeed, KemPublic) {
-        self.keys.generate_kem(rng)
+        self.session.generate_kem(rng)
     }
 
     fn check(&self, key: &KemPublic) -> Result<(), InvalidKemPublic> {
-        self.keys.check(key)
+        self.session.check(key)
     }
 
     fn encapsulate(
@@ -149,11 +152,77 @@ impl SessionKem for FakeSchedule {
         to: &KemPublic,
         rng: &mut impl CryptoRng,
     ) -> Result<(KemCiphertext, KemShared), InvalidKemPublic> {
-        self.keys.encapsulate(to, rng)
+        self.session.encapsulate(to, rng)
     }
 
     fn decapsulate(&self, seed: &KemSeed, ciphertext: &KemCiphertext) -> KemShared {
-        self.keys.decapsulate(seed, ciphertext)
+        self.session.decapsulate(seed, ciphertext)
+    }
+}
+
+impl SessionKeySchedule for FakeSchedule {
+    fn transcript(&self, auth: &AuthHash, block: &PublicBlock, kem: &KemField) -> TranscriptHash {
+        self.session.transcript(auth, block, kem)
+    }
+
+    fn handshake(
+        &self,
+        oob: &OobSecret,
+        secrets: HandshakeSecrets,
+        th: &TranscriptHash,
+    ) -> Result<(RootKey, FlowSeed), SuiteFailure> {
+        self.session.handshake(oob, secrets, th)
+    }
+
+    fn root(
+        &self,
+        root: &RootKey,
+        secrets: RootSecrets,
+        context: &RootContext<'_>,
+    ) -> Result<(RootKey, ChainKey), SuiteFailure> {
+        self.session.root(root, secrets, context)
+    }
+
+    fn chain(&self, chain: &ChainKey) -> Result<(ChainKey, MessageKey), SuiteFailure> {
+        self.session.chain(chain)
+    }
+
+    fn fresh(
+        &self,
+        key: &MessageKey,
+        rnd: &FreshRandom,
+        plaintext: &Plaintext,
+    ) -> Result<Fresh, SuiteFailure> {
+        self.session.fresh(key, rnd, plaintext)
+    }
+
+    fn envelope_keys(&self, key: MessageKey, fresh: &Fresh) -> Result<EnvelopeKeys, SuiteFailure> {
+        self.session.envelope_keys(key, fresh)
+    }
+
+    fn step_digest(&self, ratchet: &DhPublic, kem: &KemField) -> StepDigest {
+        self.session.step_digest(ratchet, kem)
+    }
+}
+
+impl MessageCipher for FakeSchedule {
+    fn seal(
+        &self,
+        keys: EnvelopeKeys,
+        th: &TranscriptHash,
+        head: &[u8; 1_712],
+        plaintext: &Plaintext,
+    ) -> Result<(Box<[u8; 4_096]>, Tag), SuiteFailure> {
+        self.session.seal(keys, th, head, plaintext)
+    }
+
+    fn open(
+        &self,
+        keys: EnvelopeKeys,
+        th: &TranscriptHash,
+        envelope: &Envelope,
+    ) -> Result<Plaintext, OpenError> {
+        self.session.open(keys, th, envelope)
     }
 }
 
