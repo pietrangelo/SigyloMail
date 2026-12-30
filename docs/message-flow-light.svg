@@ -20,7 +20,7 @@
     .mailbox-t{fill:#116329}
   </style>
   <text class="t" x="16" y="28" font-size="20" font-weight="700">How a message travels</text>
-  <text class="warn" x="16" y="52" font-size="15" font-weight="600">Specified design, not a running system: of this path, only the frame and a request’s layers exist in code.</text>
+  <text class="warn" x="16" y="52" font-size="15" font-weight="600">Specified design, not a running system: the code builds and opens frames, but no node runs yet.</text>
   <text class="t" x="380" y="100" font-size="15" font-weight="600">1. Request: DEPOSIT the encrypted message</text>
   <text class="t" x="380" y="210" font-size="15" font-weight="600">2. Request: FETCH, asked by the recipient</text>
   <text class="t" x="380" y="314" font-size="15" font-weight="600">3. Response to the FETCH, through its SURB</text>
@@ -118,8 +118,8 @@
   <path class="rule" d="M32 568H928"/>
   <rect class="mix" x="33" y="583" width="16" height="16" rx="4"/>
   <text class="mix-t" x="60" y="596.5" font-size="16" font-weight="600">Mix</text>
-  <text class="t" x="196" y="587" font-size="15">The previous and the next node,</text>
-  <text class="t" x="196" y="606" font-size="15">and how long to hold the frame</text>
+  <text class="t" x="196" y="587" font-size="15">The previous and the next node, how long</text>
+  <text class="t" x="196" y="606" font-size="15">to hold the frame, its epoch</text>
   <text class="t" x="560" y="587" font-size="15">The client’s IP address, the command,</text>
   <text class="t" x="560" y="606" font-size="15">the slot, the content</text>
   <path class="rule" d="M32 615H928"/>
