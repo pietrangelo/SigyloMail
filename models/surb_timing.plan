@@ -23,6 +23,34 @@ limit timing latest L10_margin102 steps=12
 limit timing_exact latest L10_margin29 steps=12
 limit timing latest L9_acceptedIsAnswered steps=12
 
+# A request held back. `timing` is the RFC, `timing_cutoff` a proposal: the
+# mailbox stops taking requests of E 240 s after the start of E+1.
+holds timing latest P_honestLeaveBefore240 steps=12
+holds timing corners P_todayAlone780 steps=12
+holds timing earliest P_neverBeforeHonest steps=12
+holds timing_cutoff latest P9_everyNodeAccepts steps=12
+holds timing_cutoff corners P_alone240 steps=12
+holds timing_cutoff corners P_answeredMayBeHonest steps=12
+holds timing_cutoff corners P_firstMixAccepts steps=12
+holds timing_cutoff_exact latest P_exactHonestLeaveBefore60 steps=12
+holds timing_cutoff_exact corners P_exactAlone300 steps=12
+reach timing_cutoff latest W_requestInLastSecond steps=12
+reach timing_cutoff latest W_lastSecondAtGateway steps=12
+reach timing_cutoff corners W_lateRequestAnswered steps=12
+reach timing_cutoff step W_lateRequestRefused steps=12
+# One second less than the exact values.
+limit timing latest L_honestLeaveBefore239 steps=12
+limit timing corners L_todayAlone779 steps=12
+limit timing earliest L_neverBefore719 steps=12
+limit timing_cutoff latest L_alone239 steps=12
+limit timing_cutoff_exact latest L_exactHonestLeaveBefore59 steps=12
+limit timing_cutoff_exact latest L_exactAlone299 steps=12
+# What the cutoff leaves open: a mailbox clock that is behind, a response lost
+# after the first mix, and today, without the cutoff, at the first mix.
+limit timing_cutoff corners L_answeredMayBeHonestAnyClock steps=12
+limit timing_cutoff latest L9_acceptedIsAnswered steps=12
+limit timing latest P_firstMixAccepts steps=12
+
 # The nearest value of each constant that breaks its property.
 mutant m01_tolerance899 latest P9_everyNodeAccepts steps=12
 mutant m02_lead599 latest P9_everyNodeAccepts steps=12
@@ -42,11 +70,29 @@ mutant m15_retry12301 slowest P13_retryBeforeExpiry steps=12
 mutant m03_lead661 earliest P9_earlyMargin60 steps=12
 mutant m10_keys10699 latest P10_margin101 steps=12
 mutant m10_keys10699 latest P10_margin28 steps=12
+mutant m16_cutoff239 latest P9_everyNodeAccepts steps=12
+mutant m17_cutoff241 latest P_alone240 steps=12
+mutant m17_cutoff241 corners P_answeredMayBeHonest steps=12
+mutant m18_cutoff481 latest P_firstMixAccepts steps=12
+mutant m19_exactCutoff241 latest P_exactAlone300 steps=12
+mutant m20_exactLead599 latest P_exactHonestLeaveBefore60 steps=12
+mutant m07_hold121 latest P_honestLeaveBefore240 steps=12
+mutant m04_skew121 corners P_todayAlone780 steps=12
+mutant m21_lead601 earliest P_neverBeforeHonest steps=12
 
 verify timing P9_everyNodeAccepts 10
 verify timing P9_earlyMargin60 10
 verify timing P10_margin101 10
 verify timing_exact P10_margin28 10
+verify timing P_honestLeaveBefore240 6
+verify timing P_todayAlone780 6
+verify timing P_neverBeforeHonest 6
+verify timing_cutoff P9_everyNodeAccepts 10
+verify timing_cutoff P_alone240 6
+verify timing_cutoff P_answeredMayBeHonest 6
+verify timing_cutoff P_firstMixAccepts 6
+verify timing_cutoff_exact P_exactHonestLeaveBefore60 6
+verify timing_cutoff_exact P_exactAlone300 6
 verify retries P13_sevenPendingAtMost 8
 verify retries P13_retryBeforeExpiry 8
 

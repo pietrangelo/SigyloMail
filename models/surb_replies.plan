@@ -13,6 +13,8 @@ reach replies crossing W_lateMiss steps=40
 reach replies crossing W_secondCopy steps=40
 reach replies_last_day midnight W_lateRefused steps=20
 reach replies_last_day midnight W_refused steps=20
+reach replies_last_day midnight W_okAfterRefused steps=20
+reach replies_last_day midnight W_retryAfterLastDay steps=20
 reach replies_last_day honest W_depositWiped
 reach replies honest W_missThenWritten
 reach replies crossing W_allDone
@@ -31,9 +33,7 @@ reach replies crossing W_keysExpired
 reach replies crossing W_ackAfterMidnight
 reach replies fair W_doneDespiteFaults steps=100
 
-# Open in the RFC, or not promised: each is explained next to its definition.
-limit replies_last_day midnight L_writtenIsNeverRefused steps=20
-limit replies crossing L_nothingChangesOnceOpened steps=40
+# Not promised by the RFC: explained next to its definition.
 limit replies honest L_silenceMeansNotDone
 
 mutant m01_keysKept relay P1_oneReplyPerSurb
@@ -59,6 +59,8 @@ mutant m20_hopUnchecked step P12_deadSurbRunsNothing
 mutant m21_neverRetries fair P11_everyRequestEnds steps=100
 mutant m22_sameFrameAgain fair P11_everyRequestEnds steps=100
 mutant m23_readsOnce fair P11_everyRequestEnds steps=100
+mutant m24_dayBeforeSlot midnight P4_depositOnce steps=20
+mutant m25_lateAnswersCount crossing P13_nothingChangesOnceOpened steps=40
 
 trace late_miss_after_retry replies crossing W_lateMiss steps=30
 trace replay_after_restart replies reboots W_replyReplayedAfterRestart steps=14

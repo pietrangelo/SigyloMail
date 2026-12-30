@@ -164,12 +164,12 @@ impl DeleteSlot { pub fn id(&self) -> &SlotId { &self.0 } }
 
 pub trait CapabilitySlot {
     type Slot;
-    /// The slot this right refers to.
-    fn slot(&self, kdf: &impl KeyDerivation) -> Self::Slot;
+    /// The slot of `day` this right refers to: `slot_id` covers the day (SW-054).
+    fn slot(&self, kdf: &impl KeyDerivation, day: SlotDay) -> Self::Slot;
 }
 ```
 
-The mailbox **derives** the slot from the right it receives, without an "authorised or not" comparison: a wrong secret only points to another slot. The store accepts `WriteSlot` and `DeleteSlot`, so whoever knows only a `SlotId`, such as a reader, cannot write or delete.
+The mailbox **derives** the slot from the right it receives, without an "authorised or not" comparison: a wrong secret, or another day, only points to another slot. The store accepts `WriteSlot` and `DeleteSlot`, so whoever knows only a `SlotId`, such as a reader, cannot write or delete.
 
 ### 6.2 Mixnet, in `sigylowire-mix`
 
@@ -318,8 +318,9 @@ pub trait ReadPlanner {
     /// to the same operator as the gateway (SW-013).
     fn next(&mut self, gateway: NodeId, today: SlotDay, now: MonoTime, rng: &mut dyn CryptoRng) -> Read;
     /// The only way to queue the ACK_DELETEs: one per replica, with independent delays.
-    /// Called only after opening the blob and completing the save.
-    fn opened(&mut self, flow: FlowId, replicas: [SlotRef; 2], now: MonoTime, rng: &mut dyn CryptoRng);
+    /// Called only after opening the blob and completing the save. `utc` finds the start
+    /// of `slot_day + 2`, before which no delay begins (SW-061).
+    fn opened(&mut self, flow: FlowId, replicas: [SlotRef; 2], now: MonoTime, utc: UnixTime, rng: &mut dyn CryptoRng);
 }
 ```
 
