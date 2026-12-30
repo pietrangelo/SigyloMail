@@ -1,0 +1,88 @@
+# What check.sh runs for slot_lifecycle. Format: see the header of check.sh.
+
+# Every property, with every action, in long silences, in outages, and with a
+# contact that holds replicas back. Few samples, for speed: raise SAMPLES for a
+# soak. One replica of slot 0 lies in `both` and `liar`. In `both` two OKs are
+# needed and no blob gets out of reach; in `liar` one is enough and
+# lookAheadReachesAll falls (see the limits).
+holds slot_lifecycle_honest step all_properties samples=250
+holds slot_lifecycle_honest quiet all_properties samples=150
+holds slot_lifecycle_one hostile all_properties samples=250
+holds slot_lifecycle_window outages all_properties samples=150
+holds slot_lifecycle_both sending lookAheadReachesAll samples=150
+holds slot_lifecycle_liar outages confirmedIsReadable samples=100
+
+reach slot_lifecycle_one calm W_AllDelivered
+reach slot_lifecycle_one calm W_DeleteTakesEffect
+reach slot_lifecycle_one calm W_LateDepositAfterDelete
+reach slot_lifecycle_one calm W_RetryAcrossMidnight
+reach slot_lifecycle_one calm W_FetchWhilePending
+reach slot_lifecycle_one calm W_MissThenWritten
+reach slot_lifecycle_one calm W_AckBeforeDeposit
+reach slot_lifecycle_one calm W_ResentAndBothOpened
+reach slot_lifecycle_one hostile W_ProbeWhilePending
+reach slot_lifecycle_one step W_DepositAfterExpiry
+reach slot_lifecycle_one quiet W_ReadOnLastDay
+reach slot_lifecycle_honest calm W_NextDayDeposit
+reach slot_lifecycle_honest calm W_LookAheadRead
+reach slot_lifecycle_honest step W_SpentTokenOnFreeSlot
+reach slot_lifecycle_window sending W_OneRefusedOneOk
+reach slot_lifecycle_window sending W_WindowStalls
+reach slot_lifecycle_liar outages W_DeliveredDespiteLiar
+
+# FINDINGS: the wider property fails on the RFC as written.
+# 8.3, "For a slot never written it answers OK and saves nothing": the contact
+# withholds a replica, deposits it at hour T and rereads it after midnight. The
+# blob is still there only if the ACK came before T. Honest races do the same.
+limit slot_lifecycle_one hostile hourHiddenFromContact
+limit slot_lifecycle_one calm hourHiddenFromSender
+# 7.3, "The mailbox recomputes slot_id", without slot_day: the contact declares
+# today for a slot of day D. It is written out of its days, outlives D+15, and
+# comes back to life after its mark expired.
+limit slot_lifecycle_one forging writtenInItsDays
+limit slot_lifecycle_one forging expiredIsGone
+limit slot_lifecycle_one forging writtenOnce
+# 8.1, "The mailbox checks, in this order: reserved fields, day, ..., slot": a
+# retry that crosses the last accepted midnight is REFUSED for a blob written.
+limit slot_lifecycle_one calm retryIsOkAnyDay
+# 14, "the first slot not confirmed by a mailbox". If one OK confirms, a liar and
+# an outage put later slots out of reach; if both are needed, one mailbox down
+# stops the flow, against "The other replica is enough".
+limit slot_lifecycle_liar sending noBlobOutOfReach
+limit slot_lifecycle_both sending oneReplicaSuffices
+# SW-023, "only in the last 120 s of the day": clocks 240 s apart, each within
+# the 120 s of SW-028, and a DEPOSIT for tomorrow is refused.
+limit slot_lifecycle_skew calm acceptedWhenSent
+
+mutant slot_mutant_spends_twice step tokenSpentOnce
+mutant slot_mutant_spent_forgotten step tokenSpentOnce
+mutant slot_mutant_retry_pays calm tokenSpentOnce
+mutant slot_mutant_token_first calm retryIsOk
+mutant slot_mutant_full_first outages retryIsOk
+mutant slot_mutant_deleted_refuses calm retryIsOk
+mutant slot_mutant_no_marker calm writtenOnce
+mutant slot_mutant_overwrite step writtenOnce
+mutant slot_mutant_no_cap_check step deletedOnlyIfOpened
+mutant slot_mutant_ack_after_miss calm deletedOnlyIfOpened
+mutant slot_mutant_save_late step oneBlobPerSlot
+mutant slot_mutant_delete_now calm withdrawalHourHidden
+mutant slot_mutant_pending_deleted calm withdrawalHourHidden
+mutant slot_mutant_marks_empty calm emptyAckStoresNothing
+mutant slot_mutant_no_dedup calm deliveredAtMostOnce
+mutant slot_mutant_forgets_msg_id quiet deliveredAtMostOnce
+mutant slot_mutant_split_open calm openedIsDelivered
+mutant slot_mutant_window_4 sending lookAheadReachesAll
+mutant slot_mutant_expires_early quiet confirmedIsReadable
+mutant slot_mutant_no_tolerance calm acceptedWhenSent
+mutant slot_mutant_skips_holes calm lookAheadReachesAll
+mutant slot_mutant_ack_one calm bothReplicasAcked
+mutant slot_mutant_acks_in_memory step bothReplicasAcked
+mutant slot_mutant_one_ok calm bothReplicasDeposited
+mutant slot_mutant_expires_late quiet expiredIsGone
+
+# Apalache on every trace of the length given. `small` starts at 23:58 with the
+# blob in one mailbox: 6 steps cover fetch, open, ACK and the deletion at
+# midnight, not a whole life. From `init`, 3 steps reach only the first write:
+# all longer scenarios rest on simulation alone.
+verify slot_lifecycle_small small_properties 6
+verify slot_lifecycle_honest all_properties 3

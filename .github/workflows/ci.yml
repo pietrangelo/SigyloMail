@@ -84,3 +84,72 @@ jobs:
       - name: Structure, links and examples
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh
+
+  model-shards:
+    name: Models, part ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Half of the plans each, by position in the list: a new plan needs no change here.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own Node is enough: Quint needs 18 or later.
+      - name: Quint
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: |
+          major=$(node -p 'process.versions.node.split(".")[0]' || echo 0)
+          if [ "$major" -lt 18 ]; then
+            echo "::error::Quint needs Node 18 or later, found $(node -v || echo none)"
+            exit 1
+          fi
+          npm ci --ignore-scripts
+      - name: Self-test of the checker
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: ./check_test.sh
+      # Simulation only. Apalache (./check.sh --verify) is run by hand.
+      # SAMPLES shortens the `holds` lines alone; the weekly run leaves it empty
+      # and takes the samples of the plans.
+      - name: Check the models
+        if: hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        env:
+          SAMPLES: ${{ github.event_name != 'schedule' && '100' || '' }}
+          SHARD: ${{ matrix.shard }}
+          NODE_OPTIONS: --max-semi-space-size=64 # about 10% less time in garbage collection
+        run: ./check.sh $(ls *.plan | sed 's/\.plan$//' | awk "NR % 2 == $SHARD")
+      # The traces that the Rust tests replay: none stale, none left uncommitted.
+      - name: Committed traces are current
+        if: matrix.shard == 0 && hashFiles('models/package-lock.json') != ''
+        working-directory: models
+        run: |
+          ./gen_traces.sh
+          changed=$(git status --porcelain -- traces)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "::error::Run models/gen_traces.sh and commit models/traces"
+            exit 1
+          fi
+
+  # One stable name for the branch ruleset, whatever the number of shards.
+  # Without always() a failed shard would skip it, and a skipped check counts as passed.
+  models:
+    name: Models
+    needs: model-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every part has passed
+        env:
+          RESULT: ${{ needs.model-shards.result }}
+        run: |
+          echo "model-shards: $RESULT"
+          [ "$RESULT" = success ]
