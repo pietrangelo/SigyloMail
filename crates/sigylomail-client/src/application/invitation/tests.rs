@@ -1293,16 +1293,41 @@ mod adversary {
             bruno.disk.replied();
             let card = bruno.replier.card(&bruno.suite).map(|card| card.to_vec());
             let (before, mut rng) = (bruno.disk.clone(), FakeRng::new(200));
-            // Its record no longer has the other fields: they cannot conflict.
-            for code in conflicting(&code).into_iter().chain([code]) {
+            // The record of the card has `auth_hash`, but neither the mode nor the expiry
+            // day: a code that changes only those is not told apart.
+            let [other_mode, other_expiry, _] = conflicting(&code);
+            for code in [other_mode, other_expiry, code] {
                 let scanned = scanned_with(&code, &bruno.suite, &mut bruno.disk, &mut rng);
-                // Only the first card, whatever the code says.
+                // Only the first card.
                 let shown = answered(scanned).map(|card| card.encode(&bruno.suite).to_vec());
                 assert_eq!(shown, card);
             }
             assert_eq!(rng.sizes_from(0), []);
             assert!(bruno.disk == before);
         }
+    }
+
+    /// SW-140, SW-142: as before the reply, the first card does not answer the code of
+    /// another inviter. Once no card is left there is nothing to compare.
+    #[test]
+    fn an_answered_secret_with_another_auth_hash_conflicts_while_its_card_is_saved() {
+        let code = alice(Mode::InPerson).code();
+        let mut bruno = bruno(&code);
+        bruno.disk.replied();
+        let (before, mut rng) = (bruno.disk.clone(), FakeRng::new(200));
+        // Every bit of `auth_hash`, the last field before the checksum.
+        let forged = (38 * 8..70 * 8).map(|bit| with_checksum(&flipped(&code[..70], bit)));
+        for (bit, forged) in forged.enumerate() {
+            let scanned = scanned_with(&forged, &bruno.suite, &mut bruno.disk, &mut rng);
+            assert_eq!(scanned.err(), Some(PrepareError::Conflicting), "bit {bit}");
+        }
+        assert!(bruno.disk == before && rng.draws.is_empty());
+        let genuine = answered(scanned_with(&code, &bruno.suite, &mut bruno.disk, &mut rng));
+        assert_eq!(genuine.map(|card| card.encode(&bruno.suite).to_vec()), Some(bruno.card()));
+        bruno.disk.heard_from_the_inviter();
+        let [.., forged] = conflicting(&code);
+        let scanned = scanned_with(&forged, &bruno.suite, &mut bruno.disk, &mut rng);
+        assert!(answered(scanned).is_none());
     }
 
     /// SW-140: a second card would cancel the invitation at the inviter (SW-141).

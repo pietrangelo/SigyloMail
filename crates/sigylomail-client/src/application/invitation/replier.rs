@@ -88,6 +88,9 @@ impl ReceivedInvitation {
             None => {}
             Some(Known::Answered(card)) => {
                 let card = card.map(|record| ShownCard::import(&record)).transpose()?;
+                if card.as_ref().is_some_and(|shown| !shown.auth.matches(&invitation.auth)) {
+                    return Err(PrepareError::Conflicting);
+                }
                 return Ok(Preparation::Answered(card));
             }
             Some(Known::Prepared(record)) => {
@@ -124,7 +127,8 @@ pub enum Preparation {
     /// Keys that are saved: new ones or, scanned again, those of the first time.
     Ready(Replier),
     /// The single handshake of this invitation was already made (SW-132). In person, the
-    /// first card can still be shown until the inviter has written (SW-142).
+    /// first card can still be shown until the inviter has written (SW-142). The day after
+    /// the expiry day it comes only from its record, with [`ShownCard::import`].
     Answered(Option<ShownCard>),
 }
 
@@ -142,7 +146,8 @@ pub enum PrepareError<E> {
     #[error(transparent)]
     Corrupt(#[from] CorruptRecord),
     /// The store knows this `inv` with another mode, expiry day or `auth_hash`. The
-    /// first invitation stays as it was.
+    /// first invitation stays as it was. After the reply only `auth_hash` is compared,
+    /// and only while the card is saved.
     #[error("another invitation with the same secret is already prepared")]
     Conflicting,
 }
@@ -350,6 +355,7 @@ impl UnsavedReply {
     /// Saves the session and its first envelope, then releases them. The transaction
     /// deletes the keys, after which the store knows the invitation as answered. In
     /// person the card comes out too: the inviter may not have scanned it yet (SW-142).
+    /// It holds `conf`: drop it when its record goes.
     ///
     /// # Errors
     ///

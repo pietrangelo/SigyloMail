@@ -473,6 +473,7 @@ impl ReceivedInvitation {
 /// with the first card as long as the store has it (SW-142).
 pub enum Preparation { Ready(Replier), Answered(Option<ShownCard>) }
 /// `Conflicting`: the store has this `inv` with another mode, expiry day or `auth_hash`. The first one stays.
+/// After the reply only `auth_hash` is compared, while the card is saved: its record has no other field.
 pub enum PrepareError<E> { OutOfDays, Store(E), Corrupt(CorruptRecord), Conflicting }
 pub enum RefusedInvitation { Malformed, NotFromCamera, OutOfDays }
 
