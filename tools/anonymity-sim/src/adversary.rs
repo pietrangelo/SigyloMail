@@ -4,7 +4,7 @@
 
 use rand::RngExt;
 
-pub use crate::shapes::{SHAPES, Shapes, shape};
+pub use crate::shapes::{SHAPES, SLOG_CUTS, Shapes, shape};
 
 use crate::{
     attack::{Attack, Findings, Plan, Strangers, Trial, rank},
@@ -257,23 +257,32 @@ pub struct Both<T> {
     pub log_score: T,
     /// T: the logarithm of the likelihood ratio of "the flow A->X exists".
     pub likelihood_ratio: T,
+    /// Slog: on the units with few deposits that X most likely reads, how much
+    /// better than the mean of all clients A explains their deposits.
+    pub slog: T,
 }
 
 impl<T> Both<T> {
     /// The same function of both.
     pub(crate) fn map<U>(self, f: impl Fn(T) -> U) -> Both<U> {
-        Both { log_score: f(self.log_score), likelihood_ratio: f(self.likelihood_ratio) }
+        Both {
+            log_score: f(self.log_score),
+            likelihood_ratio: f(self.likelihood_ratio),
+            slog: f(self.slog),
+        }
     }
 }
 
 impl Both<Advantage> {
-    /// That of the better statistic.
+    /// That of the best statistic; of the first of those tied.
     pub fn headline(&self) -> Advantage {
-        if self.likelihood_ratio.value() > self.log_score.value() {
-            self.likelihood_ratio
-        } else {
-            self.log_score
+        let mut best = self.log_score;
+        for other in [self.likelihood_ratio, self.slog] {
+            if other.value() > best.value() {
+                best = other;
+            }
         }
+        best
     }
 }
 
@@ -360,6 +369,7 @@ pub(crate) fn play(
         .map(|(checkpoint, days)| Both {
             log_score: outcome(checkpoint, *days, |both| both.log_score),
             likelihood_ratio: outcome(checkpoint, *days, |both| both.likelihood_ratio),
+            slog: outcome(checkpoint, *days, |both| both.slog),
         })
         .collect()
 }
@@ -414,6 +424,7 @@ pub(crate) fn rank_contacts(
     Both {
         log_score: trials.iter().map(|t| place(t, |both| both.log_score)).collect(),
         likelihood_ratio: trials.iter().map(|t| place(t, |both| both.likelihood_ratio)).collect(),
+        slog: trials.iter().map(|t| place(t, |both| both.slog)).collect(),
     }
 }
 

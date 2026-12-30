@@ -11,7 +11,7 @@ use std::{process::ExitCode, str::FromStr};
 use anonymity_sim::{
     adversary::{Level, Linking},
     known::validate,
-    profile::{PROFILES, Profile},
+    profile::{CoverShape, PROFILES, Profile},
     report::{ONE_PAIR, Run, Study, study, validation},
     world::Online,
 };
@@ -40,7 +40,7 @@ attack:
 profile, instead of the values of the scenario:
   --deposits <x>  --reads <x>  --flows <n>  --hop-delay <s>  --route-cap <hops>
   --hold <s>  --hold-cap <s>  --up-frame <bytes>  --down-frame <bytes>
-  --down-factor <x>  --cover <true|false>
+  --down-factor <x>  --cover <true|false>  --cover-shape <legacy|uniform>
 ";
 
 fn main() -> ExitCode {
@@ -151,6 +151,7 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
             "--down-frame" => profile.down_frame_bytes = parse(name, value)?,
             "--down-factor" => profile.down_factor = parse(name, value)?,
             "--cover" => profile.cover = parse(name, value)?,
+            "--cover-shape" => profile.cover_shape = cover_shape(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }
     }
@@ -174,5 +175,13 @@ fn linking(name: &str) -> Option<Linking> {
         "slot" => Some(Linking::Slot),
         "flow-day" => Some(Linking::FlowDay),
         _ => None,
+    }
+}
+
+fn cover_shape(name: &str, value: &str) -> Result<CoverShape, String> {
+    match value {
+        "legacy" => Ok(CoverShape::Legacy),
+        "uniform" => Ok(CoverShape::Uniform),
+        _ => Err(format!("wrong value for {name}: {value}")),
     }
 }

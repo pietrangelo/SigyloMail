@@ -1,10 +1,15 @@
 //! How many deposits and reads a unit has: it tells real flows from dummy ones.
 
 use crate::{
-    adversary::{Level, Linking},
+    adversary::{Level, Linking, rivals},
+    attack::{Attack, Plan, Strangers, rank},
     clients::{Population, World},
+    random::derive,
     world::{Command, ConfigError, Request, WorldConfig},
 };
+
+/// The cuts among which Slog chooses: units with more deposits are left out.
+pub const SLOG_CUTS: [usize; 13] = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 30, 40, 1000];
 
 /// Shapes a unit can have.
 pub const SHAPES: usize = 100;
@@ -32,6 +37,8 @@ pub fn unit(request: &Request, linking: Linking) -> u64 {
 pub struct Shapes {
     real: Vec<f64>,
     dummy: Vec<f64>,
+    /// The advantage of Slog with each cut on the world they come from.
+    slog: Vec<(usize, f64)>,
 }
 
 /// The shapes in a population.
@@ -67,6 +74,21 @@ impl Shapes {
         if real { self.real[shape] } else { self.dummy[shape] }
     }
 
+    /// The cut of [`SLOG_CUTS`] for which Slog had the largest advantage on the
+    /// world the shapes were learned from, the smallest of those tied; without that
+    /// world, the largest cut.
+    pub fn slog_cut(&self) -> usize {
+        let best =
+            self.slog.iter().map(|(_, advantage)| *advantage).fold(f64::NEG_INFINITY, f64::max);
+        let first = self.slog.iter().find(|(_, advantage)| *advantage == best);
+        first.map_or(SLOG_CUTS[SLOG_CUTS.len() - 1], |(cut, _)| *cut)
+    }
+
+    /// The advantage of Slog for each of [`SLOG_CUTS`] on that world, in their order.
+    pub fn slog_advantages(&self) -> Vec<(usize, f64)> {
+        self.slog.clone()
+    }
+
     /// All shapes alike.
     pub(crate) fn unknown() -> Self {
         Self::of(&[[0; SHAPES]; 2])
@@ -77,7 +99,7 @@ impl Shapes {
             let total = (counts.iter().sum::<usize>() + SHAPES) as f64;
             counts.iter().map(|count| (count + 1) as f64 / total).collect()
         };
-        Self { dummy: shares(&counts[0]), real: shares(&counts[1]) }
+        Self { dummy: shares(&counts[0]), real: shares(&counts[1]), slog: Vec::new() }
     }
 }
 
@@ -89,6 +111,26 @@ impl Learned {
         linking: Linking,
         seed: u64,
     ) -> Result<Self, ConfigError> {
+        Self::learn(population, level, linking, seed, true)
+    }
+
+    /// The same without the cut of Slog, which is then the largest: quicker.
+    pub(crate) fn without_slog(
+        population: &Population,
+        level: Level,
+        linking: Linking,
+        seed: u64,
+    ) -> Result<Self, ConfigError> {
+        Self::learn(population, level, linking, seed, false)
+    }
+
+    fn learn(
+        population: &Population,
+        level: Level,
+        linking: Linking,
+        seed: u64,
+        slog: bool,
+    ) -> Result<Self, ConfigError> {
         let mut population = *population;
         let config = &mut population.config;
         // Many contacts need more clients.
@@ -96,11 +138,49 @@ impl Learned {
         config.days = config.days.min(DAYS);
 
         let mut world = World::new(&population, seed)?;
+        let flows = world.flows().to_vec();
+        // Slog on the contacts of this world, with every cut.
+        let referee = derive(seed, 0, 5);
+        let strangers = Strangers::new(population.config.clients, &flows, referee);
+        let trials = if slog { strangers.trials(u32::MAX, false, referee) } else { Vec::new() };
+        let plan = Plan {
+            level,
+            linking,
+            days: population.config.days,
+            after_days: vec![population.config.days],
+            pairs: trials.iter().flat_map(|trial| rivals(&strangers, trial)).collect(),
+            ranked_units: 0,
+            shapes: Learned::uniform(&Shapes::unknown()),
+            seed: referee,
+        };
+        let mut attack = Attack::new(plan, population.laws(), &flows).only_slog();
         let mut events = Vec::new();
         while world.next_day() {
+            if slog {
+                attack.watch(world.requests());
+                attack.settle(world.known_until(), world.oldest_open_day());
+            }
             let seen = world.requests().filter(|r| level.sees_mailbox(r.seen.mailbox));
             events.extend(seen.map(|r| (unit(&r, linking), r.truth.flow, r.seen.command)));
         }
+        let findings = attack.finish();
+        let mut advantages = [0.0; SLOG_CUTS.len()];
+        for trial in &trials {
+            let pairs = rivals(&strangers, trial);
+            let totals: Vec<[f64; SLOG_CUTS.len()]> =
+                pairs.iter().map(|pair| findings.slog_by_cut(0, *pair)).collect();
+            let others = (pairs.len() - 1).max(1) as f64;
+            for (cut, advantage) in advantages.iter_mut().enumerate() {
+                let slog: Vec<f64> = totals.iter().map(|total| total[cut]).collect();
+                *advantage += 1.0 - 2.0 * (rank(&slog, 0) - 1.0) / others;
+            }
+        }
+        let count = trials.len().max(1) as f64;
+        let slog: Vec<(usize, f64)> = if slog {
+            SLOG_CUTS.iter().zip(advantages).map(|(cut, sum)| (*cut, sum / count)).collect()
+        } else {
+            Vec::new()
+        };
         events.sort_unstable();
         let mut counts = vec![[[0; SHAPES]; 2]; population.profiles()];
         for unit in events.chunk_by(|a, b| a.0 == b.0) {
@@ -118,7 +198,8 @@ impl Learned {
         ) {
             *all = count;
         }
-        Ok(Self { all: Shapes::of(&all), of_readers: counts.iter().map(Shapes::of).collect() })
+        let learned = |counts| Shapes { slog: slog.clone(), ..Shapes::of(counts) };
+        Ok(Self { all: learned(&all), of_readers: counts.iter().map(learned).collect() })
     }
 
     /// For a population with one profile.

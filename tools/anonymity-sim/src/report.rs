@@ -1,6 +1,9 @@
 //! Markdown tables.
 
-use std::fmt::{self, Write};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write},
+};
 
 use crate::{
     adversary::{
@@ -10,10 +13,12 @@ use crate::{
     clients::{Population, World},
     known::KnownAnswer,
     parallel,
-    profile::Profile,
+    profile::{CoverShape, Profile},
     random::derive,
     shapes::Learned,
-    world::{ConfigError, DAY_S, Gateway, MailboxId, Message, Online, WorldConfig},
+    world::{
+        Command, ConfigError, DAY_S, FlowId, Gateway, MailboxId, Message, Online, WorldConfig,
+    },
 };
 
 /// A run asked for on the command line.
@@ -102,19 +107,24 @@ pub struct Latency {
     pub median_s: f64,
     /// 90th percentile, in seconds; infinite if a tenth never arrived.
     pub p90_s: f64,
+    /// Share of the messages counted whose first replica left more than 6 h after
+    /// they were written, or never.
+    pub first_replica_over_6h: f64,
 }
 
 impl Latency {
-    /// Of the messages written in the first half of a run of `days`, or until 3 days
-    /// before its end if that is later: the others may not have had the time.
+    /// Of the real messages written in the first half of a run of `days`, or until 3
+    /// days before its end if that is later: the others may not have had the time.
     pub fn of(messages: &[Message], days: u32) -> Self {
+        const LATE_S: f64 = 6.0 * 3600.0;
         let days = f64::from(days);
         let until = (days / 2.0).max(days - 3.0) * DAY_S;
-        let mut seconds: Vec<f64> = messages
-            .iter()
-            .filter(|message| message.written < until)
-            .map(|m| m.delivered.map_or(f64::INFINITY, |time| time - m.written))
-            .collect();
+        let counted = || messages.iter().filter(|m| !m.filler && m.written < until);
+        let late = counted()
+            .filter(|m| m.first_replica.is_none_or(|sent| sent - m.written > LATE_S))
+            .count();
+        let mut seconds: Vec<f64> =
+            counted().map(|m| m.delivered.map_or(f64::INFINITY, |time| time - m.written)).collect();
         seconds.sort_by(f64::total_cmp);
         let arrived = seconds.iter().filter(|time| time.is_finite()).count();
         Self {
@@ -122,6 +132,7 @@ impl Latency {
             delivered: arrived as f64 / seconds.len().max(1) as f64,
             median_s: quantile(&seconds, 0.5),
             p90_s: quantile(&seconds, 0.9),
+            first_replica_over_6h: late as f64 / seconds.len().max(1) as f64,
         }
     }
 }
@@ -133,6 +144,9 @@ pub(crate) struct Found {
     pub advantages: Vec<Both<Advantage>>,
     pub contact_ranks: Both<Vec<f64>>,
     messages: Vec<Message>,
+    slog_cut: usize,
+    /// Deposits of each flow day of a real flow, and of a dummy one: the truth.
+    deposits: [Vec<u32>; 2],
 }
 
 /// What one adversary finds in all the worlds.
@@ -183,6 +197,7 @@ pub fn study(study: &Study) -> Result<String, ConfigError> {
         if index >= worlds {
             // The same as those of the first adversary.
             found.messages = Vec::new();
+            found.deposits = [Vec::new(), Vec::new()];
         }
         Ok(found)
     })
@@ -216,10 +231,19 @@ pub(crate) fn attack_world(
     let trials = strangers.trials(trials, false, plan.seed);
     let pairs = trials.iter().flat_map(|trial| rivals(&strangers, trial)).collect();
     let (after_days, seed) = (plan.after_days.clone(), plan.seed);
+    let slog_cut = plan.shapes.all.slog_cut();
     let mut attack = Attack::new(Plan { pairs, ..plan }, population.laws(), &flows);
+    let mut flow_days: BTreeMap<(u32, FlowId), u32> = BTreeMap::new();
     while world.next_day() {
+        for request in world.requests().filter(|request| request.seen.command == Command::Deposit) {
+            *flow_days.entry((request.truth.day, request.truth.flow)).or_default() += 1;
+        }
         attack.watch(world.requests());
         attack.settle(world.known_until(), world.oldest_open_day());
+    }
+    let mut deposits = [Vec::new(), Vec::new()];
+    for ((_, flow), count) in flow_days {
+        deposits[usize::from(flows[flow.0 as usize].real)].push(count);
     }
     let findings = attack.finish();
     let last = after_days.len().saturating_sub(1);
@@ -227,7 +251,9 @@ pub(crate) fn attack_world(
         advantages: play(&findings, &trials, &after_days, seed),
         contact_ranks: rank_contacts(&findings, &strangers, &trials, last),
         units: findings.ranked,
-        messages: world.into_truth().messages,
+        messages: world.into_mail(),
+        slog_cut,
+        deposits,
     })
 }
 
@@ -252,8 +278,8 @@ fn jobs_in_memory(population: &Population) -> usize {
 }
 
 impl Outcome {
-    /// Both advantages in all the worlds at a checkpoint, and the interval of the
-    /// larger across the worlds.
+    /// The advantages in all the worlds at a checkpoint, and the interval of the
+    /// largest across the worlds.
     fn advantage(&self, checkpoint: usize) -> (Both<Advantage>, Option<(f64, f64)>) {
         let of = |statistic: fn(&Both<Advantage>) -> Advantage| {
             let worlds: Vec<Advantage> =
@@ -266,10 +292,31 @@ impl Outcome {
             let values: Vec<f64> = worlds.iter().map(Advantage::value).collect();
             (total, student_interval(&values))
         };
-        let (score, ratio) = (of(|both| both.log_score), of(|both| both.likelihood_ratio));
-        let both = Both { log_score: score.0, likelihood_ratio: ratio.0 };
-        let interval = if both.headline() == score.0 { score.1 } else { ratio.1 };
-        (both, interval)
+        let (score, ratio, slog) =
+            (of(|both| both.log_score), of(|both| both.likelihood_ratio), of(|both| both.slog));
+        let both = Both { log_score: score.0, likelihood_ratio: ratio.0, slog: slog.0 };
+        // That of the statistic that `headline` chooses.
+        let mut best = score;
+        for other in [ratio, slog] {
+            if other.0.value() > best.0.value() {
+                best = other;
+            }
+        }
+        (both, best.1)
+    }
+
+    /// The cut of Slog of one world; of several, the most common one, the smallest of
+    /// those tied, and the cut of each world.
+    fn slog_cuts(&self) -> String {
+        let cuts: Vec<usize> = self.worlds.iter().map(|world| world.slog_cut).collect();
+        if let [cut] = cuts.as_slice() {
+            return cut.to_string();
+        }
+        let times = |cut: &usize| cuts.iter().filter(|other| *other == cut).count();
+        let most = cuts.iter().map(times).max().unwrap_or_default();
+        let common = cuts.iter().copied().filter(|cut| times(cut) == most).min();
+        let each: Vec<String> = cuts.iter().map(usize::to_string).collect();
+        format!("per world (most common {}): {}", common.unwrap_or_default(), each.join(", "))
     }
 
     fn label(&self) -> String {
@@ -333,15 +380,48 @@ fn write_study(
 
     writeln!(text, "\n## Latency\n")?;
     writeln!(text, "Messages written early enough to arrive before the end.\n")?;
-    writeln!(text, "| Messages | Delivered | Median, s | p90, s |\n|---|---|---|---|")?;
+    writeln!(
+        text,
+        "| Messages | Delivered | Median, s | p90, s | First replica after 6 h |\n\
+         |---|---|---|---|---|"
+    )?;
     let seconds = |time: f64| match time {
         _ if time.is_infinite() => "never".to_owned(),
         _ if time.is_nan() => "-".to_owned(),
         _ => format!("{time:.0}"),
     };
-    let Latency { messages, delivered, median_s, p90_s } = *latency;
+    let Latency { messages, delivered, median_s, p90_s, first_replica_over_6h } = *latency;
     let (median, p90) = (seconds(median_s), seconds(p90_s));
-    writeln!(text, "| {messages} | {delivered:.4} | {median} | {p90} |")?;
+    // Only a uniform cover makes a replica wait for its flow.
+    let uniform = [Some(&config.profile), study.split.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|profile| profile.cover && profile.cover_shape == CoverShape::Uniform);
+    let late = if uniform { format!("{first_replica_over_6h:.4}") } else { "-".to_owned() };
+    writeln!(text, "| {messages} | {delivered:.4} | {median} | {p90} | {late} |")?;
+
+    writeln!(text, "\n## Deposits per unit\n")?;
+    writeln!(
+        text,
+        "Flow days with a deposit, in all the mailboxes: the truth, not given to the attack.\n"
+    )?;
+    writeln!(text, "| Flows | Units | Mean | p10 | p50 | p90 |\n|---|---|---|---|---|---|")?;
+    let worlds = outcomes.first().map(|outcome| outcome.worlds.as_slice()).unwrap_or_default();
+    for (name, real) in [("real", true), ("dummy", false)] {
+        let mut counts: Vec<f64> = worlds
+            .iter()
+            .flat_map(|world| &world.deposits[usize::from(real)])
+            .map(|count| f64::from(*count))
+            .collect();
+        counts.sort_by(f64::total_cmp);
+        let mean = counts.iter().sum::<f64>() / counts.len().max(1) as f64;
+        if counts.is_empty() {
+            writeln!(text, "| {name} | 0 | - | - | - | - |")?;
+            continue;
+        }
+        let [p10, p50, p90] = [0.1, 0.5, 0.9].map(|share| quantile(&counts, share));
+        writeln!(text, "| {name} | {} | {mean:.2} | {p10} | {p50} | {p90} |", counts.len())?;
+    }
 
     writeln!(text, "\n## M1: rank of the reader of a unit among all clients\n")?;
     if config.clients > CANDIDATES {
@@ -378,27 +458,39 @@ fn write_study(
     }
 
     writeln!(text, "\n## M2: telling a contact from a stranger\n")?;
-    writeln!(text, "The headline is the larger of the two; its interval is across worlds.\n")?;
     writeln!(
         text,
-        "| Adversary | Linking | Days | Trials | Log score | Likelihood ratio | Headline \
-         | 95% interval |"
+        "The headline is the best of the three, chosen on these same trials: it is slightly \
+         biased upwards. Its interval is across worlds."
     )?;
-    writeln!(text, "|---|---|---|---|---|---|---|---|")?;
+    writeln!(
+        text,
+        "Slog keeps the units with at most \"Slog cut\" deposits. Each world uses its own cut, \
+         learned with its shapes; with several worlds the table gives the most common one and \
+         the cut of each world, in their order.\n"
+    )?;
+    writeln!(
+        text,
+        "| Adversary | Linking | Days | Trials | Log score | Likelihood ratio | Slog | Slog cut \
+         | Headline | 95% interval |"
+    )?;
+    writeln!(text, "|---|---|---|---|---|---|---|---|---|---|")?;
     for outcome in outcomes {
         let checkpoints = outcome.worlds.first().map_or(0, |world| world.advantages.len());
+        let cut = outcome.slog_cuts();
         for (both, interval) in (0..checkpoints).map(|checkpoint| outcome.advantage(checkpoint)) {
             let headline = both.headline();
             let interval = interval
                 .map_or_else(|| "-".to_owned(), |(low, high)| format!("{low:.3} to {high:.3}"));
             writeln!(
                 text,
-                "{} {} | {} | {:.3} | {:.3} | {:.3} | {interval} |",
+                "{} {} | {} | {:.3} | {:.3} | {:.3} | {cut} | {:.3} | {interval} |",
                 outcome.label(),
                 headline.days,
                 headline.trials,
                 both.log_score.value(),
                 both.likelihood_ratio.value(),
+                both.slog.value(),
                 headline.value()
             )?;
         }
@@ -415,6 +507,7 @@ fn write_study(
         for (name, ranks) in [
             ("log score", ranks(|both| &both.log_score)),
             ("likelihood ratio", ranks(|both| &both.likelihood_ratio)),
+            ("slog", ranks(|both| &both.slog)),
         ] {
             writeln!(text, "{} {name} | {}", outcome.label(), describe(ranks))?;
         }
@@ -443,6 +536,11 @@ fn write_profile(text: &mut String, config: &WorldConfig, profile: &Profile) -> 
         profile.up_frame_bytes, profile.down_frame_bytes, profile.down_factor
     )?;
     writeln!(text, "| {name}: cover | {} |", if profile.cover { "yes" } else { "no" })?;
+    let shape = match profile.cover_shape {
+        CoverShape::Legacy => "legacy",
+        CoverShape::Uniform => "uniform",
+    };
+    writeln!(text, "| {name}: cover shape | {shape} |")?;
     let (up, down) = bytes_per_day(config, profile);
     writeln!(text, "| {name}: MB per day online, up | {:.2} |", up / 1e6)?;
     writeln!(text, "| {name}: MB per day online, down | {:.2} |", down / 1e6)

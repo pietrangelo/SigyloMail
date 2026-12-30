@@ -177,6 +177,10 @@ pub struct Message {
     pub delivered: Option<f64>,
     /// How many times it is handed to the reader.
     pub deliveries: u32,
+    /// Cover written where a pick found nothing to send: not mail of anyone.
+    pub filler: bool,
+    /// When its first replica was sent.
+    pub first_replica: Option<f64>,
 }
 
 /// The truth about one event of the trace.
@@ -237,9 +241,10 @@ impl Units {
     }
 }
 
-/// Seconds from written to received, for the messages that arrived.
+/// Seconds from written to received, for the real messages that arrived.
 pub(crate) fn latencies(messages: &[Message]) -> Vec<f64> {
-    messages.iter().filter_map(|m| m.delivered.map(|time| time - m.written)).collect()
+    let real = messages.iter().filter(|m| !m.filler);
+    real.filter_map(|m| m.delivered.map(|time| time - m.written)).collect()
 }
 
 /// A request with its truth, before the trace separates them.
@@ -272,7 +277,7 @@ impl GroundTruth {
         Units::by_rank(&labels)
     }
 
-    /// Seconds from written to received, for the messages that arrived.
+    /// Seconds from written to received, for the real messages that arrived.
     pub fn latencies(&self) -> Vec<f64> {
         latencies(&self.messages)
     }

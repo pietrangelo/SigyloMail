@@ -1,5 +1,7 @@
 //! Published or closed-form answers the model must reproduce before any result.
 
+use std::collections::BTreeMap;
+
 use rand::{RngExt, rngs::ChaCha8Rng, seq::SliceRandom};
 
 use crate::{
@@ -10,12 +12,15 @@ use crate::{
     clients::{Population, hold},
     delay::RouteDelay,
     parallel,
-    profile::Profile,
+    profile::{CoverShape, Profile},
     random::{derive, exponential, poisson, stream},
     report::{Run, attack_world, run},
     shapes::Learned,
     sums::{Paths, sum_at},
-    world::{ClientId, ConfigError, DAY_S, Gateway, LinkFrame, Online, WorldConfig, simulate},
+    world::{
+        ClientId, Command, ConfigError, DAY_S, FlowId, Gateway, LinkFrame, Online, WorldConfig,
+        simulate,
+    },
 };
 
 /// The increasing times of a Poisson process, from zero to `end`.
@@ -308,7 +313,7 @@ pub struct KnownAnswer {
 
 /// Checks all the known answers.
 pub fn validate(seed: u64) -> Vec<KnownAnswer> {
-    let checks: [fn(u64) -> Vec<KnownAnswer>; 10] = [
+    let checks: [fn(u64) -> Vec<KnownAnswer>; 11] = [
         check_occupancy,
         check_entropy,
         check_route,
@@ -318,6 +323,7 @@ pub fn validate(seed: u64) -> Vec<KnownAnswer> {
         check_extremes,
         check_one_pair,
         check_repeatable,
+        check_cover_shape,
         check_reference,
     ];
     // The last ones are the longest: they start first.
@@ -481,42 +487,80 @@ fn mean_and_reach(worlds: &[f64], inside: f64) -> (f64, f64) {
 ///
 /// Those without cover came without an interval: theirs is that of the standard
 /// deviation from world to world, 0.031 and 0.003, that the same program has in 7 days.
+/// Slog has the tolerance of model v4.
+///
+/// Where fewer worlds keep the check short, the interval of the measure widens the
+/// tolerance: it is added to it.
 fn check_reference(seed: u64) -> Vec<KnownAnswer> {
     const WORLDS: usize = 12;
+    // Without cover the worlds differ little, and half offline the check is short.
+    const FEW_WORLDS: usize = 6;
     let no_cover = Profile { cover: false, ..Profile::CURRENT };
-    type Case = (&'static str, Profile, Linking, Both<Option<(f64, f64)>>);
-    let cases: [Case; 4] = [
+    let half_offline = Online::Sessions { online_fraction: 0.5, mean_online_s: 8.0 * 3600.0 };
+    type Case = (&'static str, Profile, Linking, Online, usize, Both<Option<(f64, f64)>>);
+    let cases: [Case; 5] = [
         (
             "current, flow day",
             Profile::CURRENT,
             Linking::FlowDay,
-            Both { log_score: Some((0.261, 0.012)), likelihood_ratio: Some((0.156, 0.012)) },
+            Online::Always,
+            WORLDS,
+            Both {
+                log_score: Some((0.261, 0.012)),
+                likelihood_ratio: Some((0.156, 0.012)),
+                slog: Some((0.255, 0.05)),
+            },
         ),
         (
-            "no cover, flow day",
+            "current, flow day, half offline in periods of 8 h, 6 worlds",
+            Profile::CURRENT,
+            Linking::FlowDay,
+            half_offline,
+            FEW_WORLDS,
+            Both { log_score: None, likelihood_ratio: None, slog: Some((0.21, 0.06)) },
+        ),
+        (
+            "no cover, flow day, 6 worlds",
             no_cover,
             Linking::FlowDay,
-            Both { log_score: Some((0.934, 0.033)), likelihood_ratio: Some((1.0, 0.003)) },
+            Online::Always,
+            FEW_WORLDS,
+            Both {
+                log_score: Some((0.934, 0.033)),
+                likelihood_ratio: Some((1.0, 0.003)),
+                slog: None,
+            },
         ),
         (
             "current, slot",
             Profile::CURRENT,
             Linking::Slot,
-            Both { log_score: Some((0.074, 0.0385)), likelihood_ratio: None },
+            Online::Always,
+            WORLDS,
+            Both { log_score: Some((0.074, 0.0385)), likelihood_ratio: None, slog: None },
         ),
         (
-            "no cover, slot",
+            "no cover, slot, 6 worlds",
             no_cover,
             Linking::Slot,
-            Both { log_score: Some((0.781, 0.033)), likelihood_ratio: None },
+            Online::Always,
+            FEW_WORLDS,
+            Both { log_score: Some((0.781, 0.033)), likelihood_ratio: None, slog: None },
         ),
     ];
-    let worlds = parallel::map(cases.len() * WORLDS, |index| {
-        let (_, profile, linking, _) = cases[index / WORLDS];
-        reference_world(profile, linking, seed, (index % WORLDS) as u64).ok()
-    });
+    let jobs: Vec<(usize, u64)> = (0..cases.len())
+        .flat_map(|case| (0..cases[case].4 as u64).map(move |world| (case, world)))
+        .collect();
+    let mut worlds = parallel::map(jobs.len(), |index| {
+        let (case, world) = jobs[index];
+        let (_, profile, linking, online, _, expected) = cases[case];
+        let slog = expected.slog.is_some();
+        reference_world(profile, linking, online, slog, seed, world).ok()
+    })
+    .into_iter();
     let mut answers = Vec::new();
-    for ((name, _, _, expected), worlds) in cases.iter().zip(worlds.chunks(WORLDS)) {
+    for (name, _, _, _, count, expected) in &cases {
+        let worlds: Vec<_> = worlds.by_ref().take(*count).collect();
         let mut check =
             |statistic: &str, expected: Option<(f64, f64)>, of: fn(&Both<f64>) -> f64| {
                 let Some((expected, reach)) = expected else { return };
@@ -531,6 +575,7 @@ fn check_reference(seed: u64) -> Vec<KnownAnswer> {
             };
         check("log score", expected.log_score, |both| both.log_score);
         check("likelihood ratio", expected.likelihood_ratio, |both| both.likelihood_ratio);
+        check("slog", expected.slog, |both| both.slog);
     }
     answers
 }
@@ -540,10 +585,12 @@ fn check_reference(seed: u64) -> Vec<KnownAnswer> {
 fn reference_world(
     profile: Profile,
     linking: Linking,
+    online: Online,
+    slog: bool,
     seed: u64,
     world: u64,
 ) -> Result<Both<f64>, ConfigError> {
-    let config = small_world(profile, 50, 30);
+    let config = WorldConfig { online, ..small_world(profile, 50, 30) };
     let population = Population { config, other: None };
     let level = Level::AllEdges;
     let plan = Plan {
@@ -553,7 +600,11 @@ fn reference_world(
         after_days: vec![config.days],
         pairs: Vec::new(),
         ranked_units: 0,
-        shapes: Learned::new(&population, level, linking, derive(seed, 3, world))?,
+        shapes: if slog {
+            Learned::new(&population, level, linking, derive(seed, 3, world))?
+        } else {
+            Learned::without_slog(&population, level, linking, derive(seed, 3, world))?
+        },
         seed: derive(seed, 1, world),
     };
     let found = attack_world(&population, derive(seed, 0, world), plan, u32::MAX)?;
@@ -577,6 +628,48 @@ fn check_one_pair(seed: u64) -> Vec<KnownAnswer> {
         }
     };
     vec![check(10, 12.0, 60.0), check(19, 3.0, 21.0)]
+}
+
+/// Deposits of each flow day with at least one, of real and of dummy flows, in a
+/// world of 50 clients always online for 7 days.
+fn deposits_per_flow_day(profile: Profile, seed: u64) -> Result<[Vec<f64>; 2], ConfigError> {
+    let simulation = simulate(&small_world(profile, 50, 7), seed)?;
+    let mut counts: BTreeMap<(FlowId, u32), f64> = BTreeMap::new();
+    let events = simulation.trace.events.iter().zip(&simulation.truth.events);
+    for (_, truth) in events.filter(|(seen, _)| seen.command == Command::Deposit) {
+        *counts.entry((truth.flow, truth.day)).or_default() += 1.0;
+    }
+    let mut kinds = [Vec::new(), Vec::new()];
+    for ((flow, _), count) in counts {
+        kinds[usize::from(simulation.truth.flows[flow.0 as usize].real)].push(count);
+    }
+    Ok(kinds)
+}
+
+/// The largest distance between the empirical distributions of two samples.
+fn ks_distance(mut one: Vec<f64>, mut other: Vec<f64>) -> f64 {
+    one.sort_by(f64::total_cmp);
+    other.sort_by(f64::total_cmp);
+    let below = |sorted: &[f64], x: f64| {
+        sorted.partition_point(|value| *value <= x) as f64 / sorted.len().max(1) as f64
+    };
+    let points = one.iter().chain(&other);
+    points.map(|x| (below(&one, *x) - below(&other, *x)).abs()).fold(0.0, f64::max)
+}
+
+/// Under the uniform cover a real flow day has as many deposits as a dummy one.
+fn check_cover_shape(seed: u64) -> Vec<KnownAnswer> {
+    let uniform = Profile { cover_shape: CoverShape::Uniform, ..Profile::CURRENT };
+    let distance = deposits_per_flow_day(uniform, seed)
+        .map_or(f64::NAN, |[dummy, real]| ks_distance(real, dummy));
+    vec![KnownAnswer {
+        name: "Uniform cover, 50 clients always online, 7 days: deposits per flow day, real \
+               against dummy, Kolmogorov-Smirnov distance"
+            .to_owned(),
+        expected: "below 0.05".to_owned(),
+        measured: format!("{distance:.4}"),
+        pass: distance < 0.05,
+    }]
 }
 
 fn check_repeatable(seed: u64) -> Vec<KnownAnswer> {

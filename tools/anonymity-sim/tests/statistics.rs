@@ -8,11 +8,11 @@
     clippy::cast_possible_truncation
 )]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use anonymity_sim::{
     adversary::{
-        Both, Challenge, Game, Level, Likelihood, Linking, SHAPES, Shapes, contact_game,
+        Both, Challenge, Game, Level, Likelihood, Linking, SHAPES, SLOG_CUTS, Shapes, contact_game,
         contact_rank, contact_totals, link_by_slot, observe, shape, student_interval,
     },
     delay::RouteDelay,
@@ -123,7 +123,7 @@ struct Unit {
     read: Vec<f64>,
 }
 
-/// S and T, term by term from their definition.
+/// S, T and Slog, term by term from their definition.
 fn reference(
     simulation: &Simulation,
     level: Level,
@@ -159,7 +159,7 @@ fn reference(
         });
         let deposit = event.command == Command::Deposit;
         *(if deposit { &mut unit.deposits } else { &mut unit.reads }) += 1;
-        for client in [a, x] {
+        for client in 0..clients {
             let ln = likelihood.event(ClientId(client as u32), event);
             (if deposit { &mut unit.written } else { &mut unit.read })[client] += ln;
             if deposit && client == a {
@@ -169,7 +169,8 @@ fn reference(
         }
     }
 
-    let (mut score, mut variance, mut ratio) = (0.0, 0.0, 0.0);
+    let cut = shapes.slog_cut();
+    let (mut score, mut variance, mut ratio, mut slog) = (0.0, 0.0, 0.0, 0.0);
     for (day, units) in days {
         let units: Vec<Unit> = units.into_values().filter(|unit| unit.deposits > 0).collect();
         if units.is_empty() {
@@ -183,6 +184,16 @@ fn reference(
         let rest_dummy = (1.0 - real - 2.0 * p_dum).max(1e-9);
         let usual = usual[&day].0 / usual[&day].1;
         for unit in units {
+            // The most likely reader; ties go to the lowest index.
+            let mut reader = 0;
+            for client in 1..clients {
+                if unit.read[client] > unit.read[reader] {
+                    reader = client;
+                }
+            }
+            if unit.deposits <= cut && reader == x {
+                slog += unit.written[a] - unit.written.iter().sum::<f64>() / clients as f64;
+            }
             let shape = shape(unit.deposits, unit.reads);
             let (l_real, l_dummy) = (shapes.share(true, shape), shapes.share(false, shape));
             let [w_a, w_x] = [a, x].map(|client| unit.written[client].exp());
@@ -201,7 +212,7 @@ fn reference(
             ratio += (1.0 + gain).max(1e-6).ln();
         }
     }
-    Both { log_score: score / f64::sqrt(variance), likelihood_ratio: ratio }
+    Both { log_score: score / f64::sqrt(variance), likelihood_ratio: ratio, slog }
 }
 
 /// Few clients with little traffic, so that the definition is quick to follow.
@@ -217,6 +228,7 @@ fn both_statistics_follow_their_definition(cover: bool, level: Level, linking: L
     let simulation = simulate(&config, 5).unwrap();
     let route = RouteDelay::of(&profile);
     let shapes = Shapes::learn(&config, level, linking, 6).unwrap();
+    assert!(SLOG_CUTS.contains(&shapes.slog_cut()), "cut {}", shapes.slog_cut());
     let pairs = [(0, 1), (1, 0), (2, 7), (9, 4), (5, 6)];
     let ids = pairs.map(|(a, x)| (ClientId(a as u32), ClientId(x as u32)));
     let measured = contact_totals(&simulation, level, linking, route, &shapes, &ids);
@@ -226,6 +238,7 @@ fn both_statistics_follow_their_definition(cover: bool, level: Level, linking: L
         for (measured, expected) in [
             (measured.log_score, expected.log_score),
             (measured.likelihood_ratio, expected.likelihood_ratio),
+            (measured.slog, expected.slog),
         ] {
             assert!(expected.is_finite());
             assert!(
@@ -256,28 +269,108 @@ fn both_statistics_follow_their_definition_for_a_pair() {
     both_statistics_follow_their_definition(true, PAIR, Linking::FlowDay);
 }
 
+/// The share of the 44 strangers of a writer that a contact beats, over all of them,
+/// in a world of 50 clients with 5 contacts each.
+fn advantage(ranks: &[f64]) -> f64 {
+    assert_eq!(ranks.len(), 125);
+    1.0 - 2.0 * (ranks.iter().sum::<f64>() / 125.0 - 1.0) / 44.0
+}
+
+/// The advantage of each statistic in each of `worlds` worlds of 50 clients, all edges,
+/// flow days. The shapes come from a world of seed 99.
+fn advantages(config: &WorldConfig, worlds: std::ops::RangeInclusive<u64>) -> Vec<Both<f64>> {
+    let (level, linking) = (Level::AllEdges, Linking::FlowDay);
+    let route = RouteDelay::of(&config.profile);
+    let shapes = Shapes::learn(config, level, linking, 99).unwrap();
+    let world = |seed| {
+        let simulation = simulate(config, seed).unwrap();
+        let ranks = contact_rank(&simulation, level, linking, route, &shapes, 1000, seed);
+        Both {
+            log_score: advantage(&ranks.log_score),
+            likelihood_ratio: advantage(&ranks.likelihood_ratio),
+            slog: advantage(&ranks.slog),
+        }
+    };
+    worlds.map(world).collect()
+}
+
+fn mean(worlds: &[Both<f64>], statistic: fn(&Both<f64>) -> f64) -> f64 {
+    worlds.iter().map(statistic).sum::<f64>() / worlds.len() as f64
+}
+
+/// Six worlds of 7 days without cover, shared by the tests that read them.
+fn without_cover() -> &'static [Both<f64>] {
+    static WORLDS: OnceLock<Vec<Both<f64>>> = OnceLock::new();
+    WORLDS.get_or_init(|| advantages(&config(MIXNET_NO_COVER, 50, 7), 1..=6))
+}
+
 // From an independent NumPy program: 6 worlds of 50 clients, 7 days, all edges, flow
 // days, no cover. S 0.632 and T 0.988, with a standard deviation of 0.031 and 0.003
 // from world to world.
 #[test]
 fn without_cover_both_statistics_agree_with_an_independent_program() {
-    let config = config(MIXNET_NO_COVER, 50, 7);
-    let (level, linking) = (Level::AllEdges, Linking::FlowDay);
-    let route = RouteDelay::of(&config.profile);
-    let shapes = Shapes::learn(&config, level, linking, 99).unwrap();
-    // The share of the 44 strangers of a writer that a contact beats, over all of them.
-    let advantage = |ranks: Vec<f64>| {
-        assert_eq!(ranks.len(), 125);
-        1.0 - 2.0 * (ranks.iter().sum::<f64>() / 125.0 - 1.0) / 44.0
-    };
-    let worlds = (1..=6).map(|seed| {
-        let simulation = simulate(&config, seed).unwrap();
-        let ranks = contact_rank(&simulation, level, linking, route, &shapes, 1000, seed);
-        (advantage(ranks.log_score), advantage(ranks.likelihood_ratio))
-    });
-    let worlds: Vec<(f64, f64)> = worlds.collect();
-    let score = worlds.iter().map(|world| world.0).sum::<f64>() / 6.0;
-    let ratio = worlds.iter().map(|world| world.1).sum::<f64>() / 6.0;
+    let worlds = without_cover();
+    let score = mean(worlds, |world| world.log_score);
+    let ratio = mean(worlds, |world| world.likelihood_ratio);
     assert!((score - 0.632).abs() <= 0.08, "log score {score}: {worlds:?}");
     assert!(ratio > 0.95, "likelihood ratio {ratio}: {worlds:?}");
+}
+
+// In the NumPy program, on the same worlds, Slog with every cut from 12 up is within
+// 0.01 of S (0.631 against 0.633, 0.637 against 0.628, 0.613 against 0.609); 0.03 is
+// what the choice of the cut on another world may cost.
+#[test]
+fn without_cover_slog_is_never_weaker_than_the_log_score() {
+    let worlds = without_cover();
+    let (score, slog) = (mean(worlds, |world| world.log_score), mean(worlds, |world| world.slog));
+    assert!(slog >= score - 0.03, "slog {slog}, log score {score}: {worlds:?}");
+}
+
+#[test]
+fn slog_takes_the_cut_that_did_best_on_the_world_it_learned_from() {
+    let config = WorldConfig { contacts: 3, ..config(Profile::CURRENT, 20, 2) };
+    let shapes = Shapes::learn(&config, Level::AllEdges, Linking::FlowDay, 7).unwrap();
+    let tried = shapes.slog_advantages();
+    let cuts: Vec<usize> = tried.iter().map(|(cut, _)| *cut).collect();
+    assert_eq!(cuts, SLOG_CUTS);
+    assert!(tried.iter().all(|(_, advantage)| (-1.0..=1.0).contains(advantage)));
+    assert!(tried.iter().any(|(_, advantage)| *advantage != tried[0].1), "{tried:?}");
+    let best = tried.iter().map(|(_, advantage)| *advantage).fold(f64::NEG_INFINITY, f64::max);
+    let first_best = tried.iter().find(|(_, advantage)| *advantage == best).unwrap().0;
+    assert_eq!(shapes.slog_cut(), first_best);
+}
+
+#[test]
+fn the_headline_is_the_best_of_three() {
+    let of = |right| anonymity_sim::adversary::Advantage { days: 1, trials: 100, right };
+    let both = |log_score, likelihood_ratio, slog| Both {
+        log_score: of(log_score),
+        likelihood_ratio: of(likelihood_ratio),
+        slog: of(slog),
+    };
+    assert_eq!(both(60, 70, 80).headline(), of(80));
+    assert_eq!(both(60, 90, 80).headline(), of(90));
+    assert_eq!(both(95, 70, 80).headline(), of(95));
+}
+
+// From the NumPy program: Slog on `current`, 50 clients, 30 days, flow days, all edges:
+// 0.255 always online (0.252 ± 0.030 over 4 worlds, 0.019 from world to world).
+#[test]
+fn slog_on_the_current_profile_always_online_agrees_with_an_independent_program() {
+    let worlds = advantages(&config(Profile::CURRENT, 50, 30), 1..=3);
+    let slog = mean(&worlds, |world| world.slog);
+    assert!((slog - 0.255).abs() <= 0.05, "slog {slog}: {worlds:?}");
+}
+
+// The same, online half of the time in periods of 8 h on average: 0.208 ± 0.028, with
+// about 0.06 from world to world. Eight worlds bring the mean within the 0.06 of the
+// known answer nearly always; they take longer than the suite allows.
+#[test]
+#[ignore = "eight worlds of 30 days: run with --ignored"]
+fn slog_on_the_current_profile_half_offline_agrees_with_an_independent_program() {
+    let online = Online::Sessions { online_fraction: 0.5, mean_online_s: 8.0 * 3600.0 };
+    let config = WorldConfig { online, ..config(Profile::CURRENT, 50, 30) };
+    let worlds = advantages(&config, 1..=8);
+    let slog = mean(&worlds, |world| world.slog);
+    assert!((slog - 0.21).abs() <= 0.06, "slog {slog}: {worlds:?}");
 }

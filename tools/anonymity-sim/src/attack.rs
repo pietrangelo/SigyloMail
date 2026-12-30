@@ -12,7 +12,7 @@ use crate::{
     delay::RouteDelay,
     parallel,
     random::stream,
-    shapes::{Learned, shape, unit},
+    shapes::{Learned, SLOG_CUTS, shape, unit},
     sums::{Curve, Moment, Paths, Way},
     world::{ClientId, Command, DAY_S, Flow, FlowId, Request},
 };
@@ -27,6 +27,13 @@ const PARTS: usize = 32;
 pub const CANDIDATES: usize = 500;
 /// The logarithm of a likelihood ratio stops here, far from the end of `f64`.
 const LN_LIMIT: f64 = 300.0;
+/// Number of cuts of Slog.
+const CUTS: usize = SLOG_CUTS.len();
+
+/// The place in [`SLOG_CUTS`] of the smallest cut that keeps a unit with `deposits`.
+fn slog_bucket(deposits: usize) -> usize {
+    SLOG_CUTS.partition_point(|cut| *cut < deposits)
+}
 
 /// What to measure.
 #[derive(Debug, Clone)]
@@ -71,6 +78,12 @@ pub struct Attack<'a> {
     /// For each of `after_days` and each of `pairs`.
     totals: Vec<Vec<Evidence>>,
     ranked: Vec<RankedUnit>,
+    /// The clients that only Slog needs, to find the reader and the mean of a unit.
+    others: Vec<usize>,
+    /// The place in [`SLOG_CUTS`] of the cut of Slog.
+    cut: usize,
+    /// Whether only Slog is wanted: S and T cost most with many pairs.
+    only_slog: bool,
 }
 
 /// The sums over the units, for one pair of a writer A and a reader X.
@@ -82,6 +95,8 @@ struct Evidence {
     variance: f64,
     /// T.
     likelihood_ratio: f64,
+    /// Slog on the units whose deposits need each cut of [`SLOG_CUTS`], and no smaller.
+    slog: [f64; CUTS],
 }
 
 impl Evidence {
@@ -89,13 +104,24 @@ impl Evidence {
         self.score += other.score;
         self.variance += other.variance;
         self.likelihood_ratio += other.likelihood_ratio;
+        self.slog.iter_mut().zip(other.slog).for_each(|(sum, more)| *sum += more);
     }
 
-    fn statistics(&self) -> Both<f64> {
+    /// Slog with each cut.
+    fn slog_by_cut(&self) -> [f64; CUTS] {
+        let mut total = 0.0;
+        self.slog.map(|part| {
+            total += part;
+            total
+        })
+    }
+
+    fn statistics(&self, cut: usize) -> Both<f64> {
         let deviation = self.variance.sqrt();
         Both {
             log_score: if deviation > 0.0 { self.score / deviation } else { 0.0 },
             likelihood_ratio: self.likelihood_ratio,
+            slog: self.slog_by_cut()[cut],
         }
     }
 }
@@ -105,6 +131,8 @@ struct Pairs {
     clients: Vec<usize>,
     /// Positions of writer and reader in `clients`, sorted by writer.
     places: Vec<(usize, usize)>,
+    /// For each position in `clients`, the pairs of which it is the reader.
+    of_reader: Vec<Vec<usize>>,
     keys: Vec<(ClientId, ClientId)>,
 }
 
@@ -114,8 +142,13 @@ impl Pairs {
         let clients: BTreeSet<_> = keys.iter().flat_map(|(a, b)| [a.0, b.0]).collect();
         let clients: Vec<usize> = clients.into_iter().map(|client| client as usize).collect();
         let place = |id: ClientId| clients.partition_point(|other| *other < id.0 as usize);
-        let places = keys.iter().map(|(a, b)| (place(*a), place(*b))).collect();
-        Self { places, keys: keys.into_iter().collect(), clients }
+        let places: Vec<(usize, usize)> =
+            keys.iter().map(|(a, b)| (place(*a), place(*b))).collect();
+        let mut of_reader = vec![Vec::new(); clients.len()];
+        for (pair, (_, reader)) in places.iter().enumerate() {
+            of_reader[*reader].push(pair);
+        }
+        Self { places, of_reader, keys: keys.into_iter().collect(), clients }
     }
 }
 
@@ -123,7 +156,22 @@ impl<'a> Attack<'a> {
     /// Nothing seen yet. One law for each client.
     pub fn new(plan: Plan, laws: Vec<RouteDelay>, flows: &'a [Flow]) -> Self {
         let pairs = Pairs::new(&plan.pairs);
+        // Slog asks the mean of all the clients; above [`CANDIDATES`], of as many.
+        let mut others: Vec<usize> = (0..laws.len()).collect();
+        if laws.len() > CANDIDATES {
+            others.shuffle(&mut stream(plan.seed, 0, 4));
+        }
+        let wanted = if pairs.keys.is_empty() { 0 } else { CANDIDATES.max(pairs.clients.len()) };
+        let others =
+            others.into_iter().filter(|client| pairs.clients.binary_search(client).is_err());
+        let mut others: Vec<usize> =
+            others.take(wanted - pairs.clients.len().min(wanted)).collect();
+        others.sort_unstable();
+        let cut = plan.shapes.all.slog_cut();
         Self {
+            others,
+            only_slog: false,
+            cut: SLOG_CUTS.iter().position(|other| *other == cut).unwrap_or(CUTS - 1),
             cap_s: laws.iter().map(RouteDelay::cap_s).fold(0.0, f64::max),
             paths: Paths::new(laws, plan.level.sees_returns(), plan.level.frames_seen()),
             flows,
@@ -133,6 +181,11 @@ impl<'a> Attack<'a> {
             ranked: Vec::new(),
             plan,
         }
+    }
+
+    /// The same attack that measures only Slog, with every cut.
+    pub fn only_slog(self) -> Self {
+        Self { only_slog: true, cut: CUTS - 1, ..self }
     }
 
     /// Records what the level sees of these requests.
@@ -177,7 +230,7 @@ impl<'a> Attack<'a> {
     /// Scores what is left, at the end of the world.
     pub fn finish(mut self) -> Findings {
         self.settle(f64::INFINITY, u32::MAX);
-        Findings { pairs: self.pairs.keys, totals: self.totals, ranked: self.ranked }
+        Findings { pairs: self.pairs.keys, totals: self.totals, ranked: self.ranked, cut: self.cut }
     }
 
     fn score_day(&mut self, day: u32, mut events: Vec<Linked>) {
@@ -264,13 +317,14 @@ impl<'a> Attack<'a> {
             }
         }
         let count = units.deposits.len();
-        if real == 0 {
+        if count == 0 {
             return vec![Evidence::default(); self.pairs.keys.len()];
         }
         let shares = Shares::new(self.flows, self.paths.clients(), count, real, &dummies);
 
         let clients = &self.pairs.clients;
-        let curves = units.events.curves(&self.paths, clients);
+        let everyone: Vec<usize> = clients.iter().chain(&self.others).copied().collect();
+        let curves = units.events.curves(&self.paths, &everyone);
         let parts = parallel::map(PARTS, |part| {
             let mut sums = Sums::new(clients.len(), self.pairs.keys.len());
             let range = count * part / PARTS..count * (part + 1) / PARTS;
@@ -284,10 +338,13 @@ impl<'a> Attack<'a> {
                         shapes: &self.plan.shapes,
                         profile: client % profiles,
                     };
-                    own.scores(&units, block.clone(), written, &read)
+                    own.scores(&units, block.clone(), written, read)
                 };
                 let scores: Vec<Scores> = clients.iter().enumerate().map(score).collect();
-                sums.add_block(&scores, &units.deposits[block], &self.pairs.places);
+                if !self.only_slog {
+                    sums.add_block(&scores, &units.deposits[block.clone()], &self.pairs.places);
+                }
+                self.add_slog(&mut sums, &scores, &curves, &units, block);
             }
             sums
         });
@@ -295,13 +352,62 @@ impl<'a> Attack<'a> {
         parts.iter().for_each(|part| total.add(part));
 
         let deposits: f64 = units.deposits.iter().sum();
-        let evidence = |(&(writer, reader), &[score, likelihood_ratio]): (&(_, _), &[f64; 2])| {
+        let evidence = |((&(writer, reader), &[score, likelihood_ratio]), slog): (
+            (&(_, _), &[f64; 2]),
+            &[f64; CUTS],
+        )| {
             let [written, ..]: [f64; 3] = total.clients[writer];
             let [_, weight, variance]: [f64; 3] = total.clients[reader];
             let usual = written / deposits;
-            Evidence { score: score - usual * weight, variance, likelihood_ratio }
+            Evidence { score: score - usual * weight, variance, likelihood_ratio, slog: *slog }
         };
-        self.pairs.places.iter().zip(&total.pairs).map(evidence).collect()
+        let pairs = self.pairs.places.iter().zip(&total.pairs);
+        pairs.zip(&total.slog).map(evidence).collect()
+    }
+
+    /// Slog of the units of a block with few enough deposits: each goes to the pairs
+    /// whose reader is the client most likely to read it, ties to the lowest number.
+    fn add_slog(
+        &self,
+        sums: &mut Sums,
+        scores: &[Scores],
+        curves: &Curves<'_>,
+        units: &Units,
+        block: std::ops::Range<usize>,
+    ) {
+        let cut = SLOG_CUTS[self.cut];
+        let clients = &self.pairs.clients;
+        let everyone = (clients.len() + self.others.len()) as f64;
+        for (row, unit) in block.enumerate() {
+            let deposits = units.deposits[unit] as usize;
+            if deposits > cut {
+                continue;
+            }
+            // The most likely reader: its read score, its number, its place if in a pair.
+            let mut best = (f64::NEG_INFINITY, usize::MAX, None);
+            let mut better = |read: f64, client: usize, place: Option<usize>| {
+                if read > best.0 || (read == best.0 && client < best.1) {
+                    best = (read, client, place);
+                }
+            };
+            let mut written = 0.0;
+            for (place, own) in scores.iter().enumerate() {
+                better(own.ln_read[row], clients[place], Some(place));
+                written += own.ln_written[row];
+            }
+            for (index, client) in self.others.iter().enumerate() {
+                let (write, read) = curves.ln_ratios_of(clients.len() + index, &units.events, unit);
+                better(read, *client, None);
+                written += write;
+            }
+            let (_, _, Some(reader)) = best else { continue };
+            let mean = written / everyone;
+            let bucket = slog_bucket(deposits);
+            for &pair in &self.pairs.of_reader[reader] {
+                let writer = self.pairs.places[pair].0;
+                sums.slog[pair][bucket] += scores[writer].ln_written[row] - mean;
+            }
+        }
     }
 }
 
@@ -363,6 +469,11 @@ impl Curves<'_> {
         moments: &Moments,
         units: std::ops::Range<usize>,
     ) -> (Vec<f64>, Vec<f64>) {
+        units.map(|unit| self.ln_ratios_of(place, moments, unit)).unzip()
+    }
+
+    /// `ln W` and `ln V` of one unit for the client at `place`.
+    fn ln_ratios_of(&self, place: usize, moments: &Moments, unit: usize) -> (f64, f64) {
         let sum = |curves: &[Curve<'_>], moments: &[Moment]| {
             curves.get(place).map_or(0.0, |curve| f64::from(curve.ln_ratios(moments)))
         };
@@ -370,12 +481,9 @@ impl Curves<'_> {
             sum(&self.forward, &moments.forward[events.clone()])
                 + sum(&self.backward, &moments.backward[events])
         };
-        let of_unit = |unit: usize| {
-            let start = if unit == 0 { 0 } else { moments.reads[unit - 1].1 };
-            let (reads, end) = moments.reads[unit];
-            (of(start..reads), of(reads..end))
-        };
-        units.map(of_unit).unzip()
+        let start = if unit == 0 { 0 } else { moments.reads[unit - 1].1 };
+        let (reads, end) = moments.reads[unit];
+        (of(start..reads), of(reads..end))
     }
 }
 
@@ -398,7 +506,7 @@ const SMALLEST_SHARE: f64 = 1e-9;
 
 impl Shares {
     fn new(flows: &[Flow], clients: usize, count: usize, real: usize, dummies: &[usize]) -> Self {
-        let real_flows = flows.iter().filter(|flow| flow.real).count() as f64;
+        let real_flows = flows.iter().filter(|flow| flow.real).count().max(1) as f64;
         let share = |units: usize| units as f64 / count as f64;
         let of_profile = |(profile, units): (usize, &usize)| {
             let alike = (profile..clients).step_by(dummies.len()).count().max(1);
@@ -430,6 +538,8 @@ struct Client<'a> {
 struct Scores {
     /// `ln W_A`.
     ln_written: Vec<f64>,
+    /// `ln V_X`.
+    ln_read: Vec<f64>,
     /// `W_A - 1`.
     written: Vec<f64>,
     /// The part of `D` of A.
@@ -448,7 +558,7 @@ impl Client<'_> {
         units: &Units,
         block: std::ops::Range<usize>,
         ln_written: Vec<f64>,
-        ln_read: &[f64],
+        ln_read: Vec<f64>,
     ) -> Scores {
         let Self { shares, shapes: Learned { all, of_readers }, profile, dummies } = self;
         let rest_real = (shares.real - 2.0 * shares.contacts).max(SMALLEST_SHARE);
@@ -462,8 +572,10 @@ impl Client<'_> {
             read: Vec::with_capacity(size),
             as_reader: Vec::with_capacity(size),
             ln_written,
+            ln_read,
         };
-        for ((shape, ln_w), ln_v) in units.shapes[block].iter().zip(&scores.ln_written).zip(ln_read)
+        for ((shape, ln_w), ln_v) in
+            units.shapes[block].iter().zip(&scores.ln_written).zip(&scores.ln_read)
         {
             let w = ln_w.clamp(-LN_LIMIT, LN_LIMIT).exp();
             let v = ln_v.clamp(-LN_LIMIT, LN_LIMIT).exp();
@@ -496,11 +608,17 @@ struct Sums {
     clients: Vec<[f64; 3]>,
     /// For each pair those of `P_X ln W_A` and of T.
     pairs: Vec<[f64; 2]>,
+    /// For each pair Slog, by the cut that the units need.
+    slog: Vec<[f64; CUTS]>,
 }
 
 impl Sums {
     fn new(clients: usize, pairs: usize) -> Self {
-        Self { clients: vec![[0.0; 3]; clients], pairs: vec![[0.0; 2]; pairs] }
+        Self {
+            clients: vec![[0.0; 3]; clients],
+            pairs: vec![[0.0; 2]; pairs],
+            slog: vec![[0.0; CUTS]; pairs],
+        }
     }
 
     fn add_block(&mut self, scores: &[Scores], deposits: &[f64], places: &[(usize, usize)]) {
@@ -523,6 +641,8 @@ impl Sums {
         clients.zip(other.clients.as_flattened()).for_each(|(sum, more)| *sum += more);
         let pairs = self.pairs.as_flattened_mut().iter_mut();
         pairs.zip(other.pairs.as_flattened()).for_each(|(sum, more)| *sum += more);
+        let slog = self.slog.as_flattened_mut().iter_mut();
+        slog.zip(other.slog.as_flattened()).for_each(|(sum, more)| *sum += more);
     }
 }
 
@@ -580,13 +700,22 @@ pub struct Findings {
     totals: Vec<Vec<Evidence>>,
     /// M1.
     pub ranked: Vec<RankedUnit>,
+    /// The place of the cut of Slog in [`SLOG_CUTS`].
+    cut: usize,
 }
 
 impl Findings {
     /// The statistics of a pair of the plan at the checkpoint of this index.
     pub fn statistics(&self, checkpoint: usize, pair: (ClientId, ClientId)) -> Both<f64> {
         let index = self.pairs.binary_search(&pair).ok();
-        index.map_or_else(Both::default, |index| self.totals[checkpoint][index].statistics())
+        index
+            .map_or_else(Both::default, |index| self.totals[checkpoint][index].statistics(self.cut))
+    }
+
+    /// Slog of a pair with each of [`SLOG_CUTS`], in their order.
+    pub(crate) fn slog_by_cut(&self, checkpoint: usize, pair: (ClientId, ClientId)) -> [f64; CUTS] {
+        let index = self.pairs.binary_search(&pair).ok();
+        index.map_or([0.0; CUTS], |index| self.totals[checkpoint][index].slog_by_cut())
     }
 }
 

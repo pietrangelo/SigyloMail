@@ -27,31 +27,30 @@ pub struct Profile {
     pub down_factor: f64,
     /// Whether the client sends cover traffic.
     pub cover: bool,
+    /// How a client with cover chooses what to deposit.
+    pub cover_shape: CoverShape,
 }
 
-/// The named profiles: every published table names one of them.
+/// How a client with cover chooses what to deposit at each tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverShape {
+    /// Queued real replicas first, then dummy ones.
+    Legacy,
+    /// A uniform pick among the flows it writes, each with its own queue; a filler
+    /// message where the queue is empty.
+    Uniform,
+}
+
+/// The named profiles: every published table names one of them. Each profile with
+/// cover has a twin with the suffix `-u` and the uniform cover.
 pub const PROFILES: &[Profile] = &[
     Profile::CURRENT,
-    Profile { name: "half", deposits_per_day: 240.0, reads_per_day: 1080.0, ..Profile::CURRENT },
-    Profile { name: "quarter", deposits_per_day: 120.0, reads_per_day: 540.0, ..Profile::CURRENT },
-    Profile {
-        name: "half-slow",
-        deposits_per_day: 240.0,
-        reads_per_day: 1080.0,
-        flows: 16,
-        hop_delay_s: 120.0,
-        ..Profile::CURRENT
-    },
-    Profile {
-        name: "quarter-slow",
-        deposits_per_day: 120.0,
-        reads_per_day: 540.0,
-        flows: 16,
-        hop_delay_s: 240.0,
-        ..Profile::CURRENT
-    },
-    Profile { name: "few-flows", flows: 16, ..Profile::CURRENT },
-    Profile { name: "quick-mix", hop_delay_s: 20.0, ..Profile::CURRENT },
+    HALF,
+    QUARTER,
+    HALF_SLOW,
+    QUARTER_SLOW,
+    FEW_FLOWS,
+    QUICK_MIX,
     Profile { name: "mixnet-no-cover", cover: false, ..Profile::CURRENT },
     Profile {
         name: "tor-like",
@@ -62,7 +61,37 @@ pub const PROFILES: &[Profile] = &[
         ..Profile::CURRENT
     },
     Profile::NO_PROTECTION,
+    Profile::CURRENT.uniform("current-u"),
+    HALF.uniform("half-u"),
+    QUARTER.uniform("quarter-u"),
+    HALF_SLOW.uniform("half-slow-u"),
+    QUARTER_SLOW.uniform("quarter-slow-u"),
+    FEW_FLOWS.uniform("few-flows-u"),
+    QUICK_MIX.uniform("quick-mix-u"),
 ];
+
+const HALF: Profile =
+    Profile { name: "half", deposits_per_day: 240.0, reads_per_day: 1080.0, ..Profile::CURRENT };
+const QUARTER: Profile =
+    Profile { name: "quarter", deposits_per_day: 120.0, reads_per_day: 540.0, ..Profile::CURRENT };
+const HALF_SLOW: Profile = Profile {
+    name: "half-slow",
+    deposits_per_day: 240.0,
+    reads_per_day: 1080.0,
+    flows: 16,
+    hop_delay_s: 120.0,
+    ..Profile::CURRENT
+};
+const QUARTER_SLOW: Profile = Profile {
+    name: "quarter-slow",
+    deposits_per_day: 120.0,
+    reads_per_day: 540.0,
+    flows: 16,
+    hop_delay_s: 240.0,
+    ..Profile::CURRENT
+};
+const FEW_FLOWS: Profile = Profile { name: "few-flows", flows: 16, ..Profile::CURRENT };
+const QUICK_MIX: Profile = Profile { name: "quick-mix", hop_delay_s: 20.0, ..Profile::CURRENT };
 
 impl Profile {
     /// The values of RFC 0001.
@@ -79,6 +108,7 @@ impl Profile {
         down_frame_bytes: 16_384,
         down_factor: 1.25,
         cover: true,
+        cover_shape: CoverShape::Legacy,
     };
 
     /// Almost no delay and no cover: the attack must win against it.
@@ -90,6 +120,11 @@ impl Profile {
         cover: false,
         ..Self::CURRENT
     };
+
+    /// The same with the uniform cover, under another name.
+    const fn uniform(self, name: &'static str) -> Self {
+        Self { name, cover_shape: CoverShape::Uniform, ..self }
+    }
 
     /// The profile called `name` in [`PROFILES`].
     pub fn named(name: &str) -> Option<Self> {

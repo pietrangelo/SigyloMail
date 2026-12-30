@@ -13,7 +13,7 @@ use rand::{Rng, RngExt, rngs::ChaCha8Rng, seq::SliceRandom};
 use crate::{
     delay::RouteDelay,
     parallel,
-    profile::Profile,
+    profile::{CoverShape, Profile},
     random::{derive, exponential, mix, stream},
     world::{
         ClientId, Command, ConfigError, DAY_S, EventTruth, Flow, FlowId, Gateway, GroundTruth,
@@ -23,6 +23,9 @@ use crate::{
 
 /// How long after the end of a day a miss closes it for the reader.
 const DAY_GRACE_S: f64 = 3600.0;
+/// The same under a uniform cover: long enough for a second replica that waits for
+/// the next pick of its flow.
+const UNIFORM_DAY_GRACE_S: f64 = 12.0 * 3600.0;
 /// Range of the delay of an ACK after the message arrives.
 const ACK_DELAY_S: (f64, f64) = (3600.0, DAY_S);
 /// Probability that a FETCH asks for the next expected counter.
@@ -49,6 +52,8 @@ enum Purpose {
     Reader,
     Slots,
     Mailboxes,
+    /// The flows a uniform cover picks: nothing else draws from it.
+    Picks,
 }
 
 /// The clients to simulate: all alike, or half of them with another profile.
@@ -252,11 +257,20 @@ impl Ticks {
     }
 }
 
+/// A message of the ground truth: real mail, or a filler of a uniform cover.
+#[derive(Debug, Clone, Copy)]
+enum Mail {
+    /// Its number among the real messages of the world.
+    Real(u32),
+    /// Its number among the fillers of its writer.
+    Filler(u32),
+}
+
 /// A message to deposit, with one or two replicas still to send.
 #[derive(Clone, Copy)]
 struct Queued {
     flow: FlowId,
-    message: Option<u32>,
+    message: Option<Mail>,
     /// Given when the first replica leaves.
     at: Option<Counter>,
 }
@@ -266,14 +280,15 @@ struct Placed {
     flow: FlowId,
     at: Counter,
     replica: u8,
-    message: Option<u32>,
+    message: Option<(ClientId, Mail)>,
+    sent: f64,
     arrived: f64,
 }
 
 /// The half of a client that deposits.
 struct Writer {
     road: Road,
-    cover: bool,
+    cover: Option<CoverShape>,
     /// When each real message is written, its flow and its number.
     mail: VecDeque<(f64, FlowId, u32)>,
     dummy_flows: Vec<FlowId>,
@@ -281,7 +296,12 @@ struct Writer {
     counters: BTreeMap<FlowId, Counter>,
     real: VecDeque<Queued>,
     dummy: VecDeque<Queued>,
+    /// For a uniform cover: every flow it writes, real ones first, with its queue.
+    written: Vec<(FlowId, VecDeque<Queued>)>,
+    /// The fillers it wrote.
+    fillers: Vec<Message>,
     ticks: Ticks,
+    picks: ChaCha8Rng,
     rng: ChaCha8Rng,
     requests: Vec<Request>,
     placed: Vec<Placed>,
@@ -290,14 +310,39 @@ struct Writer {
 impl Writer {
     fn advance(&mut self, until: f64, online: &[(f64, f64)]) {
         self.requests.clear();
-        if self.cover {
+        if self.cover == Some(CoverShape::Uniform) {
+            while let Some(tick) = self.ticks.before(until, online) {
+                self.collect_mail(tick.time);
+                let pick = self.picks.random_range(0..self.written.len());
+                let (flow, queue) = &mut self.written[pick];
+                if queue.is_empty() {
+                    let number = self.fillers.len() as u32;
+                    self.fillers.push(Message {
+                        flow: *flow,
+                        written: tick.time,
+                        delivered: None,
+                        deliveries: 0,
+                        filler: true,
+                        first_replica: Some(tick.time),
+                    });
+                    let message = Some(Mail::Filler(number));
+                    queue.push_back(Queued { flow: *flow, message, at: None });
+                }
+                let mut queue = std::mem::take(queue);
+                self.deposit(&mut queue, tick, online);
+                self.written[pick].1 = queue;
+            }
+        } else if self.cover.is_some() {
             while let Some(tick) = self.ticks.before(until, online) {
                 self.collect_mail(tick.time);
                 if self.real.is_empty() && self.dummy.is_empty() {
                     let flow = self.dummy_flows[self.rng.random_range(0..self.dummy_flows.len())];
                     self.dummy.push_back(Queued { flow, message: None, at: None });
                 }
-                self.deposit(tick, online);
+                let real = !self.real.is_empty();
+                let mut queue = std::mem::take(if real { &mut self.real } else { &mut self.dummy });
+                self.deposit(&mut queue, tick, online);
+                *(if real { &mut self.real } else { &mut self.dummy }) = queue;
             }
         } else {
             while let Some(&(written, ..)) = self.mail.front() {
@@ -305,9 +350,10 @@ impl Writer {
                     return;
                 };
                 self.collect_mail(written);
-                while !self.real.is_empty() {
+                let mut queue = std::mem::take(&mut self.real);
+                while !queue.is_empty() {
                     let gateway = coin(&mut self.rng);
-                    self.deposit(Tick { time, gateway }, online);
+                    self.deposit(&mut queue, Tick { time, gateway }, online);
                 }
             }
         }
@@ -316,13 +362,18 @@ impl Writer {
     fn collect_mail(&mut self, now: f64) {
         while let Some(&(_, flow, message)) = self.mail.front().filter(|mail| mail.0 <= now) {
             self.mail.pop_front();
-            self.real.push_back(Queued { flow, message: Some(message), at: None });
+            let queued = Queued { flow, message: Some(Mail::Real(message)), at: None };
+            match self.written.iter_mut().find(|(own, _)| *own == flow) {
+                Some((_, queue)) if self.cover == Some(CoverShape::Uniform) => {
+                    queue.push_back(queued);
+                }
+                _ => self.real.push_back(queued),
+            }
         }
     }
 
-    /// Sends the oldest replica, a real one if there is.
-    fn deposit(&mut self, tick: Tick, online: &[(f64, f64)]) {
-        let queue = if self.real.is_empty() { &mut self.dummy } else { &mut self.real };
+    /// Sends the oldest replica of a queue.
+    fn deposit(&mut self, queue: &mut VecDeque<Queued>, tick: Tick, online: &[(f64, f64)]) {
         let Some(queued) = queue.front_mut() else { return };
         let Queued { flow, message, .. } = *queued;
         let (at, replica) = if let Some(at) = queued.at {
@@ -341,12 +392,21 @@ impl Writer {
         };
         let ask = Ask { command: Command::Deposit, flow, at, replica };
         let request = self.road.send(&mut self.rng, tick, &ask, online);
-        self.placed.push(Placed { flow, at, replica, message, arrived: request.seen.arrived });
+        self.placed.push(Placed {
+            flow,
+            at,
+            replica,
+            message: message.map(|message| (self.road.client, message)),
+            sent: tick.time,
+            arrived: request.seen.arrived,
+        });
         self.requests.push(request);
     }
 
     fn oldest_open_day(&self) -> Option<u32> {
-        self.real.iter().chain(&self.dummy).filter_map(|queued| queued.at).map(|at| at.day).min()
+        let written = self.written.iter().flat_map(|(_, queue)| queue);
+        let queued = self.real.iter().chain(&self.dummy).chain(written);
+        queued.filter_map(|queued| queued.at).map(|at| at.day).min()
     }
 }
 
@@ -354,7 +414,7 @@ impl Writer {
 #[derive(Clone, Copy)]
 struct Stored {
     arrived: [f64; 2],
-    message: Option<u32>,
+    message: Option<(ClientId, Mail)>,
 }
 
 /// The slots of one flow that are or will be full, by day and counter.
@@ -414,6 +474,8 @@ struct Progress {
 /// The half of a client that reads.
 struct Reader {
     road: Road,
+    /// How long after the end of a day a miss closes it.
+    grace_s: f64,
     /// The first of its flows: the others follow.
     first_flow: usize,
     progress: Vec<Progress>,
@@ -425,7 +487,7 @@ struct Reader {
     ticks: Ticks,
     rng: ChaCha8Rng,
     requests: Vec<Request>,
-    delivered: Vec<(u32, f64)>,
+    delivered: Vec<((ClientId, Mail), f64)>,
 }
 
 impl Reader {
@@ -499,7 +561,8 @@ impl Reader {
                 }
                 let message = self.stored(shelves, flow, at).and_then(|stored| stored.message);
                 self.delivered.extend(message.map(|message| (message, time)));
-            } else if at == progress.expected && sent >= f64::from(at.day + 1) * DAY_S + DAY_GRACE_S
+            } else if at == progress.expected
+                && sent >= f64::from(at.day + 1) * DAY_S + self.grace_s
             {
                 progress.expected = Counter { day: at.day + 1, number: 0 };
                 progress.received.retain(|old| old.day + REMEMBERED_DAYS > at.day);
@@ -582,11 +645,13 @@ impl World {
             let online = &world.online[client];
 
             let mut mail = Vec::new();
+            let mut outgoing = Vec::new();
             let mut written = rng(Purpose::Messages, client);
             for reader in &graph[client] {
                 let reader = reader.0 as usize;
                 let place = graph[reader].iter().position(|writer| *writer == id);
                 let flow = FlowId((first_flows[reader] + place.unwrap_or_default()) as u32);
+                outgoing.push(flow);
                 let mean_gap_s = DAY_S / messages_per_day;
                 let mut time = exponential(&mut written, mean_gap_s);
                 while time < end {
@@ -601,16 +666,26 @@ impl World {
                 written,
                 delivered: None,
                 deliveries: 0,
+                filler: false,
+                first_replica: None,
             }));
             let numbered = (first_message as u32..).zip(mail);
+            let dummy_flows: Vec<FlowId> =
+                (contacts..profile.flows).map(|flow| FlowId((first_flow + flow) as u32)).collect();
+            let uniform = profile.cover && profile.cover_shape == CoverShape::Uniform;
+            let every_flow = outgoing.into_iter().chain(dummy_flows.iter().copied());
 
             world.writers.push(Writer {
                 road: road(),
-                cover: profile.cover,
+                cover: profile.cover.then_some(profile.cover_shape),
                 mail: numbered.map(|(number, (time, flow))| (time, flow, number)).collect(),
-                dummy_flows: (contacts..profile.flows)
-                    .map(|flow| FlowId((first_flow + flow) as u32))
-                    .collect(),
+                written: if uniform {
+                    every_flow.map(|flow| (flow, VecDeque::new())).collect()
+                } else {
+                    Vec::new()
+                },
+                dummy_flows,
+                fillers: Vec::new(),
                 counters: BTreeMap::new(),
                 real: VecDeque::new(),
                 dummy: VecDeque::new(),
@@ -619,6 +694,7 @@ impl World {
                     profile.deposits_per_day,
                     online,
                 ),
+                picks: rng(Purpose::Picks, client),
                 rng: rng(Purpose::Writer, client),
                 requests: Vec::new(),
                 placed: Vec::new(),
@@ -630,6 +706,7 @@ impl World {
                 || Progress { expected: Counter { day: 0, number: 0 }, received: Vec::new() };
             world.readers.push(Reader {
                 road: road(),
+                grace_s: if uniform { UNIFORM_DAY_GRACE_S } else { DAY_GRACE_S },
                 first_flow,
                 progress: std::iter::repeat_with(start).take(profile.flows).collect(),
                 round: (0..visited).collect(),
@@ -659,6 +736,9 @@ impl World {
         for placed in self.writers.iter_mut().flat_map(|writer| writer.placed.drain(..)) {
             let shelf = &mut self.shelves[placed.flow.0 as usize];
             if placed.replica == 0 {
+                if let Some((_, Mail::Real(message))) = placed.message {
+                    self.messages[message as usize].first_replica.get_or_insert(placed.sent);
+                }
                 // The writer numbers the messages of a day from zero, without gaps.
                 let stored =
                     Stored { arrived: [placed.arrived, f64::INFINITY], message: placed.message };
@@ -672,8 +752,13 @@ impl World {
         let shelves = &self.shelves;
         parallel::for_each_mut(&mut self.readers, |r| r.advance(until, shelves, of(&r.road)));
         for reader in &mut self.readers {
-            for (message, time) in reader.delivered.drain(..) {
-                let message = &mut self.messages[message as usize];
+            for ((writer, mail), time) in reader.delivered.drain(..) {
+                let message = match mail {
+                    Mail::Real(number) => &mut self.messages[number as usize],
+                    Mail::Filler(number) => {
+                        &mut self.writers[writer.0 as usize].fillers[number as usize]
+                    }
+                };
                 message.delivered.get_or_insert(time);
                 message.deliveries += 1;
             }
@@ -711,10 +796,17 @@ impl World {
         &self.flows
     }
 
-    /// The truth, without the events.
+    /// The truth, without the events: the real messages first, then the fillers of
+    /// each writer.
     pub fn into_truth(self) -> GroundTruth {
-        let Self { flows, online, messages, .. } = self;
+        let Self { flows, online, mut messages, writers, .. } = self;
+        writers.into_iter().for_each(|writer| messages.extend(writer.fillers));
         GroundTruth { flows, online, messages, events: Vec::new() }
+    }
+
+    /// The real messages, without the fillers.
+    pub fn into_mail(self) -> Vec<Message> {
+        self.messages
     }
 }
 

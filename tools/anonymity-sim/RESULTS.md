@@ -1,5 +1,25 @@
 # Anonymity simulator: first results (SW-002, partial)
 
+## Update 2026-12-30: making dummy flows look like real ones made things worse
+
+Tried on the owner's choice ("fix the dummy traffic first"). Rule tested (`--cover-shape uniform`, profiles `*-u`): at each deposit tick the client picks one of the flows it writes uniformly at random and sends that flow's next replica, or a filler message if it has none. Real and dummy flow-days then carry the same number of deposits (about 15). Measured, and confirmed by the independent NumPy implementation (12 worlds each):
+
+| 50 clients, 30 days, all edges, flow day | legacy (today) | uniform |
+|---|---|---|
+| Best attack, always online | 0.26-0.29 | **0.56-0.57** |
+| Best attack, online half of the time | 0.26 | 0.62 |
+| Slot linkage only | 0.07 | 0.06 |
+| Median latency, always online | 33 min | 6.7 h |
+
+Cause: every deposit carries the same small timing evidence about its writer (unchanged, about 0.22 nats). Under `uniform` a real flow receives about 15 deposits a day instead of 4, so a linked flow-day carries about five times more evidence about who wrote it. Hiding the count costs more than the count revealed.
+
+What follows:
+- The protection depends above all on whether an adversary can **group the slots of one flow-day**. With slot linkage only, every profile stays near chance; with flow-day grouping, today's profile reaches about 0.26 after 30 days. The flow-day oracle is pessimistic: what mailboxes can really link (for example by chaining a reader's reads, L3) has not been measured yet, and is the next thing to measure.
+- Fewer deposits per real flow-day is better, not worse. Dummy traffic should not be poured into real flows.
+- A third statistic ("slog") was added: it reaches about 0.29 on today's profile with 24 worlds (0.37 with 6 worlds was noise; no ground truth used, checked by an independent review).
+- `uniform` stays in the tool as a documented negative result. RFC 0001 is unchanged.
+
+
 Date: 2026-12-29. Tool: `tools/anonymity-sim`, model in this file's section "Model". These are **attacker-side bounds**: a number is what one passive attack achieved. An attack that fails does not prove the protocol safe, and a stronger attack exists for at least one case below.
 
 ## Question

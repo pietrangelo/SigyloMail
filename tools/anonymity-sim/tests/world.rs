@@ -11,10 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anonymity_sim::{
-    profile::Profile,
+    profile::{CoverShape, PROFILES, Profile},
     world::{
-        ClientId, Command, ConfigError, DAY_S, EventTruth, Gateway, LinkFrame, MAILBOXES, Message,
-        Online, Simulation, SlotId, WorldConfig, simulate,
+        ClientId, Command, ConfigError, DAY_S, EventTruth, FlowId, Gateway, LinkFrame, MAILBOXES,
+        Message, Online, Simulation, SlotId, WorldConfig, simulate,
     },
 };
 
@@ -29,6 +29,24 @@ fn config() -> WorldConfig {
         days: 3,
         online: Online::Always,
     }
+}
+
+const CURRENT_U: Profile =
+    Profile { name: "current-u", cover_shape: CoverShape::Uniform, ..Profile::CURRENT };
+
+fn uniform() -> WorldConfig {
+    WorldConfig { profile: CURRENT_U, ..config() }
+}
+
+/// The deposits of each client, in the order it sent them: when, and in which flow.
+fn deposits_by_client(simulation: &Simulation) -> BTreeMap<ClientId, Vec<(f64, FlowId)>> {
+    let mut sent: BTreeMap<ClientId, Vec<(f64, FlowId)>> = BTreeMap::new();
+    let events = simulation.trace.events.iter().zip(&simulation.truth.events);
+    for (_, truth) in events.filter(|(seen, _)| seen.command == Command::Deposit) {
+        sent.entry(truth.client).or_default().push((truth.sent, truth.flow));
+    }
+    sent.values_mut().for_each(|list| list.sort_by(|a, b| a.0.total_cmp(&b.0)));
+    sent
 }
 
 fn without_cover() -> WorldConfig {
@@ -365,6 +383,192 @@ fn the_same_seed_gives_the_same_world_and_another_seed_another() {
     assert!(first.trace.sends != run(&config, 19).trace.sends);
 }
 
+#[test]
+fn every_profile_with_cover_has_a_uniform_twin_and_the_old_names_stay_legacy() {
+    let mut twins = 0;
+    for profile in PROFILES.iter().filter(|p| p.cover && p.cover_shape == CoverShape::Legacy) {
+        let twin = Profile::named(&format!("{}-u", profile.name));
+        let twin = twin.unwrap_or_else(|| panic!("{} has no twin", profile.name));
+        assert_eq!(
+            Profile { name: profile.name, cover_shape: CoverShape::Legacy, ..twin },
+            *profile
+        );
+        assert_eq!(twin.cover_shape, CoverShape::Uniform);
+        twins += 1;
+    }
+    assert_eq!(twins, 7);
+    for name in ["mixnet-no-cover", "tor-like", "no-protection"] {
+        assert_eq!(Profile::named(&format!("{name}-u")), None);
+    }
+    assert_eq!(Profile::CURRENT.cover_shape, CoverShape::Legacy);
+}
+
+#[test]
+fn with_a_uniform_cover_a_client_ticks_as_often_as_its_profile_says() {
+    let config = uniform();
+    let simulation = run(&config, 30);
+    let client_days = config.clients as f64 * f64::from(config.days);
+    assert_poisson(count(&simulation, &[Command::Deposit]), 480.0 * client_days, "deposits");
+    let reads = count(&simulation, &[Command::Fetch, Command::Ack]);
+    assert_poisson(reads, 2160.0 * client_days, "reads");
+}
+
+#[test]
+fn with_a_uniform_cover_every_flow_a_client_writes_is_picked_alike() {
+    let config = WorldConfig { days: 4, ..uniform() };
+    let simulation = run(&config, 31);
+    let flows = &simulation.truth.flows;
+    let mut picked: BTreeMap<FlowId, usize> = BTreeMap::new();
+    for (_, list) in deposits_by_client(&simulation) {
+        for (_, flow) in list {
+            *picked.entry(flow).or_default() += 1;
+        }
+    }
+    // 480 picks a day among 32 flows: 60 in 4 days for each flow.
+    assert_eq!(picked.len(), flows.len(), "a flow was never picked");
+    let mean = |real: bool| {
+        let of_kind = picked.iter().filter(|(flow, _)| flows[flow.0 as usize].real == real);
+        let counts: Vec<f64> = of_kind.map(|(_, count)| *count as f64).collect();
+        counts.iter().sum::<f64>() / counts.len() as f64
+    };
+    for (real, mean) in [(true, mean(true)), (false, mean(false))] {
+        assert!((mean - 60.0).abs() < 3.0, "real {real}: {mean} deposits per flow");
+    }
+    for (flow, count) in &picked {
+        assert!((*count as f64 - 60.0).abs() <= 5.0 * 60.0_f64.sqrt(), "{flow:?}: {count}");
+    }
+}
+
+#[test]
+fn with_a_uniform_cover_each_flow_sends_its_replicas_in_order() {
+    let simulation = run(&with_sessions(uniform()), 32);
+    let mut last: BTreeMap<FlowId, (u32, u32)> = BTreeMap::new();
+    let mut by_time: Vec<&EventTruth> = simulation
+        .trace
+        .events
+        .iter()
+        .zip(&simulation.truth.events)
+        .filter(|(seen, _)| seen.command == Command::Deposit)
+        .map(|(_, truth)| truth)
+        .collect();
+    by_time.sort_by(|a, b| a.sent.total_cmp(&b.sent));
+    for truth in by_time {
+        let now = (truth.day, truth.counter);
+        let before = last.insert(truth.flow, now).unwrap_or((0, 0));
+        assert!(before <= now, "{truth:?} after {before:?}");
+    }
+}
+
+#[test]
+fn with_a_uniform_cover_fillers_are_messages_read_like_real_ones() {
+    let config = uniform();
+    let simulation = run(&config, 33);
+    let truth = &simulation.truth;
+    let real_flow = |message: &Message| truth.flows[message.flow.0 as usize].real;
+    let (fillers, mail): (Vec<&Message>, Vec<&Message>) =
+        truth.messages.iter().partition(|message| message.filler);
+    assert!(mail.iter().all(|message| real_flow(message)));
+    let mean = config.messages_per_day * f64::from(config.days) * 100.0;
+    assert_poisson(mail.len(), mean, "real messages");
+    // Fillers go where a pick found nothing: in real flows too.
+    assert!(fillers.iter().any(|message| real_flow(message)));
+    assert!(fillers.iter().any(|message| !real_flow(message)));
+    let settled = simulation.trace.seconds - DAY_S;
+    for message in truth.messages.iter().filter(|m| m.written < settled) {
+        assert_eq!(message.deliveries, 1, "{message:?}");
+        assert!(message.first_replica.is_some_and(|sent| sent >= message.written), "{message:?}");
+    }
+    let delivered = mail.iter().filter(|m| m.delivered.is_some()).count();
+    assert_eq!(truth.latencies().len(), delivered, "fillers have no latency");
+}
+
+#[test]
+fn a_legacy_cover_writes_no_fillers() {
+    let simulation = run(&config(), 34);
+    assert!(simulation.truth.messages.iter().all(|message| !message.filler));
+    let first = |m: &Message| m.first_replica.is_some_and(|sent| sent >= m.written);
+    let settled = simulation.trace.seconds - DAY_S;
+    assert!(simulation.truth.messages.iter().filter(|m| m.written < settled).all(first));
+}
+
+#[test]
+fn with_a_uniform_cover_a_client_offline_neither_sends_nor_loses_its_mail() {
+    let config = with_sessions(uniform());
+    let simulation = run(&config, 35);
+    for event in &simulation.truth.events {
+        let online = &simulation.truth.online[event.client.0 as usize];
+        assert!(
+            online.iter().any(|&(start, end)| (start..=end).contains(&event.sent)),
+            "{event:?} was sent offline"
+        );
+    }
+    let written_offline = |message: &&Message| {
+        let writer = simulation.truth.flows[message.flow.0 as usize].writer;
+        let online = &simulation.truth.online[writer.0 as usize];
+        !message.filler
+            && !online.iter().any(|&(start, end)| (start..=end).contains(&message.written))
+    };
+    let queued: Vec<_> = simulation.truth.messages.iter().filter(written_offline).collect();
+    assert!(queued.len() > 100);
+    // A flow is picked about every hour and a half of time online.
+    assert!(queued.iter().filter(|m| m.delivered.is_some()).count() > queued.len() / 10);
+}
+
+// model.md v4.1: a day is closed at the first MISS on its expected counter sent at
+// least 12 h after its end, so that a second replica still waiting for a pick is read.
+#[test]
+fn a_second_replica_deposited_up_to_eleven_hours_after_its_day_is_still_read() {
+    let online = Online::Sessions { online_fraction: 0.5, mean_online_s: 8.0 * HOUR_S };
+    let config = WorldConfig { clients: 40, days: 10, messages_per_day: 10.0, online, ..uniform() };
+    let simulation = run(&config, 39);
+    let truth = &simulation.truth;
+    let events = || simulation.trace.events.iter().zip(&truth.events);
+    // Messages by flow and first replica, as the ground truth numbers them.
+    let mut messages: HashMap<(FlowId, u64), &Message> = HashMap::new();
+    for message in &truth.messages {
+        if let Some(sent) = message.first_replica {
+            messages.insert((message.flow, sent.to_bits()), message);
+        }
+    }
+    let mut first_sent: HashMap<(FlowId, u32, u32), f64> = HashMap::new();
+    for (_, event) in
+        events().filter(|(seen, t)| seen.command == Command::Deposit && t.replica == 0)
+    {
+        first_sent.insert((event.flow, event.day, event.counter), event.sent);
+    }
+    let online_at = |client: ClientId, from: f64, to: f64| {
+        truth.online[client.0 as usize].iter().any(|&(start, end)| start <= from && to <= end)
+    };
+    let mut late = 0;
+    for (seen, event) in
+        events().filter(|(seen, t)| seen.command == Command::Deposit && t.replica == 1)
+    {
+        let after_day = seen.arrived - f64::from(event.day + 1) * DAY_S;
+        let reader = truth.flows[event.flow.0 as usize].reader;
+        // The reader is there for an hour after it arrives, before the 12 h.
+        if !(HOUR_S..11.0 * HOUR_S).contains(&after_day)
+            || !online_at(reader, seen.arrived, seen.arrived + HOUR_S)
+            || truth.flows[event.flow.0 as usize].writer == reader
+        {
+            continue;
+        }
+        let first = first_sent[&(event.flow, event.day, event.counter)];
+        let message = messages[&(event.flow, first.to_bits())];
+        late += 1;
+        assert!(message.delivered.is_some(), "{message:?} was never read");
+    }
+    assert!(late >= 20, "only {late} late second replicas: the test says little");
+}
+
+#[test]
+fn without_cover_the_cover_shape_changes_nothing() {
+    let bare = Profile { cover: false, ..Profile::CURRENT };
+    let legacy = run(&with_sessions(WorldConfig { profile: bare, ..config() }), 36);
+    let profile = Profile { cover_shape: CoverShape::Uniform, ..bare };
+    let uniform = run(&with_sessions(WorldConfig { profile, ..config() }), 36);
+    assert!(legacy == uniform);
+}
+
 mod adversary {
     //! What a careless world would give away.
 
@@ -414,5 +618,57 @@ mod adversary {
         by_flow.sort();
         let ascending = by_flow.windows(2).filter(|pair| pair[0].1 < pair[1].1).count();
         assert!(ascending * 10 > by_flow.len() * 4 && ascending * 10 < by_flow.len() * 6);
+    }
+
+    #[test]
+    fn with_a_uniform_cover_the_flows_picked_do_not_depend_on_who_has_mail() {
+        // Contacts write nothing in one world and a lot in the other, also while offline.
+        let config = with_sessions(uniform());
+        let silent = run(&WorldConfig { messages_per_day: 0.0, ..config }, 37);
+        let busy = run(&WorldConfig { messages_per_day: 20.0, ..config }, 37);
+        assert!(!busy.truth.messages.iter().all(|message| message.filler));
+        let (silent, busy) = (deposits_by_client(&silent), deposits_by_client(&busy));
+        assert_eq!(silent.len(), busy.len());
+        for ((client, quiet), (_, loud)) in silent.iter().zip(&busy) {
+            let first = quiet.iter().zip(loud).position(|(one, other)| one != other);
+            let at = first.map(|at| (quiet[at], loud[at]));
+            assert!(
+                first.is_none() && quiet.len() == loud.len(),
+                "{client:?}: first change {at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_a_uniform_cover_a_reconnection_does_not_send_real_mail_first() {
+        let profile_and_mail = |profile| WorldConfig {
+            profile,
+            clients: 40,
+            days: 8,
+            messages_per_day: 20.0,
+            ..with_sessions(config())
+        };
+        // Share of real flows among the first three deposits after each reconnection.
+        let share = |config: WorldConfig| {
+            let simulation = run(&config, 38);
+            let (mut real, mut all) = (0, 0);
+            for (client, list) in deposits_by_client(&simulation) {
+                let periods = &simulation.truth.online[client.0 as usize];
+                for &(start, end) in periods.iter().filter(|(start, _)| *start > 0.0) {
+                    let first = list.iter().filter(|(sent, _)| (start..=end).contains(sent));
+                    for (_, flow) in first.take(3) {
+                        real += usize::from(simulation.truth.flows[flow.0 as usize].real);
+                        all += 1;
+                    }
+                }
+            }
+            assert!(all > 3000, "only {all} deposits after a reconnection");
+            real as f64 / all as f64
+        };
+        // 5 real flows of 32 written.
+        let uniform = share(profile_and_mail(CURRENT_U));
+        assert!((uniform - 5.0 / 32.0).abs() < 0.03, "uniform: {uniform}");
+        let legacy = share(profile_and_mail(Profile::CURRENT));
+        assert!(legacy > 0.5, "legacy sends queued mail first: {legacy}");
     }
 }

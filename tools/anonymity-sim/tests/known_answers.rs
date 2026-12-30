@@ -14,9 +14,9 @@ use anonymity_sim::{
     known::{
         Disclosure, dummy_error_ratio, event_separation, mix_entropy, mix_occupancy, one_pair_ranks,
     },
-    profile::Profile,
+    profile::{CoverShape, Profile},
     report::{Run, run},
-    world::{Online, WorldConfig, simulate},
+    world::{Command, Online, WorldConfig, simulate},
 };
 use rand::{SeedableRng, rngs::ChaCha8Rng};
 
@@ -166,6 +166,57 @@ fn the_same_seed_gives_the_same_bytes() {
     assert!(first.contains("| "), "no table: {first:?}");
     assert_eq!(first.as_bytes(), run(&small).unwrap().as_bytes());
     assert_ne!(first, run(&Run { seed: 11, ..small }).unwrap());
+}
+
+/// Kolmogorov-Smirnov distance between two samples.
+fn ks_distance(mut one: Vec<f64>, mut other: Vec<f64>) -> f64 {
+    one.sort_by(f64::total_cmp);
+    other.sort_by(f64::total_cmp);
+    let below = |sorted: &[f64], x: f64| {
+        sorted.partition_point(|value| *value <= x) as f64 / sorted.len() as f64
+    };
+    one.iter()
+        .chain(&other)
+        .map(|x| (below(&one, *x) - below(&other, *x)).abs())
+        .fold(0.0, f64::max)
+}
+
+/// Deposits of each flow day with at least one, for real and for dummy flows.
+fn deposits_per_flow_day(profile: Profile) -> (Vec<f64>, Vec<f64>) {
+    let config = WorldConfig {
+        profile,
+        clients: 50,
+        contacts: 5,
+        messages_per_day: 2.0,
+        days: 7,
+        online: Online::Always,
+    };
+    let simulation = simulate(&config, 12).unwrap();
+    let mut counts: std::collections::BTreeMap<_, f64> = std::collections::BTreeMap::new();
+    let events = simulation.trace.events.iter().zip(&simulation.truth.events);
+    for (_, truth) in events.filter(|(seen, _)| seen.command == Command::Deposit) {
+        *counts.entry((truth.flow, truth.day)).or_default() += 1.0;
+    }
+    let (mut real, mut dummy) = (Vec::new(), Vec::new());
+    for ((flow, _), count) in counts {
+        let real_flow = simulation.truth.flows[flow.0 as usize].real;
+        (if real_flow { &mut real } else { &mut dummy }).push(count);
+    }
+    (real, dummy)
+}
+
+// v4: about 1750 real and 9450 dummy flow days; sampling alone exceeds 0.05 once in a
+// few hundred worlds.
+#[test]
+fn with_a_uniform_cover_real_and_dummy_flow_days_have_as_many_deposits() {
+    let uniform = Profile { cover_shape: CoverShape::Uniform, ..Profile::CURRENT };
+    let (real, dummy) = deposits_per_flow_day(uniform);
+    assert!(real.len() > 1400 && dummy.len() > 8000, "{} {}", real.len(), dummy.len());
+    let distance = ks_distance(real, dummy);
+    assert!(distance < 0.05, "KS distance {distance}");
+    // The same measure tells the legacy cover apart.
+    let (real, dummy) = deposits_per_flow_day(Profile::CURRENT);
+    assert!(ks_distance(real, dummy) > 0.3);
 }
 
 mod adversary {
