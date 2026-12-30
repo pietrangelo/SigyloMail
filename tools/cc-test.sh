@@ -101,7 +101,7 @@ is 'and so is one in a folder' 'NOT ENCRYPTED: sub/AGENTS.md' "$(refused)"
 
 # The smallest configuration that tools/check-skills.sh accepts.
 skills="$tmp/skills" && mkdir -p "$skills/tools" "$skills/rfcs" && cd "$skills"
-cp "$root/tools/check-skills.sh" "$root/tools/skill_drift.rs" tools/ && cp "$root"/rfcs/0001-*.md rfcs/
+cp "$root/tools/check-skills.sh" "$root/tools/skill_drift.rs" tools/ && cp "$root"/rfcs/*.md rfcs/
 clear() {
 	rm -rf .claude && mkdir -p .claude/private .claude/skills/sigylowire/{references,examples}
 	echo '[s](../skills/sigylowire/SKILL.md)' >.claude/private/CLAUDE.md
