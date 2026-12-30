@@ -93,6 +93,7 @@ The adversary sees send times of every client, and of the responses where it hol
 
 ## Not covered (SW-002 is not yet satisfied)
 
+- The read rules proposed in PR 22 (which day a visit reads in SW-083, the closing reads of SW-089, ACK_DELETE after about 2.5 days in SW-061, limit L16 on flows above 32): the model follows RFC 0001 as merged with PR 12. Results must be re-run if PR 22 is merged.
 - 5000 clients: only timed (about 5 minutes per world for 7 days), not measured.
 - Active attacks (L11 drops and holds; measured outside this tool by the red-team, Q22-B3), the epoch marking of L13, malicious mixes, loss.
 - A3 alone (one curious mailbox) as a separate row.
