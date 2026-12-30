@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::{
@@ -69,6 +68,20 @@ macro_rules! secret {
         }
     };
 }
+
+/// Declares that two values of a type are compared in constant time.
+macro_rules! compared {
+    ($($name:ident),*) => {
+        $(impl $name {
+            /// Whether the two are the same, in constant time.
+            pub(crate) fn matches(&self, other: &Self) -> bool {
+                ::subtle::ConstantTimeEq::ct_eq(&self.0[..], &other.0[..]).into()
+            }
+        })*
+    };
+}
+
+pub(crate) use {compared, public, secret};
 
 public!(
     /// X25519 public key.
@@ -209,12 +222,7 @@ macro_rules! duplicate {
 
 duplicate!(DhSecret, KemSeed, RootKey, ChainKey, MessageKey, StepDigest);
 
-impl StepDigest {
-    /// Whether the two steps are the same one, in constant time.
-    pub fn matches(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
-    }
-}
+compared!(StepDigest, AuthHash);
 
 impl KemField {
     /// The field of step 0: `IK_B | EK_B | ct_0`.

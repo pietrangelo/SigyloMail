@@ -10,9 +10,20 @@ use super::record::Record;
 /// The parts one after the other, then zeros. The caller chooses `N` to hold them.
 pub fn join<const N: usize>(parts: &[&[u8]]) -> Box<[u8; N]> {
     let mut whole = Box::new([0; N]);
+    fill(whole.as_mut_slice(), parts);
+    whole
+}
+
+/// As [`join`], for parts that are secret.
+pub fn join_secret<const N: usize>(parts: &[&[u8]]) -> Box<Zeroizing<[u8; N]>> {
+    let mut whole = Box::new(Zeroizing::new([0; N]));
+    fill(whole.as_mut_slice(), parts);
+    whole
+}
+
+fn fill(whole: &mut [u8], parts: &[&[u8]]) {
     let bytes = parts.iter().copied().flatten();
     whole.iter_mut().zip(bytes).for_each(|(slot, byte)| *slot = *byte);
-    whole
 }
 
 /// The `N` bytes at `AT`. A field outside `whole` does not compile.
@@ -36,6 +47,18 @@ impl<'a> Reader<'a> {
     pub fn of_record(record: &'a Record, kind: Kind) -> Option<Self> {
         let mut reader = Self(record.as_bytes());
         (*reader.take()? == [RECORD_VERSION, kind as u8]).then_some(reader)
+    }
+
+    /// Reads a record of this kind that holds what `read` takes, and nothing more.
+    pub fn whole<T>(
+        record: &'a Record,
+        kind: Kind,
+        read: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let mut reader = Self::of_record(record, kind)?;
+        let value = read(&mut reader)?;
+        reader.finish()?;
+        Some(value)
     }
 
     /// The next `N` bytes.
@@ -88,6 +111,10 @@ pub enum Kind {
     Invitation = 2,
     /// State of a session.
     Session = 3,
+    /// Invitation at the inviter, with its keys.
+    IssuedInvitation = 4,
+    /// Invitation at the replier, with its keys.
+    PreparedReplier = 5,
 }
 
 /// Where a saved form is written.

@@ -243,7 +243,7 @@ mod receiving;
 mod sending;
 
 #[cfg(test)]
-mod fakes;
+pub(crate) mod fakes;
 #[cfg(test)]
 mod tests;
 

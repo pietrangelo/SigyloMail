@@ -4,7 +4,7 @@ use sigylowire_core::SlotDay;
 use super::ports::{DiffieHellman, SessionKem};
 use crate::core::session::{
     block::PublicBlock,
-    codec::{Kind, Reader, save},
+    codec::{Kind, Reader, Sink, save},
     layout::BLOCK_LEN,
     outcome::CorruptRecord,
     record::Record,
@@ -41,12 +41,15 @@ impl ReplierKeys {
     /// The form to save.
     #[must_use]
     pub fn export(&self) -> Record {
-        save(Kind::Replier, |sink| {
-            for (secret, public) in [&self.identity, &self.ephemeral] {
-                sink.put(secret.as_bytes());
-                sink.put(public.as_bytes());
-            }
-        })
+        save(Kind::Replier, |sink| self.write(sink))
+    }
+
+    /// Writes the keys into a saved form.
+    pub(crate) fn write(&self, sink: &mut dyn Sink) {
+        for (secret, public) in [&self.identity, &self.ephemeral] {
+            sink.put(secret.as_bytes());
+            sink.put(public.as_bytes());
+        }
     }
 
     /// Reads the saved form. That each public key belongs to its private half is
@@ -56,15 +59,13 @@ impl ReplierKeys {
     ///
     /// [`CorruptRecord`] if this version did not write it.
     pub fn import(record: &Record) -> Result<Self, CorruptRecord> {
-        Self::read(record).ok_or(CorruptRecord)
+        Reader::whole(record, Kind::Replier, Self::read).ok_or(CorruptRecord)
     }
 
-    fn read(record: &Record) -> Option<Self> {
-        let mut reader = Reader::of_record(record, Kind::Replier)?;
+    /// Reads what [`write`](Self::write) wrote.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Option<Self> {
         let mut pair = || Some((DhSecret::new(reader.secret()?), DhPublic::new(*reader.take()?)));
-        let keys = Self { identity: pair()?, ephemeral: pair()? };
-        reader.finish()?;
-        Some(keys)
+        Some(Self { identity: pair()?, ephemeral: pair()? })
     }
 }
 
@@ -100,14 +101,16 @@ impl InvitationKeys {
     /// The form to save.
     #[must_use]
     pub fn export(&self) -> Record {
-        let block = self.block.encode();
-        save(Kind::Invitation, |sink| {
-            sink.day(self.made);
-            sink.put(self.identity.as_bytes());
-            sink.put(self.prekey.as_bytes());
-            sink.put(self.seed.as_bytes());
-            sink.put(block.as_slice());
-        })
+        save(Kind::Invitation, |sink| self.write(sink))
+    }
+
+    /// Writes the keys into a saved form.
+    pub(crate) fn write(&self, sink: &mut dyn Sink) {
+        sink.day(self.made);
+        sink.put(self.identity.as_bytes());
+        sink.put(self.prekey.as_bytes());
+        sink.put(self.seed.as_bytes());
+        sink.put(self.block.encode().as_slice());
     }
 
     /// Reads the saved form. That the block belongs to the private keys is not
@@ -117,17 +120,16 @@ impl InvitationKeys {
     ///
     /// [`CorruptRecord`] if this version did not write it.
     pub fn import(record: &Record) -> Result<Self, CorruptRecord> {
-        Self::read(record).ok_or(CorruptRecord)
+        Reader::whole(record, Kind::Invitation, Self::read).ok_or(CorruptRecord)
     }
 
-    fn read(record: &Record) -> Option<Self> {
-        let mut reader = Reader::of_record(record, Kind::Invitation)?;
+    /// Reads what [`write`](Self::write) wrote.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Option<Self> {
         let made = SlotDay::new(reader.number()?);
         let identity = DhSecret::new(reader.secret()?);
         let prekey = DhSecret::new(reader.secret()?);
         let seed = KemSeed::new(reader.secret()?);
         let block = PublicBlock::parse(reader.take::<BLOCK_LEN>()?).ok()?;
-        reader.finish()?;
         Some(Self { identity, prekey, seed, made, block })
     }
 }

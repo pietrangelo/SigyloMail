@@ -11,7 +11,8 @@
 //! | [`HeaderCipher`](sigylowire_mix::HeaderCipher) | ChaCha20, then HMAC-SHA256 |
 //! | [`PayloadCipher`](sigylowire_mix::PayloadCipher) | LIONESS over ChaCha20 and keyed BLAKE2b-256 |
 //!
-//! [`ClientSuite`] is the suite `0x01` of RFC 0003 for the end-to-end session:
+//! [`ClientSuite`] is the suite `0x01` of RFC 0003 for the end-to-end session, with
+//! the invitation of RFC 0001, §7.2, that comes before it:
 //!
 //! | Port | Construction |
 //! |---|---|
@@ -19,12 +20,14 @@
 //! | [`SessionKem`](sigylomail_client::session::SessionKem) | ML-KEM-1024 |
 //! | [`SessionKeySchedule`](sigylomail_client::session::SessionKeySchedule) | HKDF-SHA256, SHA-256 |
 //! | [`MessageCipher`](sigylomail_client::session::MessageCipher) | ChaCha20, then HMAC-SHA256 |
+//! | [`InvitationSchedule`](sigylomail_client::invitation::InvitationSchedule) | HKDF-SHA256, SHA-256 |
 //!
 //! This crate has no independent audit. Of the cryptographic libraries underneath,
 //! only `chacha20` is known to have one, of an earlier version.
 #![forbid(unsafe_code)]
 
 mod header;
+mod invitation;
 mod kdf;
 mod kem;
 mod payload;

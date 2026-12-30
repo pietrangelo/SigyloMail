@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft. Written: `sigylowire-core`; in `sigylowire-mix`, the layers of requests and responses; in `sigylomail-client`, the E2E session; in `sigylowire-crypto`, the ports of both. The rest is only designed. Nothing has an independent audit |
+| Status | Draft. Written: `sigylowire-core`; in `sigylowire-mix`, the layers of requests and responses; in `sigylomail-client`, the invitation up to the verified block and the E2E session; in `sigylowire-crypto`, the cryptographic ports of all of them. The rest is only designed. Nothing has an independent audit |
 | Date | 2026-12-29 |
 | Scope | Crates, dependencies, `unsafe` boundaries, traits and libraries |
 | Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the protocol, [RFC 0003](0003-e2e-session.md) on the E2E session, the code on signatures already written |
@@ -143,7 +143,7 @@ That the first hop of the SURB is an L1 mix must be checked by the node, which h
 
 ## 6. Planned traits
 
-Except the E2E session in §6.4, which is written, they are not all code yet: the signatures of what is missing may change when the first test is written. Simple types not defined here are omitted.
+Except the invitation and the E2E session in §6.4, which are written, they are not all code yet: the signatures of what is missing may change when the first test is written. Simple types not defined here are omitted.
 
 ### 6.1 Rights over slots, in `sigylowire-core`
 
@@ -326,6 +326,151 @@ pub trait ReadPlanner {
 - **Saving.** Session state, slot index and outgoing blobs are saved in the same transaction, before sending (SW-052).
 - **ACK_DELETE.** It is sent only after an opened blob, on real and dummy flows (SW-061). After an empty read it could delete a blob that arrived in the meantime. If the save fails, the client suspends all traffic, as if it were offline: a missing ACK_DELETE would reveal which flows are real. This suspension is a proposal: RFC 0001 does not provide for it yet, and the gateway sees it.
 - **Dummy flows.** Their resemblance to real ones is approximate. A mailbox that observes for a long time can draw a statistical clue from it: this is limit L3 of RFC 0001.
+
+#### The invitation
+
+`sigylomail-client` also owns the codes and the rules of [RFC 0001, §7.2](0001-sigylowire-v0.1.md#72-invitation), up to the point where a session can start. Accepting the reply, the pending contact and the flows are not written yet. The secret types have the form described below for the session.
+
+**Where it lives.** Crate `sigylomail-client`, module `invitation` in both rings. `src/core/invitation/` holds the sizes, the day rules, the fields of the two codes, the digits of the safety code and the refusals. `src/application/invitation/` holds the ports (`ports.rs`), what needs one to read or write a code (`codes.rs`), the two sides (`inviter.rs`, `replier.rs`) and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod invitation`. `sigylowire-crypto` implements `InvitationSchedule` for `ClientSuite`. Keys, blocks and envelopes are those of the session.
+
+| Types | Bytes | Form |
+|---|---|---|
+| `InvitationSecret` (`inv`), `InviterRandom` (`ra`), `CardSecret` (`conf`), `InvitationFlowSecret` (`pinv`) | 32 | secret |
+| `CardDigest` | 32 | public |
+
+**Ports.**
+
+```rust
+/// The digests and derivations of RFC 0001, §7.2, one method each. The labels are written only in the implementer.
+pub trait InvitationSchedule {
+    fn invitation_checksum(&self, head: &[u8; INVITATION_HEAD_LEN]) -> [u8; 4];
+    /// Over the bytes of the block as they came, before anyone parses them.
+    fn auth_hash(&self, version_and_flags: [u8; 2], expiry: SlotDay, ra: &InviterRandom, block: &[u8; BLOCK_LEN]) -> AuthHash;
+    fn card_digest(&self, identity: &DhPublic, ephemeral: &DhPublic) -> CardDigest;
+    fn card_checksum(&self, head: &[u8; CARD_HEAD_LEN], auth: &AuthHash) -> [u8; 4];
+    /// `oob_secret` in person.
+    fn in_person_secret(&self, inv: &InvitationSecret, conf: &CardSecret) -> OobSecret;
+    /// `pinv`.
+    fn flow_secret(&self, inv: &InvitationSecret) -> InvitationFlowSecret;
+    /// The 60 bytes `t` of the safety code (SW-133).
+    fn safety_bytes(&self, th: &TranscriptHash) -> Result<[u8; 60], SuiteFailure>;
+}
+
+/// One transaction of one invitation, with the same promise as `SessionStore`: all, or `Err` and nothing.
+pub trait InvitationStore {
+    type Error: core::error::Error;
+    fn commit(&mut self, change: InvitationChange<'_>) -> Result<(), Self::Error>;
+    /// What the replier has already done with the invitation that has this `pinv` (SW-140).
+    /// An error is never reported as `None`.
+    fn known(&self, flows: &InvitationFlowSecret) -> Result<Option<Known>, Self::Error>;
+}
+pub enum Known { Prepared(Record), Answered }
+pub enum InvitationChange<'a> {
+    Issued(&'a Record),
+    CardScanned(&'a Record),
+    /// Delete the record: only these two remain (SW-141).
+    Cancelled { flows: &'a InvitationFlowSecret, expiry: SlotDay },
+    /// Keys, `conf` and invitation of the replier, before any card is shown (SW-140).
+    Prepared { flows: &'a InvitationFlowSecret, replier: &'a Record },
+}
+```
+
+**Codes.**
+
+```rust
+pub enum Mode { Remote, InPerson }
+pub enum Source { Camera, Other }
+
+/// What the QR code or the link carries: 74 bytes.
+impl Invitation {
+    /// Length, checksum, version, flags, expiry day not below 30. One error for every cause.
+    pub fn parse(suite: &impl InvitationSchedule, bytes: &[u8]) -> Result<Self, MalformedInvitation>;
+    pub fn encode(&self, suite: &impl InvitationSchedule) -> Box<Zeroizing<[u8; INVITATION_LEN]>>;
+    pub fn mode(&self) -> Mode;
+    pub fn expiry(&self) -> SlotDay;
+    /// `D0`.
+    pub fn first_day(&self) -> SlotDay;
+}
+/// 69 bytes. `auth` tells the card of another invitation apart.
+impl ReplyCard {
+    pub fn parse(suite: &impl InvitationSchedule, bytes: &[u8], auth: &AuthHash) -> Result<Self, MalformedCard>;
+    pub fn encode(&self, suite: &impl InvitationSchedule, auth: &AuthHash) -> Box<Zeroizing<[u8; REPLY_CARD_LEN]>>;
+}
+/// `Display` shows 12 groups of 5 digits.
+impl SafetyCode {
+    pub fn of(suite: &impl InvitationSchedule, th: &TranscriptHash) -> Result<Self, SuiteFailure>;
+    pub fn digits(&self) -> &[u8; 60];
+}
+```
+
+**The inviter.** What is not saved yet is a type of its own, which shows nothing.
+
+```rust
+impl IssuedInvitation {
+    /// Fills of `rng`, in order: `inv`, `ra`, then those of `InvitationKeys`.
+    pub fn issue<S: InvitationSchedule + DiffieHellman + SessionKem>(suite: &S, mode: Mode, expiry: SlotDay,
+        today: SlotDay, rng: &mut impl CryptoRng) -> Result<NewInvitation, InvalidExpiry>;
+    pub fn invitation(&self) -> &Invitation;
+    /// `ra ‖ block`, the same bytes every time (SW-131).
+    pub fn offer(&self) -> Box<[u8; OFFER_LEN]>;
+    /// Takes the invitation: a different card ends it (SW-141). A refusal gives it back.
+    pub fn scan(self, suite: &impl InvitationSchedule, card: &[u8], source: Source) -> Result<Scanned, RefusedCard>;
+    /// The secret for the handshake with this reply. In person, only for the keys of the card already scanned.
+    pub fn secret_for(&self, suite: &impl InvitationSchedule, reply: &Envelope) -> Result<OobSecret, RefusedReply>;
+    /// The day after the expiry day has ended: the keys must go (SW-132).
+    pub fn is_over(&self, today: SlotDay) -> bool;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+impl NewInvitation {
+    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<IssuedInvitation, T::Error>;
+}
+pub enum Scanned { First(NewScan), Same(IssuedInvitation), Different(Cancellation) }
+/// If the save fails, the invitation comes back as it was before the scan.
+impl NewScan {
+    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<IssuedInvitation, NotSaved<T::Error>>;
+}
+impl Cancellation {
+    pub fn commit<T: InvitationStore>(self, store: &mut T) -> Result<(), NotSaved<T::Error>>;
+}
+/// `Debug` shows only the cause, or the error.
+pub struct RefusedCard { pub invitation: IssuedInvitation, pub cause: CardRefusal }
+pub struct NotSaved<E> { pub invitation: IssuedInvitation, pub error: E }
+pub enum CardRefusal { Remote, NotFromCamera, Malformed }
+pub enum RefusedReply { NoCardYet, NotTheCard, NotAReply }
+```
+
+**The replier.**
+
+```rust
+impl ReceivedInvitation {
+    pub fn open(suite: &impl InvitationSchedule, bytes: &[u8], source: Source, today: SlotDay)
+        -> Result<Self, RefusedInvitation>;
+    pub fn mode(&self) -> Mode;
+    /// Asks the store, draws, saves: a `Replier`, and so a card, exists only after the save.
+    /// Fills of `rng`, in order: those of `ReplierKeys`, then `conf` if in person.
+    pub fn prepare<S: InvitationSchedule + DiffieHellman, T: InvitationStore>(self, suite: &S, store: &mut T,
+        rng: &mut impl CryptoRng) -> Result<Preparation, PrepareError<T::Error>>;
+}
+/// `Ready`: new keys, or those of the first scan. `Answered`: never prepared again (SW-132).
+pub enum Preparation { Ready(Replier), Answered }
+/// `Conflicting`: the store has this `inv` with another mode, expiry day or `auth_hash`. The first one stays.
+pub enum PrepareError<E> { Store(E), Corrupt(CorruptRecord), Conflicting }
+pub enum RefusedInvitation { Malformed, NotFromCamera, OutOfDays }
+
+impl Replier {
+    /// `None` if remote. The same bytes every time, after a restart too (SW-140).
+    pub fn card(&self, suite: &impl InvitationSchedule) -> Option<Box<Zeroizing<[u8; REPLY_CARD_LEN]>>>;
+    /// One message read in `inv/A`. In order: days, length, marker, `auth_hash` in constant time, and only then the block.
+    pub fn verify(&self, suite: &impl InvitationSchedule, message: &[u8], today: SlotDay) -> Result<Found, RefusedOffer>;
+    pub fn secret(&self, suite: &impl InvitationSchedule) -> OobSecret;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+/// `Used` is only a notice (SW-148).
+pub enum Found { Used, Block { block: VerifiedBlock, random: InviterRandom } }
+pub enum RefusedOffer { OutOfDays, Malformed, NotAuthentic }
+```
 
 #### The E2E session
 
@@ -654,7 +799,7 @@ The first four already exist for part of the code. The others are planned. Every
 | 4 | `mix`: delays, cover; `testkit` | to do |
 | 5 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
 | 6 | `client`: E2E session of RFC 0003, with its ports in `crypto` | done, not audited |
-| 7 | `client`: invitations, contacts, flows, encrypted store | to do |
+| 7 | `client`: invitations, contacts, flows, encrypted store | begun: the invitation up to the verified block, not audited |
 | 8 | complete `runtime`, `node` and `cli` | to do |
 
 After step 5 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
