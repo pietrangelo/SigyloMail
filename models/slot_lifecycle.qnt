@@ -13,7 +13,11 @@
 // The contact is a hostile sender: it deposits either replica when it likes, and
 // probes. An outsider knows only the `slot_id`.
 //
-// ASSUMED of an outage: the loss warning of SW-085 is on for as long as it lasts.
+// Under `closing` one mailbox may be silent for good, with a loss warning of its own.
+//
+// ASSUMED of an outage: the loss warning of SW-085 about a gateway is on for as long
+// as it lasts, and a silent mailbox alone never raises it: how the client tells the
+// two apart by counting (SW-089) is left out.
 // It starts when no closing FETCH is in flight, so the losses of the time that
 // the warning needs to come on are left out (L14).
 //
@@ -91,7 +95,7 @@ module slot_lifecycle {
 
   // --- State -------------------------------------------------------------
   var now: int
-  var health: int -> str              // "up", "down" or "full"
+  var health: int -> str              // "up", "down", "full" or "silent"
   var cells: Replica -> Cell          // no key: free, the mailbox keeps nothing
   var spent: Set[(int, int, int)]     // (slot_day, mailbox, token)
   var frames: Set[Frame]
@@ -222,6 +226,10 @@ module slot_lifecycle {
       { next: MAILBOXES.map(m => (d, n, m)), done: false }
     else { next: Set(), done: row.forall(k => due(k)) }
   }
+
+  /// SW-089: the closing reads wait only for a warning about a gateway.
+  val paused = or { cut and MUTANT != "ignores_warning",
+    MUTANT == "pauses_on_mailbox" and MAILBOXES.exists(m => health.get(m) == "silent") }
 
   // --- Actions -----------------------------------------------------------
   action init = all {
@@ -362,7 +370,7 @@ module slot_lifecycle {
     val hit = known and not(cells.get(r).deleted)
     val lost = cut and f.who == "recipient"
     all {
-      health.get(r._3) != "down",
+      not(health.get(r._3).in(Set("down", "silent"))),
       frames' = frames.exclude(Set(f)),
       replies' = if (f.who.in(Set("sender", "recipient")) and not(lost))
         replies.union(Set({ kind: f.kind, at: r, ans: if (writes) "OK" else answer,
@@ -443,13 +451,13 @@ module slot_lifecycle {
     }
   }
   /// SW-089: the next closing FETCH of a day, saved before it leaves. None leaves
-  /// while the loss warning is on.
+  /// while the loss warning about a gateway is on.
   action close = {
     nondet d = readable.oneOf()
     nondet ahead = Set(0, SKEW).oneOf()
     nondet r = walk(d, noBlob).next.oneOf()
     all {
-      dayOver(d, ahead), not(cut) or MUTANT == "ignores_warning",
+      dayOver(d, ahead), not(paused),
       frames' = frames.union(Set({ kind: "FETCH", who: "recipient", at: r,
         day: d, blob: NO_BLOB, token: 0, sent: now, closing: true })),
       closings' = closings.put(r, now),
@@ -553,12 +561,14 @@ module slot_lifecycle {
   action sending = any { encrypt, encrypt, deposit, deposit, serve, serve, hearDeposit,
     hearDeposit, tick, environment }
   /// A day already written, any part of which its mailboxes kept and the recipient
-  /// read: the state in which its closing starts, or the day before.
+  /// read: the state in which its closing starts, or the day before. In half of the
+  /// cases one mailbox is silent from here on.
   action written = {
     nondet kept = tuples(0.to(MAX_N - 1), MAILBOXES).powerset().oneOf()
     nondet gaps = 0.to(MAX_N - 1).powerset().oneOf()   // more holes, sooner
     nondet some = 0.to(MAX_N - 1).powerset().oneOf()
     nondet days = Set(2, 3).oneOf()
+    nondet silent = Set(0, 1, 2, 3).oneOf()            // 2 and 3: neither
     val held = kept.exclude(LIARS).filter(k => not(k._1.in(gaps)))
     val mine = some.filter(n => held.exists(k => k._1 == n))
     pure def blob(n) = { msg: n, step: n, nonce: n }
@@ -566,7 +576,8 @@ module slot_lifecycle {
     val all2 = tuples(0.to(MAX_N - 1), MAILBOXES).map(k => (1, k._1, k._2))
     val there = held.map(k => (1, k._1, k._2))
     all {
-      now' = days * DAY, health' = health,
+      now' = days * DAY,
+      health' = MAILBOXES.mapBy(m => if (m == silent) "silent" else "up"),
       cells' = there.mapBy(r => { deleted: false, blob: blob(r._2), gone: 0, day: 1 }),
       wrote' = there.mapBy(r => { blobs: Set(blob(r._2)), times: 1, tokens: Set(2 * r._2),
         by: "sender", on: 1 }),
@@ -684,6 +695,14 @@ module slot_lifecycle {
   /// SW-089, SW-085: an outage has no part in a day finished with blobs unread.
   val outageKeepsDays = finished.forall(d => heldOn(d).subseteq(readOf(d))
     or not(burnt.exists(f => f.closing and f.at._1 == d)))
+  /// SW-089: without an outage a day to close is finished, or its next FETCH can
+  /// leave, or it waits for the 40 minutes of one that left. A silent mailbox stops
+  /// nothing. With holesArePassed, what the other one holds is then read.
+  val onlyOutagesPause = cut or slots.map(s => s._1).forall(d =>
+    (live((d, 0, 0)) and dayOver(d, 0)) implies {
+      val w = walk(d, noBlob)
+      or { w.done, w.next != Set() and not(paused),
+        closings.keys().exists(r => r._1 == d and not(isDue(r, Set()))) } })
   /// SW-089: at most one closing FETCH for each replica, whatever the responses...
   val oneClosingFetch = twice == Set()
   /// ...and what leaves next, and when, is the same as if every response without a
@@ -705,11 +724,11 @@ module slot_lifecycle {
     openedIsDelivered, bothReplicasDeposited, bothReplicasAcked, lookAheadReachesAll,
     confirmedIsReadable, expiredIsGone, acceptedWhenSent, writtenInItsDays, oneReplicaSuffices,
     copiesWait, holesArePassed, outageKeepsDays, oneClosingFetch, lossLooksLikeMiss,
-    closingIsFinal }
+    closingIsFinal, onlyOutagesPause }
   /// Under `closing`, which starts from days that no honest sender would write.
   val closing_properties = and { deletedOnlyIfOpened, deliveredAtMostOnce, openedIsDelivered,
     bothReplicasAcked, confirmedIsReadable, holesArePassed, outageKeepsDays, oneClosingFetch,
-    lossLooksLikeMiss, closingIsFinal }
+    lossLooksLikeMiss, closingIsFinal, onlyOutagesPause }
   /// For Apalache, without the walk of SW-089.
   val verified_properties = and { copiesWait,
     deletedOnlyIfOpened, oneBlobPerSlot, writtenOnce, tokenSpentOnce,
@@ -766,6 +785,10 @@ module slot_lifecycle {
   /// An outage lost a FETCH; the closing reads opened that blob afterwards.
   val W_OutageThenRead = burnt.forall(f => not((f.at._1, f.at._2).in(read)
     and walkedIn(f.at._1, f.at._2) and f.at._1.in(finished)))
+  /// One mailbox silent throughout: the day is finished, and closing reads opened a
+  /// blob of the other.
+  val W_FinishedPastSilent = finished.forall(d => not(
+    MAILBOXES.exists(m => health.get(m) == "silent") and readOf(d).exists(n => walkedIn(d, n))))
   /// Both closing FETCHes leave, though the first brought the blob.
   val W_SecondAfterBlob = read.forall(s => not(walkedIn(s._1, s._2)))
   val W_SpentTokenOnFreeSlot = frames.forall(f => not(f.who == "contact"

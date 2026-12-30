@@ -260,6 +260,14 @@ module slot_mutant_ignores_warning {
     MUTANT = "ignores_warning").* from "./slot_lifecycle"
 }
 
+/// A warning about one mailbox pauses the closing reads too (an earlier text of
+/// SW-089): a mailbox silent for good stops them until the blobs expire.
+/// Must break onlyOutagesPause.
+module slot_mutant_pauses_on_mailbox {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "pauses_on_mailbox").* from "./slot_lifecycle"
+}
+
 /// Losses count from the first day (an earlier text of SW-089): an
 /// outage finishes a day before its closing.
 /// Must break outageKeepsDays.

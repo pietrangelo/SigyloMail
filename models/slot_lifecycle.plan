@@ -3,7 +3,8 @@
 # Every property, with every action, in long silences, in outages, and with a
 # contact that holds replicas back. Few samples, for speed: raise SAMPLES for a
 # soak. In `liar` one replica of slot 0 lies. In `one forging` the contact
-# declares a false day. `closing` starts from a day with any set of holes.
+# declares a false day. `closing` starts from a day with any set of holes, in half
+# of the cases with one mailbox silent for good.
 holds slot_lifecycle_honest step all_properties samples=250
 holds slot_lifecycle_honest quiet all_properties samples=150
 holds slot_lifecycle_one hostile all_properties samples=250
@@ -38,6 +39,7 @@ reach slot_lifecycle_closing closing W_DayFinished
 reach slot_lifecycle_closing closing W_MissAndLoss
 reach slot_lifecycle_closing closing W_OutageThenRead
 reach slot_lifecycle_closing closing W_SecondAfterBlob
+reach slot_lifecycle_closing closing W_FinishedPastSilent
 reach slot_lifecycle_one resending W_LateCopy
 
 # L14, accepted: the walk of SW-089 stops at four holes in a row, and a blob whose
@@ -58,6 +60,7 @@ mutant slot_mutant_both_oks sending oneReplicaSuffices
 mutant slot_mutant_ends_at_hole closing holesArePassed
 mutant slot_mutant_opened_in_row closing holesArePassed
 mutant slot_mutant_ignores_warning closing outageKeepsDays
+mutant slot_mutant_pauses_on_mailbox closing onlyOutagesPause
 mutant slot_mutant_counts_from_first_day closing outageKeepsDays
 mutant slot_mutant_repeats_lost closing oneClosingFetch
 mutant slot_mutant_repeats_lost closing lossLooksLikeMiss
