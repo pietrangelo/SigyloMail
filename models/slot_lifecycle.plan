@@ -37,17 +37,18 @@ reach slot_lifecycle_liar outages W_DeliveredDespiteLiar
 reach slot_lifecycle_closing closing W_HolePassed
 reach slot_lifecycle_closing closing W_DayFinished
 reach slot_lifecycle_closing closing W_MissAndLoss
-reach slot_lifecycle_closing closing W_OutageThenRead
+reach slot_lifecycle_closing closing W_OfflineWaits
 reach slot_lifecycle_closing closing W_SecondAfterBlob
 reach slot_lifecycle_closing closing W_FinishedPastSilent
 reach slot_lifecycle_closing closing W_FinishedPastGateway
 reach slot_lifecycle_one resending W_LateCopy
+reach slot_lifecycle_one resendingInOutages W_CopyAfterOutage
 
 # L14, accepted: the walk of SW-089 stops at four holes in a row, and a blob whose
-# two closing FETCHes are both lost stays unread. The messages are sent again
-# (SW-077).
+# two closing FETCHes are lost in an outage stays unread. The messages are sent again
+# (SW-077, W_CopyAfterOutage).
 limit slot_lifecycle_closing closing nothingBehindFourHoles
-limit slot_lifecycle_closing closing noBlobLostTwice
+limit slot_lifecycle_closing closing outageLosesNothing
 
 # These bring back the text before SW-054, SW-061, SW-065, SW-077 and
 # SW-089, or a wrong reading of them.
@@ -60,15 +61,15 @@ mutant slot_mutant_tolerance_120 calm acceptedWhenSent
 mutant slot_mutant_both_oks sending oneReplicaSuffices
 mutant slot_mutant_ends_at_hole closing holesArePassed
 mutant slot_mutant_opened_in_row closing holesArePassed
-mutant slot_mutant_ignores_warning closing outageKeepsDays
-mutant slot_mutant_pauses_on_one_gateway closing onlyOutagesPause
-mutant slot_mutant_pauses_on_mailbox closing onlyOutagesPause
-mutant slot_mutant_counts_from_first_day closing outageKeepsDays
+mutant slot_mutant_offline_counts closing onlySentCounts
+mutant slot_mutant_pauses_on_losses closing lossesChangeNothing
+mutant slot_mutant_pauses_on_losses closing onlyOfflinePauses
+mutant slot_mutant_counts_from_first_day closing closingIsFinal
 mutant slot_mutant_repeats_lost closing oneClosingFetch
-mutant slot_mutant_repeats_lost closing lossLooksLikeMiss
+mutant slot_mutant_repeats_lost closing lossesChangeNothing
 mutant slot_mutant_closings_in_memory closing oneClosingFetch
-mutant slot_mutant_miss_ends_wait closing lossLooksLikeMiss
-mutant slot_mutant_second_waits closing lossLooksLikeMiss
+mutant slot_mutant_miss_ends_wait closing lossesChangeNothing
+mutant slot_mutant_second_waits closing lossesChangeNothing
 mutant slot_mutant_closes_early closing closingIsFinal
 mutant slot_mutant_resends_daily calm copiesWait
 mutant slot_mutant_resends_forever resending deliveredAtMostOnce

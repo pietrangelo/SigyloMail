@@ -252,33 +252,25 @@ module slot_mutant_opened_in_row {
     MUTANT = "opened_in_the_row").* from "./slot_lifecycle"
 }
 
-/// The walk goes on while both loss warnings are on, and an outage uses up its only
-/// reads.
-/// Must break outageKeepsDays.
-module slot_mutant_ignores_warning {
+/// A closing FETCH that finds the client offline counts as sent, as with one
+/// unreachable gateway.
+/// Must break onlySentCounts.
+module slot_mutant_offline_counts {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "ignores_warning").* from "./slot_lifecycle"
+    MUTANT = "offline_counts").* from "./slot_lifecycle"
 }
 
-/// A warning about one gateway pauses the closing reads of the whole client (an
-/// earlier text of SW-089): that gateway chooses when they leave.
-/// Must break onlyOutagesPause.
-module slot_mutant_pauses_on_one_gateway {
+/// The closing reads wait while both gateways lose the responses (an earlier text of
+/// SW-089): whoever causes the losses chooses when they leave.
+/// Must break lossesChangeNothing and onlyOfflinePauses.
+module slot_mutant_pauses_on_losses {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "pauses_on_one_gateway").* from "./slot_lifecycle"
+    MUTANT = "pauses_on_losses").* from "./slot_lifecycle"
 }
 
-/// A warning about one mailbox pauses the closing reads too (an earlier text of
-/// SW-089): a mailbox silent for good stops them until the blobs expire.
-/// Must break onlyOutagesPause.
-module slot_mutant_pauses_on_mailbox {
-  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "pauses_on_mailbox").* from "./slot_lifecycle"
-}
-
-/// Losses count from the first day (an earlier text of SW-089): an
-/// outage finishes a day before its closing.
-/// Must break outageKeepsDays.
+/// Outcomes count from the first day (an earlier text of SW-089), while a DEPOSIT can
+/// still fill a slot.
+/// Must break closingIsFinal.
 module slot_mutant_counts_from_first_day {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
     MUTANT = "counts_from_first_day").* from "./slot_lifecycle"
@@ -286,7 +278,7 @@ module slot_mutant_counts_from_first_day {
 
 /// A closing FETCH without a response is sent again, as SW-088 does for the other
 /// commands.
-/// Must break oneClosingFetch and lossLooksLikeMiss.
+/// Must break oneClosingFetch and lossesChangeNothing.
 module slot_mutant_repeats_lost {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
     MUTANT = "repeats_lost").* from "./slot_lifecycle"
@@ -300,7 +292,7 @@ module slot_mutant_closings_in_memory {
 }
 
 /// The walk ends as soon as the fourth MISS arrives: only a lost one makes it wait.
-/// Must break lossLooksLikeMiss.
+/// Must break lossesChangeNothing.
 module slot_mutant_miss_ends_wait {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
     MUTANT = "miss_ends_wait").* from "./slot_lifecycle"
@@ -308,7 +300,7 @@ module slot_mutant_miss_ends_wait {
 
 /// The second replica is read when the first has answered, or after 40 minutes: its
 /// mailbox learns whether that response was lost.
-/// Must break lossLooksLikeMiss.
+/// Must break lossesChangeNothing.
 module slot_mutant_second_waits {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
     MUTANT = "second_waits_for_first").* from "./slot_lifecycle"
