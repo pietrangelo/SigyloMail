@@ -81,8 +81,8 @@ These are the main limits. The full list is in the specification, in [§3](rfcs/
 |---|---|
 | [`rfcs/`](rfcs) | [RFC 0001](rfcs/0001-sigylowire-v0.1.md), the protocol, [RFC 0002](rfcs/0002-workspace.md), the Rust workspace, and [RFC 0003](rfcs/0003-e2e-session.md), the end-to-end session |
 | [`crates/`](crates) | The crates written so far |
-| [`tools/`](tools) | `architecture-guard`, which checks the architecture rules, and the check of the skills |
-| [`.claude/skills/`](.claude/skills) | Working rules, glossary and known traps, for people and coding agents |
+| [`models/`](models) | [Quint](https://quint-lang.org) models of some of the flows that depend on the order of events. They look for holes in the logic and prove nothing about cryptography or anonymity |
+| [`tools/`](tools) | Checks that CI runs on the repository, among them `architecture-guard` for the architecture rules |
 | [`docs/`](docs) | The diagram above |
 
 ## Build and test
@@ -94,11 +94,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --locked -p architecture-guard
 cargo test --workspace --locked
-sh tools/check-skills.sh
 ```
 
 ## Contributing, security, licence
 
-- Read [AGENTS.md](AGENTS.md) before changing anything: it says where every rule lives and how work is done, tests first and then an attack on the result.
+- Start from the [RFCs](rfcs): they are the source for design, code and tests. Write the failing test first, then the code, then attack the result as an adversary would. Do not write cryptographic primitives: they come from mature libraries. Everything in the repository is in English.
 - Report vulnerabilities in private, as [SECURITY.md](SECURITY.md) explains. Do not open a public issue.
 - The licence is the [GNU Affero General Public License, version 3](LICENSE).
