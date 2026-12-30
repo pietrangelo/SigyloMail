@@ -15,7 +15,7 @@
 
 Rust, 6 worlds, current, slot: 0.063 [0.03, 0.09]; nulls within ±0.02.
 
-Conclusion for the owner's question: in the realistic case today's profile leaks little (advantage about 0.07, 0.11 for users online half of the time, 50 users, 30 days). Lighter profiles keep that level only for users who are always online; for users often offline they leak significantly more. No light profile can be proposed for everyone on this evidence. A profile choice would split users into recognisable groups (§10), which is not measured here.
+Conclusion for the owner's question: against a **passive** adversary, in the realistic case, today's profile leaks little (advantage about 0.07, 0.11 for users online half of the time, 50 users, 30 days). Lighter profiles keep that level only for users who are always online; for users often offline they leak significantly more. No light profile can be proposed for everyone on this evidence. These figures do not cover **active** attacks: the red-team measured the L11 drop marking separately (review of PR 22, finding Q22-B3) and found it much stronger, median rank 2-10 of 500 connections with 4 linked replicas, without any mail, visible to SW-085 but not stopped. The protection is therefore limited by L11, not by the profile. A profile choice would split users into recognisable groups (§10), which is not measured here.
 
 ## Update 2026-12-30: making dummy flows look like real ones made things worse
 
@@ -94,7 +94,7 @@ The adversary sees send times of every client, and of the responses where it hol
 ## Not covered (SW-002 is not yet satisfied)
 
 - 5000 clients: only timed (about 5 minutes per world for 7 days), not measured.
-- Active attacks (L11 drops and holds), the epoch marking of L13, malicious mixes, loss.
+- Active attacks (L11 drops and holds; measured outside this tool by the red-team, Q22-B3), the epoch marking of L13, malicious mixes, loss.
 - A3 alone (one curious mailbox) as a separate row.
 - The Slog attack is in the NumPy program, not yet in the Rust tool.
 - Users with different online habits in one population, gateway choice tied to mailbox operator (SW-013), real social graphs.
