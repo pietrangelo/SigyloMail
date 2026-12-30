@@ -167,7 +167,7 @@ fn issued(mode: Mode, rng: &mut impl CryptoRng) -> IssuedInvitation {
 /// A replier that reads this code from the camera.
 fn prepared(code: &[u8], rng: &mut impl CryptoRng) -> Replier {
     let opened = ReceivedInvitation::open(&ClientSuite, code, Source::Camera, TODAY).ok();
-    let prepared = opened.unwrap().prepare(&ClientSuite, &mut Disk, rng);
+    let prepared = opened.unwrap().prepare(&ClientSuite, &mut Disk, TODAY, rng);
     let Ok(Preparation::Ready(replier)) = prepared else {
         panic!("a new invitation was not prepared")
     };
@@ -181,9 +181,16 @@ fn scanned(issued: IssuedInvitation, card: &[u8]) -> IssuedInvitation {
     }
 }
 
+/// The reply, saved. Checks that the card can still be shown.
 fn reply(replier: Replier, offer: &[u8], rng: &mut impl CryptoRng) -> (Session, Envelope) {
+    let card = replier.card(&ClientSuite);
     match replier.reply(&ClientSuite, offer, &first(), TODAY, rng) {
-        Ok(Answer::Reply(reply)) => reply.commit(&mut Disk).unwrap(),
+        Ok(Answer::Reply(reply)) => {
+            let (session, envelope, shown) = reply.commit(&mut Disk).unwrap();
+            let shown = shown.map(|card| card.encode(&ClientSuite));
+            assert!(shown == card, "not the card of before the reply");
+            (session, envelope)
+        }
         Ok(Answer::Used(_)) => panic!("an offer was taken for the marker"),
         Err(error) => panic!("no reply to a genuine offer: {error:?}"),
     }

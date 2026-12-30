@@ -348,7 +348,7 @@ pub trait InvitationSchedule {
     fn auth_hash(&self, version_and_flags: [u8; 2], expiry: SlotDay, ra: &InviterRandom, block: &[u8; BLOCK_LEN]) -> AuthHash;
     fn card_digest(&self, identity: &DhPublic, ephemeral: &DhPublic) -> CardDigest;
     fn card_checksum(&self, head: &[u8; CARD_HEAD_LEN], auth: &AuthHash) -> [u8; 4];
-    /// `oob_secret` in person. It never leaves the module `invitation`.
+    /// `oob_secret` in person. Neither `IssuedInvitation` nor `Replier` hands it out.
     fn in_person_secret(&self, inv: &InvitationSecret, conf: &CardSecret) -> OobSecret;
     /// `pinv`.
     fn flow_secret(&self, inv: &InvitationSecret) -> InvitationFlowSecret;
@@ -364,14 +364,18 @@ pub trait InvitationStore {
     /// An error is never reported as `None`.
     fn known(&self, flows: &InvitationFlowSecret) -> Result<Option<Known>, Self::Error>;
 }
-pub enum Known { Prepared(Record), Answered }
+/// `Answered`: with the record of the card, until the first valid message of the inviter. Never if remote.
+pub enum Known { Prepared(Record), Answered(Option<Record>) }
 pub enum InvitationChange<'a> {
     Issued(&'a Record),
     CardScanned(&'a Record),
     /// Delete the record: only these two remain (SW-141).
     Cancelled { flows: &'a InvitationFlowSecret, expiry: SlotDay },
     /// Keys, `conf` and invitation of the replier, before any card is shown (SW-140).
-    Prepared { flows: &'a InvitationFlowSecret, replier: &'a Record },
+    /// The card, only in person, is a record apart: `Effect::Replied` deletes the replier and leaves it.
+    /// The store deletes it with the first valid message of the inviter and, like the replier,
+    /// in any case at the end of the day after the expiry day (SW-142).
+    Prepared { flows: &'a InvitationFlowSecret, replier: &'a Record, card: Option<&'a Record> },
 }
 ```
 
@@ -459,15 +463,17 @@ impl ReceivedInvitation {
     pub fn open(suite: &impl InvitationSchedule, bytes: &[u8], source: Source, today: SlotDay)
         -> Result<Self, RefusedInvitation>;
     pub fn mode(&self) -> Mode;
-    /// Asks the store, draws, saves: a `Replier`, and so a card, exists only after the save.
+    /// Outside `D0`..=expiry day it does nothing. Then it asks the store, draws, saves: a `Replier`,
+    /// and so a card, exists only after the save.
     /// Fills of `rng`, in order: those of `ReplierKeys`, then `conf` if in person.
     pub fn prepare<S: InvitationSchedule + DiffieHellman, T: InvitationStore>(self, suite: &S, store: &mut T,
-        rng: &mut impl CryptoRng) -> Result<Preparation, PrepareError<T::Error>>;
+        today: SlotDay, rng: &mut impl CryptoRng) -> Result<Preparation, PrepareError<T::Error>>;
 }
-/// `Ready`: new keys, or those of the first scan. `Answered`: never prepared again (SW-132).
-pub enum Preparation { Ready(Replier), Answered }
+/// `Ready`: new keys, or those of the first scan. `Answered`: never prepared again (SW-132),
+/// with the first card as long as the store has it (SW-142).
+pub enum Preparation { Ready(Replier), Answered(Option<ShownCard>) }
 /// `Conflicting`: the store has this `inv` with another mode, expiry day or `auth_hash`. The first one stays.
-pub enum PrepareError<E> { Store(E), Corrupt(CorruptRecord), Conflicting }
+pub enum PrepareError<E> { OutOfDays, Store(E), Corrupt(CorruptRecord), Conflicting }
 pub enum RefusedInvitation { Malformed, NotFromCamera, OutOfDays }
 
 impl Replier {
@@ -485,14 +491,22 @@ impl Replier {
 pub enum Answer { Used(Replier), Reply(UnsavedReply) }
 /// The transaction is `Effect::Replied`. If the save fails, the replier is read again from the store.
 impl UnsavedReply {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error>;
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope, Option<ShownCard>), T::Error>;
+}
+/// The reply card with the `auth_hash` of its invitation, without keys and without `inv`: it can be shown
+/// after the reply too (SW-142).
+impl ShownCard {
+    /// The same bytes as `Replier::card`.
+    pub fn encode(&self, suite: &impl InvitationSchedule) -> Box<Zeroizing<[u8; REPLY_CARD_LEN]>>;
+    pub fn export(&self) -> Record;
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
 }
 /// The replier as it was. `Session::reply` consumes the keys even when it fails, so it gets a copy, wiped with the attempt.
 pub struct Unanswered { pub replier: Replier, pub cause: RefusedOffer }
 pub enum RefusedOffer { OutOfDays, Malformed, NotAuthentic, Handshake(ReplyError) }
 ```
 
-The roots of the flows need `ra` and `oob_secret` too (RFC 0001, §7.2), and `Effect` carries only `flow_seed`: how they reach the transaction is decided with the flows.
+**What `Effect` does not carry yet.** The roots of the flows need `ra` and `oob_secret` too (RFC 0001, §7.2), and it has only `flow_seed`. `Effect::Accepted` also lacks what SW-138 keeps of the invitation: `pinv`, the expiry day and the digest of the accepted reply. How they reach the transaction is decided with the flows.
 
 #### The E2E session
 
@@ -593,7 +607,7 @@ pub trait SessionStore {
 pub struct Change<'a> { pub state: &'a Record, pub effect: Effect<'a> }
 pub enum Effect<'a> {
     /// The replier's reply. Close the envelope in its blobs and save them, save the roots of the flows,
-    /// delete `ReplierKeys` and `oob_secret` (SW-112, SW-142).
+    /// delete the record of the replier with its keys (SW-112). The record of its card stays (SW-142).
     Replied { envelope: &'a Envelope, th: &'a TranscriptHash, flow_seed: &'a FlowSeed },
     /// The first message at the inviter. Save the plaintext and the roots, do the deletions
     /// of SW-138, queue the ACK_DELETE.
@@ -602,7 +616,8 @@ pub enum Effect<'a> {
     Sent { envelope: &'a Envelope },
     /// As `Sent`, for the last envelope in a new slot (SW-119).
     DepositedAgain { envelope: &'a Envelope },
-    /// Save the plaintext and queue the ACK_DELETE (SW-122).
+    /// Save the plaintext and queue the ACK_DELETE (SW-122). At the replier, the first one deletes
+    /// the record of the card (SW-142).
     Received { plaintext: &'a Plaintext },
     /// Only the state (SW-127).
     NewDay,

@@ -74,8 +74,10 @@ pub trait InvitationStore {
 pub enum Known {
     /// Its keys are saved: the record of the last `Prepared`.
     Prepared(Record),
-    /// The single handshake was made, and the keys are gone (SW-132, SW-142).
-    Answered,
+    /// The single handshake was made, and the keys are gone (SW-132). The record of the
+    /// card is there until the first valid message of the inviter (SW-142), and never
+    /// if the invitation is remote.
+    Answered(Option<Record>),
 }
 
 /// What one transaction saves.
@@ -97,5 +99,11 @@ pub enum InvitationChange<'a> {
         flows: &'a InvitationFlowSecret,
         /// The saved form of the [`Replier`](super::Replier).
         replier: &'a Record,
+        /// In person, the saved form of its [`ShownCard`](super::ShownCard), in a record
+        /// apart: it outlives the other one. The transaction of
+        /// [`Effect::Replied`](crate::session::Effect::Replied) leaves it. It goes with
+        /// the first valid message of the inviter, and in any case, like the other, at
+        /// the end of the day after the expiry day (SW-142).
+        card: Option<&'a Record>,
     },
 }

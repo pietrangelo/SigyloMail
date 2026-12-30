@@ -115,6 +115,8 @@ pub enum Kind {
     IssuedInvitation = 4,
     /// Invitation at the replier, with its keys.
     PreparedReplier = 5,
+    /// Reply card of an invitation, after the keys are gone.
+    ShownCard = 6,
 }
 
 /// Where a saved form is written.

@@ -17,7 +17,7 @@ use super::{
     Answer, Cancellation, CardRefusal, InvalidExpiry, Invitation, IssueError, IssuedInvitation,
     MalformedCard, MalformedInvitation, Mode, Preparation, PrepareError, ReceivedInvitation,
     RefusedInvitation, RefusedOffer, RefusedReply, Replier, ReplyCard, SafetyCode, ScanError,
-    Scanned, Source,
+    Scanned, ShownCard, Source,
     fakes::{
         Call, DiskFull, FakeDisk, FakeSchedule, Saved, auth_hash, card_checksum, card_digest,
         flow_secret, in_person_secret, invitation_checksum, safety_bytes,
@@ -248,14 +248,23 @@ fn scanned_with(
     let Ok(opened) = open(code, Source::Camera, TODAY) else {
         panic!("a valid invitation was refused")
     };
-    opened.prepare(suite, disk, rng)
+    opened.prepare(suite, disk, day(TODAY), rng)
+}
+
+/// The card of an invitation already answered, if the store still has it.
+fn answered(scanned: Result<Preparation, PrepareError<DiskFull>>) -> Option<ShownCard> {
+    match scanned {
+        Ok(Preparation::Answered(card)) => card,
+        Ok(Preparation::Ready(_)) => panic!("an answered invitation was prepared again"),
+        Err(error) => panic!("an answered invitation: {error:?}"),
+    }
 }
 
 /// The keys that are saved after a scan, new or not.
 fn ready(scanned: Result<Preparation, PrepareError<DiskFull>>) -> Replier {
     match scanned {
         Ok(Preparation::Ready(replier)) => replier,
-        Ok(Preparation::Answered) => panic!("an open invitation taken for an answered one"),
+        Ok(Preparation::Answered(_)) => panic!("an open invitation taken for an answered one"),
         Err(error) => panic!("an invitation was not prepared: {error:?}"),
     }
 }
@@ -304,8 +313,16 @@ impl Bruno {
         calls
     }
 
-    /// The reply of a copy of the replier to a genuine offer, saved.
+    /// The reply of a copy of the replier to a genuine offer, saved. Checks that the
+    /// session is of that day, and that the card comes out as it was.
     fn accepts_at(&self, today: u32, offer: &[u8]) -> (Session, Envelope) {
+        let (session, envelope, shown) = self.replies_at(today, offer);
+        let shown = shown.map(|card| card.encode(&self.suite).to_vec());
+        assert_eq!(shown, self.replier.card(&self.suite).map(|card| card.to_vec()));
+        (session, envelope)
+    }
+
+    fn replies_at(&self, today: u32, offer: &[u8]) -> (Session, Envelope, Option<ShownCard>) {
         let (replier, mut rng) = (self.copy(), FakeRng::new(300));
         let answer = replier.reply(&self.suite, offer, &text(), day(today), &mut rng);
         let reply = match answer {
@@ -314,10 +331,11 @@ impl Bruno {
             Err(error) => panic!("the block of the invitation: {error:?}"),
         };
         let mut store = FakeStore::default();
-        let (session, envelope) = reply.commit(&mut store).unwrap();
+        let (session, envelope, shown) = reply.commit(&mut store).unwrap();
         assert_eq!(store.commits, [fakes::Kind::Replied]);
         assert_eq!(store.outbox, [envelope.as_bytes()]);
-        (session, envelope)
+        assert_eq!((session.today(), session.recovery_day()), (day(today), day(today)));
+        (session, envelope, shown)
     }
 
     fn accepts(&self, offer: &[u8]) -> (Session, Envelope) {
@@ -565,6 +583,68 @@ fn the_same_card_is_shown_every_time_and_after_a_restart() {
     let saved = record(bruno.disk.record.as_ref().unwrap());
     let read = Replier::import(&bruno.suite, &saved).unwrap();
     assert_eq!(read.card(&bruno.suite).unwrap()[..], card);
+}
+
+/// SW-142: the saved card has neither `inv` nor private keys, and nothing if remote.
+#[test]
+fn the_card_is_saved_apart_with_only_the_auth_hash_of_its_invitation() {
+    let alice = alice(Mode::InPerson);
+    let bruno = bruno(&alice.code());
+    let saved = bruno.disk.cards.get(&flow_secret(&alice.drawn.inv)).unwrap();
+    let version = bruno.disk.record.as_ref().unwrap()[0];
+    // The kind, then `auth_hash` and the fields of the card without the checksum.
+    let expected = [&[version, 6][..], &alice.auth(), &bruno.card()[..65]].concat();
+    assert_eq!(saved, &expected);
+    let remote = alice_with(Mode::Remote, 1);
+    assert!(bruno_with(&remote.code(), 100).disk.cards.is_empty());
+}
+
+/// SW-142: after the reply and after a restart, until the inviter has written.
+#[test]
+fn an_answered_invitation_shows_the_same_card_until_the_inviter_writes() {
+    for (mode, _) in MODES {
+        let alice = alice(mode);
+        let mut bruno = bruno(&alice.code());
+        let card = bruno.replier.card(&bruno.suite).map(|card| card.to_vec());
+        let (_, envelope, shown) = bruno.replies_at(TODAY, &alice.drawn.offer);
+        assert_eq!(shown.is_some(), mode == Mode::InPerson);
+        if let Some(shown) = shown {
+            let read = ShownCard::import(&shown.export()).unwrap();
+            for shown in [&shown, &read] {
+                assert_eq!(Some(shown.encode(&bruno.suite).to_vec()), card);
+            }
+            assert!(bruno.disk.cards.values().all(|saved| saved == shown.export().as_bytes()));
+        }
+        bruno.disk.replied();
+        let (before, mut rng) = (bruno.disk.clone(), FakeRng::new(200));
+        for _ in 0..2 {
+            let suite = FakeSchedule::default();
+            let again = answered(scanned_with(&alice.code(), &suite, &mut bruno.disk, &mut rng));
+            assert_eq!(again.map(|card| card.encode(&suite).to_vec()), card);
+        }
+        assert!(bruno.disk == before && rng.draws.is_empty());
+        // Scanned only now, it still admits the reply already made.
+        let code = alice.code();
+        match &card {
+            Some(card) => alice.scan(card).admits(envelope.as_bytes()),
+            None => alice.admits(envelope.as_bytes()),
+        };
+        bruno.disk.heard_from_the_inviter();
+        let last = scanned_with(&code, &bruno.suite, &mut bruno.disk, &mut rng);
+        assert!(answered(last).is_none());
+    }
+}
+
+/// SW-130: an opened invitation may have waited for the user until another day.
+#[test]
+fn an_invitation_is_prepared_from_its_first_day_to_its_expiry_day() {
+    let code = alice(Mode::InPerson).code();
+    for today in [FIRST_DAY, TODAY, EXPIRY] {
+        let (suite, mut disk) = (FakeSchedule::default(), FakeDisk::default());
+        let opened = open(&code, Source::Camera, TODAY).unwrap_or_else(|error| panic!("{error}"));
+        ready(opened.prepare(&suite, &mut disk, day(today), &mut FakeRng::new(100)));
+        assert_eq!(disk.commits, [Saved::Prepared], "day {today}");
+    }
 }
 
 /// SW-133, SW-141, and the `oob_secret` of §7.2 for the two modes.
@@ -1210,12 +1290,15 @@ mod adversary {
             let code = alice(mode).code();
             let mut bruno = bruno(&code);
             assert_eq!(bruno.disk.known.len(), 1, "the keys were not saved by `pinv`");
-            bruno.disk.known.values_mut().for_each(|known| *known = None);
+            bruno.disk.replied();
+            let card = bruno.replier.card(&bruno.suite).map(|card| card.to_vec());
             let (before, mut rng) = (bruno.disk.clone(), FakeRng::new(200));
             // Its record no longer has the other fields: they cannot conflict.
             for code in conflicting(&code).into_iter().chain([code]) {
                 let scanned = scanned_with(&code, &bruno.suite, &mut bruno.disk, &mut rng);
-                assert!(matches!(scanned, Ok(Preparation::Answered)));
+                // Only the first card, whatever the code says.
+                let shown = answered(scanned).map(|card| card.encode(&bruno.suite).to_vec());
+                assert_eq!(shown, card);
             }
             assert_eq!(rng.sizes_from(0), []);
             assert!(bruno.disk == before);
@@ -1243,6 +1326,57 @@ mod adversary {
             let mut disk = bruno.disk.clone();
             disk.known.values_mut().for_each(|known| *known = Some(bytes.to_vec()));
             assert_eq!(refused(disk), Some(PrepareError::Corrupt(CorruptRecord)));
+        }
+    }
+
+    /// SW-142: nor does the card of an answered invitation, if it is not readable.
+    #[test]
+    fn a_corrupt_saved_card_is_never_replaced_nor_taken_for_a_missing_one() {
+        let code = alice(Mode::InPerson).code();
+        let mut bruno = bruno(&code);
+        let replier = bruno.disk.record.clone().unwrap();
+        bruno.disk.replied();
+        let saved = bruno.disk.cards.values().next().unwrap().clone();
+        let mut corrupt: Vec<_> = (0..saved.len()).map(|len| saved[..len].to_vec()).collect();
+        corrupt.extend([[&saved[..], &[0]].concat(), replier]);
+        // The version of the record, its kind and the version of the card.
+        corrupt.extend([0, 1, 2 + 32].into_iter().flat_map(|at| {
+            let saved = &saved;
+            (at * 8..at * 8 + 8).map(move |bit| flipped(saved, bit))
+        }));
+        for bytes in corrupt {
+            assert_eq!(ShownCard::import(&record(&bytes)).err(), Some(CorruptRecord));
+            let mut disk = bruno.disk.clone();
+            disk.cards.values_mut().for_each(|card| card.clone_from(&bytes));
+            let (before, mut rng) = (disk.clone(), FakeRng::new(200));
+            let error = scanned_with(&code, &bruno.suite, &mut disk, &mut rng).err();
+            assert_eq!(error, Some(PrepareError::Corrupt(CorruptRecord)));
+            assert!(disk == before && rng.draws.is_empty());
+        }
+        // Nor is it read as the keys of a replier.
+        let error = Replier::import(&bruno.suite, &record(&saved)).err();
+        assert_eq!(error, Some(CorruptRecord));
+    }
+
+    /// SW-130: judged before the store is asked, whatever it knows.
+    #[test]
+    fn outside_its_days_an_opened_invitation_is_not_prepared() {
+        let code = alice(Mode::InPerson).code();
+        let bruno = bruno(&code);
+        let mut replied = bruno.disk.clone();
+        replied.replied();
+        let unreadable = FakeDisk { unreadable: true, ..FakeDisk::default() };
+        for disk in [FakeDisk::default(), bruno.disk, replied, unreadable] {
+            for today in [0, FIRST_DAY - 1, EXPIRY + 1, u32::MAX] {
+                let opened =
+                    open(&code, Source::Camera, TODAY).unwrap_or_else(|error| panic!("{error}"));
+                let (suite, mut rng) = (FakeSchedule::default(), FakeRng::new(200));
+                let mut after = disk.clone();
+                let error = opened.prepare(&suite, &mut after, day(today), &mut rng).err();
+                assert_eq!(error, Some(PrepareError::OutOfDays), "day {today}");
+                assert!(after == disk && rng.draws.is_empty());
+                assert_eq!(suite.take_calls(), []);
+            }
         }
     }
 
@@ -1576,6 +1710,8 @@ mod adversary {
         let auth = AuthHash::new(alice.auth());
         let card = ReplyCard::parse(&bruno.suite, &bruno.card(), &auth).unwrap();
         assert_eq!(format!("{card:?}"), "ReplyCard(<redacted>)");
+        let (.., shown) = bruno.replies_at(TODAY, &alice.drawn.offer);
+        assert_eq!(format!("{shown:?}"), "Some(ShownCard(<redacted>))");
         let shown = format!("{:?}", alice.issued.invitation());
         assert_eq!(shown, "Invitation(<redacted>)");
         let refused = alice.copy().accept(&alice.suite, &[], day(TODAY)).err().unwrap();

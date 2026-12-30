@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft. The session is implemented in `sigylomail-client` and `sigylowire-crypto`, without an independent audit. Invitations, flows and the encrypted store do not exist yet |
+| Status | Draft. The session is implemented in `sigylomail-client` and `sigylowire-crypto`, without an independent audit. So are the invitation and the reply card of RFC 0001, §7.2, up to the session they open. The pending contact, the flows and the encrypted store do not exist yet |
 | Date | 2026-12-29 |
 | Scope | E2E handshake and ratchet between two contacts: keys, envelope, state, transitions, limits |
 | Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the wire, the mailboxes and the invitation; this document on the handshake and the ratchet |

@@ -8,7 +8,7 @@
 //! IssuedInvitation::issue, which saves -> its code, its offer
 //! ReceivedInvitation::open -> prepare, which saves -> Replier, its card
 //! IssuedInvitation::scan, which saves -> Ready | Cancelled
-//! Replier::reply + offer -> Used | UnsavedReply -> commit -> Session, Envelope
+//! Replier::reply + offer -> Used | UnsavedReply -> commit -> Session, Envelope, ShownCard
 //! IssuedInvitation::accept + envelope -> AcceptedReply -> commit -> Session, Plaintext
 //! ```
 //!
@@ -20,11 +20,12 @@
 //! ```no_run
 //! use sigylomail_client::{invitation::*, session::DiffieHellman};
 //! fn after<S: InvitationSchedule + DiffieHellman, T: InvitationStore>(
-//!     opened: ReceivedInvitation, suite: &S, store: &mut T, rng: &mut impl rand_core::CryptoRng,
+//!     opened: ReceivedInvitation, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//!     rng: &mut impl rand_core::CryptoRng,
 //! ) -> Result<bool, PrepareError<T::Error>> {
-//!     Ok(match opened.prepare(suite, store, rng)? {
+//!     Ok(match opened.prepare(suite, store, today, rng)? {
 //!         Preparation::Ready(replier) => replier.card(suite).is_some(),
-//!         Preparation::Answered => false,
+//!         Preparation::Answered(card) => card.is_some(),
 //!     })
 //! }
 //! ```
@@ -52,9 +53,10 @@
 //! ```compile_fail,E0061
 //! use sigylomail_client::{invitation::*, session::DiffieHellman};
 //! fn unsaved<S: InvitationSchedule + DiffieHellman>(
-//!     opened: ReceivedInvitation, suite: &S, rng: &mut impl rand_core::CryptoRng,
+//!     opened: ReceivedInvitation, suite: &S, today: sigylowire_core::SlotDay,
+//!     rng: &mut impl rand_core::CryptoRng,
 //! ) {
-//!     let _ = opened.prepare(suite, rng);
+//!     let _ = opened.prepare(suite, today, rng);
 //! }
 //! ```
 //!
@@ -63,10 +65,11 @@
 //! ```compile_fail,E0382
 //! use sigylomail_client::{invitation::*, session::DiffieHellman};
 //! fn twice<S: InvitationSchedule + DiffieHellman, T: InvitationStore>(
-//!     opened: ReceivedInvitation, suite: &S, store: &mut T, rng: &mut impl rand_core::CryptoRng,
+//!     opened: ReceivedInvitation, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//!     rng: &mut impl rand_core::CryptoRng,
 //! ) {
-//!     let _ = opened.prepare(suite, store, rng);
-//!     let _ = opened.prepare(suite, store, rng);
+//!     let _ = opened.prepare(suite, store, today, rng);
+//!     let _ = opened.prepare(suite, store, today, rng);
 //! }
 //! ```
 //!
@@ -250,7 +253,7 @@
 //! lack_both!(
 //!     InvitationSecret, InviterRandom, CardSecret, InvitationFlowSecret, Invitation, ReplyCard,
 //!     IssuedInvitation, Scanned, Cancellation, AcceptedReply, ReceivedInvitation, Preparation,
-//!     Replier, Answer, UnsavedReply
+//!     Replier, Answer, UnsavedReply, ShownCard
 //! );
 //! ```
 //!
@@ -294,5 +297,6 @@ pub use inviter::{
 };
 pub use ports::{InvitationChange, InvitationSchedule, InvitationStore, Known};
 pub use replier::{
-    Answer, Preparation, PrepareError, ReceivedInvitation, Replier, Unanswered, UnsavedReply,
+    Answer, Preparation, PrepareError, ReceivedInvitation, Replier, ShownCard, Unanswered,
+    UnsavedReply,
 };

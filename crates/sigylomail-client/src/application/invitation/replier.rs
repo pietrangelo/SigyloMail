@@ -26,7 +26,7 @@ use crate::{
             layout::BLOCK_LEN,
             outcome::CorruptRecord,
             record::Record,
-            values::{Duplicate, Plaintext},
+            values::{AuthHash, Duplicate, Plaintext},
         },
     },
 };
@@ -65,8 +65,9 @@ impl ReceivedInvitation {
     }
 
     /// Finds the keys of the handshake, or generates and saves them if the store does
-    /// not know this invitation (SW-140). It asks the store, then draws `IK_B`,
-    /// `EK_B` and, in person, `conf`, then saves: there is no card before that.
+    /// not know this invitation (SW-140). Outside the days of the invitation it does
+    /// nothing. Otherwise it asks the store, then draws `IK_B`, `EK_B` and, in person,
+    /// `conf`, then saves: there is no card before that.
     ///
     /// # Errors
     ///
@@ -75,13 +76,20 @@ impl ReceivedInvitation {
         self,
         suite: &S,
         store: &mut T,
+        today: SlotDay,
         rng: &mut impl CryptoRng,
     ) -> Result<Preparation, PrepareError<T::Error>> {
         let Self(invitation) = self;
+        if !invitation.expiry.admits(today) {
+            return Err(PrepareError::OutOfDays);
+        }
         let flows = suite.flow_secret(&invitation.secret);
         match store.known(&flows).map_err(PrepareError::Store)? {
             None => {}
-            Some(Known::Answered) => return Ok(Preparation::Answered),
+            Some(Known::Answered(card)) => {
+                let card = card.map(|record| ShownCard::import(&record)).transpose()?;
+                return Ok(Preparation::Answered(card));
+            }
             Some(Known::Prepared(record)) => {
                 let saved = Replier::import(suite, &record)?;
                 if !saved.invitation.matches(&invitation) {
@@ -91,13 +99,21 @@ impl ReceivedInvitation {
             }
         }
         let keys = Box::new(ReplierKeys::generate(suite, rng));
-        let card = (invitation.mode == Mode::InPerson).then(|| ReplyCard {
-            secret: CardSecret::new(draw(rng)),
-            digest: suite.card_digest(keys.identity(), keys.ephemeral()),
+        let card = (invitation.mode == Mode::InPerson).then(|| ShownCard {
+            card: Box::new(ReplyCard {
+                secret: CardSecret::new(draw(rng)),
+                digest: suite.card_digest(keys.identity(), keys.ephemeral()),
+            }),
+            auth: invitation.auth.clone(),
         });
         let replier = Replier { invitation, keys, card };
+        let shown = replier.card.as_ref().map(ShownCard::export);
         store
-            .commit(InvitationChange::Prepared { flows: &flows, replier: &replier.export() })
+            .commit(InvitationChange::Prepared {
+                flows: &flows,
+                replier: &replier.export(),
+                card: shown.as_ref(),
+            })
             .map_err(PrepareError::Store)?;
         Ok(Preparation::Ready(replier))
     }
@@ -107,17 +123,22 @@ impl ReceivedInvitation {
 pub enum Preparation {
     /// Keys that are saved: new ones or, scanned again, those of the first time.
     Ready(Replier),
-    /// The single handshake of this invitation was already made (SW-132).
-    Answered,
+    /// The single handshake of this invitation was already made (SW-132). In person, the
+    /// first card can still be shown until the inviter has written (SW-142).
+    Answered(Option<ShownCard>),
 }
 
 /// Why an invitation was not prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum PrepareError<E> {
+    /// Today is before `D0` or after the expiry day (SW-130).
+    #[error("the invitation is not valid today")]
+    OutOfDays,
     /// The store did not answer, or did not save.
     #[error("the store failed")]
     Store(#[source] E),
-    /// The store knows the invitation, but its record is not readable.
+    /// The store knows the invitation, but its record, or that of the card, is not
+    /// readable.
     #[error(transparent)]
     Corrupt(#[from] CorruptRecord),
     /// The store knows this `inv` with another mode, expiry day or `auth_hash`. The
@@ -132,7 +153,7 @@ pub struct Replier {
     /// Boxed, because a refusal gives the whole replier back.
     keys: Box<ReplierKeys>,
     /// In person, always. If remote, never.
-    card: Option<ReplyCard>,
+    card: Option<ShownCard>,
 }
 
 impl Replier {
@@ -143,7 +164,7 @@ impl Replier {
         &self,
         suite: &impl InvitationSchedule,
     ) -> Option<Box<Zeroizing<[u8; REPLY_CARD_LEN]>>> {
-        self.card.as_ref().map(|card| card.encode(suite, &self.invitation.auth))
+        self.card.as_ref().map(|shown| shown.encode(suite))
     }
 
     /// Answers one message read in `inv/A`. The order is: days, length, marker,
@@ -169,7 +190,9 @@ impl Replier {
         rng: &mut impl CryptoRng,
     ) -> Result<Answer, Unanswered> {
         match self.answer(suite, message, first, today, rng) {
-            Ok(Some(reply)) => Ok(Answer::Reply(UnsavedReply(Box::new(reply)))),
+            Ok(Some(reply)) => {
+                Ok(Answer::Reply(UnsavedReply { reply: Box::new(reply), card: self.card }))
+            }
             Ok(None) => Ok(Answer::Used(self)),
             Err(cause) => Err(Unanswered { replier: self, cause }),
         }
@@ -185,7 +208,8 @@ impl Replier {
         rng: &mut impl CryptoRng,
     ) -> Result<Option<NewReply>, RefusedOffer> {
         let Some(block) = self.verify(suite, message, today)? else { return Ok(None) };
-        let oob = self.invitation.oob_secret(suite, self.card.as_ref());
+        let card = self.card.as_ref().map(|shown| &*shown.card);
+        let oob = self.invitation.oob_secret(suite, card);
         // The handshake consumes the keys even when it fails: it gets a copy.
         let keys = self.keys.duplicate();
         Ok(Some(Session::reply(suite, keys, &block, oob, first, today, rng)?))
@@ -222,8 +246,8 @@ impl Replier {
         save(Kind::PreparedReplier, |sink| {
             sink.put(self.invitation.head().as_slice());
             self.keys.write(sink);
-            if let Some(card) = &self.card {
-                sink.put(card.head().as_slice());
+            if let Some(shown) = &self.card {
+                sink.put(shown.card.head().as_slice());
             }
         })
     }
@@ -242,17 +266,67 @@ impl Replier {
 
     fn has_its_card(&self, suite: &impl InvitationSchedule) -> bool {
         let (identity, ephemeral) = (self.keys.identity(), self.keys.ephemeral());
-        self.card.as_ref().is_none_or(|card| card.is_of(suite, identity, ephemeral))
+        self.card.as_ref().is_none_or(|shown| shown.card.is_of(suite, identity, ephemeral))
     }
 
     fn read(reader: &mut Reader<'_>) -> Option<Self> {
         let invitation = Invitation::read(reader.take()?)?;
         let keys = Box::new(ReplierKeys::read(reader)?);
         let card = match invitation.mode {
-            Mode::InPerson => Some(ReplyCard::read(reader.take()?)?),
+            Mode::InPerson => {
+                let card = Box::new(ReplyCard::read(reader.take()?)?);
+                Some(ShownCard { card, auth: invitation.auth.clone() })
+            }
             Mode::Remote => None,
         };
         Some(Self { invitation, keys, card })
+    }
+}
+
+/// The reply card with what it takes to show it, also once the keys are gone (SW-142).
+/// It has no `Clone`, no `==`, and a `Debug` that shows nothing.
+pub struct ShownCard {
+    /// Boxed, because a refusal gives the whole replier back.
+    card: Box<ReplyCard>,
+    auth: AuthHash,
+}
+
+impl ShownCard {
+    /// The same 69 bytes as [`Replier::card`].
+    #[must_use]
+    pub fn encode(&self, suite: &impl InvitationSchedule) -> Box<Zeroizing<[u8; REPLY_CARD_LEN]>> {
+        self.card.encode(suite, &self.auth)
+    }
+
+    /// The form to save: neither keys nor `inv`.
+    #[must_use]
+    pub fn export(&self) -> Record {
+        save(Kind::ShownCard, |sink| {
+            sink.put(self.auth.as_bytes());
+            sink.put(self.card.head().as_slice());
+        })
+    }
+
+    /// Reads the saved form. Without the keys it cannot tell that `conf`, the hash or
+    /// `auth_hash` have changed.
+    ///
+    /// # Errors
+    ///
+    /// [`CorruptRecord`] if this version did not write it.
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord> {
+        Reader::whole(record, Kind::ShownCard, Self::read).ok_or(CorruptRecord)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Option<Self> {
+        let auth = AuthHash::new(*reader.take()?);
+        let card = Box::new(ReplyCard::read(reader.take()?)?);
+        Some(Self { card, auth })
+    }
+}
+
+impl fmt::Debug for ShownCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShownCard(<redacted>)")
     }
 }
 
@@ -267,18 +341,26 @@ pub enum Answer {
 
 /// The single reply to an invitation (SW-132), not saved yet. It does not show it.
 #[must_use = "without `commit` there is no session"]
-pub struct UnsavedReply(Box<NewReply>);
+pub struct UnsavedReply {
+    reply: Box<NewReply>,
+    card: Option<ShownCard>,
+}
 
 impl UnsavedReply {
     /// Saves the session and its first envelope, then releases them. The transaction
-    /// deletes the keys, after which the store knows the invitation as answered.
+    /// deletes the keys, after which the store knows the invitation as answered. In
+    /// person the card comes out too: the inviter may not have scanned it yet (SW-142).
     ///
     /// # Errors
     ///
     /// That of the store: nothing was saved. The keys in memory are gone, and the
     /// [`Replier`] is read again from the store.
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error> {
-        self.0.commit(store)
+    pub fn commit<T: SessionStore>(
+        self,
+        store: &mut T,
+    ) -> Result<(Session, Envelope, Option<ShownCard>), T::Error> {
+        let (session, envelope) = self.reply.commit(store)?;
+        Ok((session, envelope, self.card))
     }
 }
 

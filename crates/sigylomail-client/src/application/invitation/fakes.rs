@@ -249,11 +249,26 @@ pub struct FakeDisk {
     pub remains: Option<(Key, u32)>,
     /// What the replier knows, by `pinv`: a record, or `None` once answered.
     pub known: BTreeMap<Key, Option<Vec<u8>>>,
+    /// The records of the cards of the replier, by `pinv`.
+    pub cards: BTreeMap<Key, Vec<u8>>,
     pub commits: Vec<Saved>,
     /// Every transaction is refused and changes nothing.
     pub full: bool,
     /// Every question is refused.
     pub unreadable: bool,
+}
+
+impl FakeDisk {
+    /// What the transaction of the reply deletes at the replier: the keys, not the card.
+    pub fn replied(&mut self) {
+        self.record = None;
+        self.known.values_mut().for_each(|known| *known = None);
+    }
+
+    /// What the first valid message of the inviter deletes.
+    pub fn heard_from_the_inviter(&mut self) {
+        self.cards.clear();
+    }
 }
 
 impl InvitationStore for FakeDisk {
@@ -266,7 +281,10 @@ impl InvitationStore for FakeDisk {
         let (saved, record) = match change {
             InvitationChange::Issued(record) => (Saved::Issued, Some(record)),
             InvitationChange::CardScanned(record) => (Saved::CardScanned, Some(record)),
-            InvitationChange::Prepared { flows, replier } => {
+            InvitationChange::Prepared { flows, replier, card } => {
+                if let Some(card) = card {
+                    self.cards.insert(*flows.as_bytes(), card.as_bytes().to_vec());
+                }
                 self.known.insert(*flows.as_bytes(), Some(replier.as_bytes().to_vec()));
                 (Saved::Prepared, Some(replier))
             }
@@ -284,9 +302,10 @@ impl InvitationStore for FakeDisk {
         if self.unreadable {
             return Err(DiskFull);
         }
+        let record = |bytes: &Vec<u8>| Record::new(Zeroizing::new(bytes[..].into()));
         Ok(self.known.get(flows.as_bytes()).map(|known| match known {
-            Some(bytes) => Known::Prepared(Record::new(Zeroizing::new(bytes[..].into()))),
-            None => Known::Answered,
+            Some(bytes) => Known::Prepared(record(bytes)),
+            None => Known::Answered(self.cards.get(flows.as_bytes()).map(record)),
         }))
     }
 }
