@@ -222,20 +222,6 @@ module slot_mutant_both_oks {
     MUTANT = "needs_both_oks").* from "./slot_lifecycle"
 }
 
-/// A hole is read again for ever, and hides what lies more than 3 beyond it.
-/// Must break holesArePassed.
-module slot_mutant_stuck_at_holes {
-  import slot_lifecycle(MSGS = 5, MAX_N = 5, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "never_passes_holes").* from "./slot_lifecycle"
-}
-
-/// Two MISS pass a hole while a DEPOSIT can still fill it.
-/// Must break lookAheadReachesAll.
-module slot_mutant_passes_early {
-  import slot_lifecycle(MSGS = 2, MAX_N = 3, SKEW = 240, LIARS = Set(),
-    MUTANT = "passes_holes_early").* from "./slot_lifecycle"
-}
-
 /// The sender repeats a message with no last day: a copy is opened after the
 /// recipient has forgotten the `msg_id`.
 /// Must break deliveredAtMostOnce.
@@ -244,25 +230,77 @@ module slot_mutant_resends_forever {
     MUTANT = "resends_forever").* from "./slot_lifecycle"
 }
 
-/// Only a MISS shows that a replica is empty: a liar answers something else and
-/// keeps its hole open.
-/// Must break holesArePassed.
-module slot_mutant_only_miss {
-  import slot_lifecycle(MSGS = 5, MAX_N = 5, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "only_miss_counts").* from "./slot_lifecycle"
-}
-
-/// The recipient leaves a day after one MISS for the next counter, so a hole at
-/// n = 0 hides the rest.
-/// Must break holesArePassed.
-module slot_mutant_one_miss_ends {
-  import slot_lifecycle(MSGS = 2, MAX_N = 2, SKEW = 240, LIARS = Set((0, 0)),
-    MUTANT = "ends_at_one_miss").* from "./slot_lifecycle"
-}
-
 /// A message is sent again every day until its confirmation comes.
 /// Must break copiesWait.
 module slot_mutant_resends_daily {
   import slot_lifecycle(MSGS = 1, MAX_N = 1, SKEW = 240, LIARS = Set(),
     MUTANT = "resends_daily").* from "./slot_lifecycle"
+}
+
+/// The recipient leaves a day after one counter without a blob, so a hole at n = 0
+/// hides the rest.
+/// Must break holesArePassed.
+module slot_mutant_ends_at_hole {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "ends_at_a_hole").* from "./slot_lifecycle"
+}
+
+/// Four counters without a blob end the walk even with an opened one among them.
+/// Must break holesArePassed.
+module slot_mutant_opened_in_row {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "opened_in_the_row").* from "./slot_lifecycle"
+}
+
+/// The walk goes on while the loss warning is on, and an outage uses up its only
+/// reads.
+/// Must break outageKeepsDays.
+module slot_mutant_ignores_warning {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "ignores_warning").* from "./slot_lifecycle"
+}
+
+/// Losses count from the first day (an earlier text of SW-089): an
+/// outage finishes a day before its closing.
+/// Must break outageKeepsDays.
+module slot_mutant_counts_from_first_day {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "counts_from_first_day").* from "./slot_lifecycle"
+}
+
+/// A closing FETCH without a response is sent again, as SW-088 does for the other
+/// commands.
+/// Must break oneClosingFetch and lossLooksLikeMiss.
+module slot_mutant_repeats_lost {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "repeats_lost").* from "./slot_lifecycle"
+}
+
+/// Which closing FETCHes have left is not on disk: a crash sends them again.
+/// Must break oneClosingFetch.
+module slot_mutant_closings_in_memory {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "closings_in_memory").* from "./slot_lifecycle"
+}
+
+/// The walk ends as soon as the fourth MISS arrives: only a lost one makes it wait.
+/// Must break lossLooksLikeMiss.
+module slot_mutant_miss_ends_wait {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "miss_ends_wait").* from "./slot_lifecycle"
+}
+
+/// The second replica is read when the first has answered, or after 40 minutes: its
+/// mailbox learns whether that response was lost.
+/// Must break lossLooksLikeMiss.
+module slot_mutant_second_waits {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "second_waits_for_first").* from "./slot_lifecycle"
+}
+
+/// A day closes from its second day, while a DEPOSIT can still fill a slot.
+/// Must break closingIsFinal.
+module slot_mutant_closes_early {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "closes_early").* from "./slot_lifecycle"
 }
