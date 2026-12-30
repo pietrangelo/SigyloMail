@@ -438,6 +438,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigylomail-client"
+version = "0.1.0"
+dependencies = [
+ "rand_core",
+ "sigylowire-core",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "sigylowire-core"
 version = "0.1.0"
 dependencies = [
@@ -460,14 +471,17 @@ dependencies = [
  "hkdf",
  "hmac",
  "lioness-rs",
+ "ml-kem",
  "rand_core",
  "sha2",
  "sha3",
  "shake",
+ "sigylomail-client",
  "sigylowire-core",
  "sigylowire-mix",
  "thiserror",
  "x-wing",
+ "x25519-dalek",
  "zeroize",
 ]
 
