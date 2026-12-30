@@ -1,0 +1,77 @@
+# The invitation and the contact it creates: see invitation.qnt.
+# The text, with the interceptor, and no false notice without.
+holds remote step all_properties samples=120
+holds in_person step all_properties samples=120
+holds in_person_cards step all_properties samples=70
+holds remote copies all_properties samples=60
+holds remote honest P6_noFalseNotice samples=120
+holds in_person honest P6_noFalseNotice samples=120
+# Bounded liveness: at most two faults, also with one hiding mailbox per slot,
+# with garbage next to the reply or in all the reply slots of a day (a fault),
+# and with an invitation of 29 days and an absence of 16.
+holds remote fair P6_contactCompletes samples=120
+holds in_person fair P6_contactCompletes samples=120
+holds remote_liar fair P6_contactCompletes samples=70
+holds remote floods P6_contactCompletes samples=60
+holds in_person jams P6_contactCompletes samples=60
+holds remote_long fair P6_contactCompletes samples=20 steps=80
+holds in_person_long fair P6_contactCompletes samples=20 steps=80
+holds remote_long honest P6_noFalseNotice samples=70
+
+reach remote step W_codesDiffer
+reach remote honest W_oneSideConfirmed
+reach remote copies W_copyOnOtherDay
+reach remote step W_realReplyNoticed
+reach remote step W_markerThenBlock
+reach remote honest W_pendingClosed
+reach remote honest W_sameReplyAgain
+reach remote step W_okAfterDeletion
+reach remote honest W_acceptedAfterExpiry
+reach remote floods W_nextDayAfterFour
+reach remote fair W_doneDespiteFaults
+reach in_person fair W_doneDespiteFaults
+reach remote step W_acceptedAfterInvalid
+reach in_person step W_sameKeysRefused
+reach in_person_cards step W_cancelled
+reach in_person_cards step W_cardAfterAcceptance
+reach remote honest W_blockCompletedLate
+reach remote_long honest W_repeatAfterAcceptance
+
+# Declared limits: both codes photographed and X25519 broken (L10); a reply
+# still unread when the keys are deleted (SW-132).
+limit in_person_photo step P5_invIsNotEnough
+limit remote honest L_replyInTimeIsRead
+
+mutant m01_pendingWrites step P1_noContentBeforeComparison
+mutant m02_confirmsBothSides step P1_noContentBeforeComparison
+mutant m03_codeOverIdentity step P2_sameCodeSameRoots
+mutant m04_rootsFromSlot copies P2_sameCodeSameRoots
+mutant m05_splitAcceptance step P3_oneSessionPerSide
+mutant m06_closingForgets step P3_oneSessionPerSide
+mutant m07_invalidConsumes step P4_invalidConsumesNothing
+mutant m08_cardWithoutConf step P5_invIsNotEnough
+mutant m09_cardIgnored step P5_invIsNotEnough
+mutant m10_lastCardWins step P5_twoCardsNoSession
+mutant m11_sentBeforeSaved honest P6_noFalseNotice
+mutant m12_newHandshakePerSlot honest P6_noFalseNotice
+mutant m13_noDigest honest P6_noFalseNotice
+mutant m14_newCardAfterCrash honest P6_noFalseNotice
+mutant m15_readsBeforeScan honest P6_noFalseNotice
+mutant m16_pendingForever step P7_pendingEnds
+mutant m17_onlyToday fair P6_contactCompletes
+mutant m18_onlyFirstSlot fair P6_contactCompletes
+mutant m19_stopsAtRefused fair P6_contactCompletes
+mutant m20_oneOkIsEnough fair P6_contactCompletes
+mutant m21_blockForever step P8_noBlockAfterAcceptance
+mutant m22_silentAfterAcceptance step P9_differentMessageNoticed
+mutant m23_slotAfterExpiry honest P10_replySlotInTime
+mutant m24_cardCancelsAccepted step P11_acceptanceStays
+mutant m25_closesUnanswered honest P12_noOneSidedClosing
+mutant m26_neverRepeats fair P6_contactCompletes steps=80
+mutant m27_cardNotSaved step P5_twoCardsNoSession
+mutant m28_acksAtOnce floods P6_contactCompletes
+
+# From a state in which the reply waits in its slot, ten steps after the start:
+# acceptance and what follows it. Depth 3 takes more than ten minutes.
+verify remote_late all_properties 2
+verify in_person_late all_properties 2

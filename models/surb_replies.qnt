@@ -2,11 +2,12 @@
 //
 // Replies through single-use reply blocks (SURB), as RFC 0001 describes them:
 // sections 5.1, 5.2, 6.5, 6.7, 8, 10 and 14 (SW-015, SW-023, SW-038, SW-047,
-// SW-048, SW-061, SW-088). `limit` lines of the plan are what the text leaves
-// open.
+// SW-048, SW-061, SW-065, SW-088). `limit` lines of the plan are what the text
+// does not promise.
 //
 // One client works on one slot of a flow it writes and reads itself (SW-082):
-// DEPOSIT, FETCH, then ACK_DELETE 1 to 24 hours later. Closing a contact means
+// DEPOSIT, FETCH, then ACK_DELETE 1 to 24 hours after the read or after the last
+// day of the DEPOSIT, whichever is later. Closing a contact means
 // here abandoning that flow, which SW-088 treats alike. Three nodes hold a key
 // and a replay set: the mailbox edge "M", one mix "X" on the way back, the
 // gateway "G". The network, and in `deliver` a hostile gateway, copies, delays,
@@ -49,7 +50,7 @@ module surb_replies {
   pure val RETRY_GAPS = Set(2400, 4000, 7200)
   /// SW-083: the rotation comes back to a counter after 25 to 40 minutes.
   pure val ROTATION = 2400
-  /// SW-061: 1 to 24 hours.
+  /// SW-061: 1 to 24 hours, from the read or from the start of `slot_day + 2`.
   pure val ACK_DELAYS = Set(3600, 30000, 86400)
   /// SW-023: a blob expires at the start of day `slot_day + 15`.
   pure val BLOB_DAYS = 15
@@ -107,7 +108,7 @@ module surb_replies {
   /// SW-023, on true time.
   pure def dayAccepted(day: int, t: int): bool = or {
     day == t / DAY_SECONDS, day == t / DAY_SECONDS - 1,
-    day == t / DAY_SECONDS + 1 and t % DAY_SECONDS >= DAY_SECONDS - 120,
+    day == t / DAY_SECONDS + 1 and t % DAY_SECONDS >= DAY_SECONDS - 240,
   }
   pure def newestOpenAt(t: int): int = openAt(t).fold(0, (a, e) => max2(a, e))
 
@@ -140,9 +141,11 @@ module surb_replies {
     n.keys.contains(epoch),
     not(n.seen.keys().contains(epoch)) or not(n.seen.get(epoch).contains(tag)),
   }
+  /// The number saved is that of the highest epoch open when a frame is accepted
+  /// (SW-042).
   pure def register(n: Node, epoch: int, tag: int): Node = { ...n,
     seen: if (n.seen.keys().contains(epoch)) n.seen.setBy(epoch, old => old.union(Set(tag))) else n.seen,
-    newest: max2(n.newest, epoch), opens: bump(n.opens, tag) }
+    newest: n.keys.fold(n.newest, (a, e) => max2(a, e)), opens: bump(n.opens, tag) }
 
   // --- Whole-state steps, one per atomic step of an actor --------------
   /// A discarded frame, anywhere (SW-043): nothing leaves because of it.
@@ -207,13 +210,18 @@ module surb_replies {
       event: if (op == "FETCH") "FETCH" else if (old != Set()) "retry" else "request" }
   }
 
+  pure def inUse(st: State): bool = st.slot.in(Set("written", "pending", "deleted"))
   /// Outcome and effect of a command: the share of section 8 that replies need.
-  pure def command(st: State, r: Request): { answer: str, slot: str, tokens: int } = {
+  /// `full`: the mailbox has no room. A slot in use decides alone (SW-065).
+  pure def command(st: State, r: Request, full: bool): { answer: str, slot: str, tokens: int } = {
     val refused = { answer: "REFUSED", slot: st.slot, tokens: st.tokens }
     if (r.op == "DEPOSIT") {
-      if (not(dayAccepted(st.slotDay, st.now)) or (MUTANT == "tokenBeforeSlot" and st.tokens > 0)) refused
-      else if (st.slot == "free") { answer: "OK", slot: "written", tokens: st.tokens + 1 }
-      else if (st.slot != "deleted" and st.blob != r.blob) refused
+      val inDays = dayAccepted(st.slotDay, st.now)
+      if (or { MUTANT == "tokenBeforeSlot" and st.tokens > 0, MUTANT == "dayBeforeSlot" and not(inDays) }) refused
+      else if (not(inUse(st))) {
+        if (not(inDays) or full) refused
+        else { answer: "OK", slot: "written", tokens: st.tokens + 1 }
+      } else if (st.slot != "deleted" and st.blob != r.blob) refused
       else { answer: "OK", slot: st.slot, tokens: st.tokens + (if (MUTANT == "retryPaysAgain") 1 else 0) }
     } else if (r.op == "FETCH")
       { answer: if (st.slot == "written" or st.slot == "pending") "OK" else "MISS",
@@ -222,7 +230,7 @@ module surb_replies {
   }
 
   /// The mailbox opens a request: tag, SURB (SW-047), command, wait (SW-048).
-  pure def served(st: State, r: Request, hold: int): State = {
+  pure def served(st: State, r: Request, hold: int, full: bool): State = {
     val m = st.nodes.get("M")
     if (not(accepts(m, r.epoch, r.surb))) discarded(st, "request discarded")
     else {
@@ -231,7 +239,7 @@ module surb_replies {
         not(r.goodHop) and MUTANT != "hopUnchecked",
       }
       val exec = not(dead) or MUTANT == "runsBeforeChecking"
-      val c = command(st, r)
+      val c = command(st, r, full)
       val wrote = exec and st.slot == "free" and c.slot == "written"
       val done = { ...st, nodes: st.nodes.set("M", register(m, r.epoch, r.surb)), accepts: st.accepts + 1,
         slot: if (exec) c.slot else st.slot, tokens: if (exec) c.tokens else st.tokens,
@@ -240,7 +248,8 @@ module surb_replies {
           st.now / DAY_SECONDS + 1 else st.midnight,
         runs: if (exec) bump(st.runs, r.surb) else st.runs,
         said: if (exec) st.said.union(Set((r.op, c.answer))) else st.said,
-        refusals: if (exec and c.answer == "REFUSED") st.refusals.union(Set(st.now)) else st.refusals,
+        refusals: if (exec and c.answer == "REFUSED" and inUse(st)) st.refusals.union(Set(st.now))
+                  else st.refusals,
         writes: st.writes + (if (wrote) 1 else 0), writtenAt: if (wrote) st.now else st.writtenAt }
       if (dead) discarded({ ...done, swallowed: st.swallowed + 1 }, "dead SURB")
       else { ...done, event: "served", held: st.held.union(Set({ release: st.now + hold,
@@ -283,20 +292,22 @@ module surb_replies {
   /// The client uses a response it could open.
   pure def answered(st: State, op: str, answer: str, blob: int, ackDelay: int): State =
     if (op == "FETCH") {
-      // The text does not say what a response does after the blob was opened:
-      // here each one is processed like the first. See L_nothingChangesOnceOpened.
+      // Once the blob is opened, the other responses change nothing (SW-088).
       val found = answer == "OK"
       val first = found and st.opened == Set()
+      val counts = st.opened == Set() or MUTANT == "lateAnswersCount"
       val schedule = first or (MUTANT == "ackAfterMiss" and st.jobs.get("ACK_DELETE").state == "none")
-      { ...st, got: found,
-        opened: if (first) Set(blob) else st.opened, blobReads: st.blobReads + (if (found) 1 else 0),
+      val from = max2(st.now, (st.slotDay + 2) * DAY_SECONDS) + ackDelay
+      { ...st, got: if (counts) found else st.got,
+        opened: if (first) Set(blob) else st.opened,
+        blobReads: st.blobReads + (if (found and counts) 1 else 0),
         // Saved together with the opened blob (SW-061).
-        jobs: if (schedule) st.jobs.set("ACK_DELETE", { state: "due", at: st.now + ackDelay }) else st.jobs,
+        jobs: if (schedule) st.jobs.set("ACK_DELETE", { state: "due", at: from }) else st.jobs,
         owed: if (schedule) st.owed.union(Set("ACK_DELETE")) else st.owed,
-        ackFrom: if (schedule) st.now + ackDelay else st.ackFrom,
+        ackFrom: if (schedule) from else st.ackFrom,
         event: if (st.opened == Set()) "read" else if (found) "second copy" else "late MISS" }
     } else {
-      // An OK is final (SW-088).
+      // An OK is final, before or after a REFUSED, which ends the repeats (SW-088).
       val keep = st.jobs.get(op).state == "OK" and answer != "OK" and MUTANT != "refusedUndoesOk"
       { ...st, jobs: if (keep) st.jobs else st.jobs.setBy(op, j => { ...j, state: answer }),
         owed: st.owed.exclude(Set(op)),
@@ -400,11 +411,14 @@ module surb_replies {
     nondet gap = oneOf(RETRY_GAPS)
     all { mayStart(s, op), s' = requested(s, op, gap) }
   }
-  action openAtMailbox(copy: bool): bool = all {
+  action openAtMailbox(copy: bool): bool = openAtMailboxIn(copy, Set(false))
+  /// `rooms`: whether the mailbox may be full.
+  action openAtMailboxIn(copy: bool, rooms: Set[bool]): bool = all {
     s.requests != Set(),
     nondet r = oneOf(s.requests)
     nondet hold = oneOf(Set(0, 30, HOLD_MAX))
-    s' = served({ ...s, requests: if (copy) s.requests else s.requests.exclude(Set(r)) }, r, hold),
+    nondet full = oneOf(rooms)
+    s' = served({ ...s, requests: if (copy) s.requests else s.requests.exclude(Set(r)) }, r, hold, full),
   }
   action openAtMix(copy: bool): bool = all {
     s.toMix != Set(),
@@ -489,7 +503,7 @@ module surb_replies {
   /// Honest actors; frames still take any time and any order.
   action honest = any { send, open(false), release, deliver, wait, rest }
   action hostile = any {
-    open(true), drop, alter, malform, hostileDeliver, forge, setBack, restart, close,
+    open(true), openAtMailboxIn(false, Set(true)), drop, alter, malform, hostileDeliver, forge, setBack, restart, close,
     s' = reconnected(s), s' = clientRestarted(s),
   }
   action step = any { honest, honest, honest, hostile }
@@ -521,9 +535,10 @@ module surb_replies {
   /// Closing at any moment.
   action leaving = any { crossing, crossing, crossing, close }
   /// One DEPOSIT, a retry 40 minutes later, and midnight two minutes after that.
+  /// The mailbox may be full.
   action midnight = any {
     all { mayStart(s, "DEPOSIT"), s' = requested(s, "DEPOSIT", 2400) },
-    open(false), release, deliver, s' = waited(s, if (s.now == T0) 2400 else 420),
+    openAtMailboxIn(false, Set(false, true)), openAtMix(false), openAtGateway(false), release, deliver, s' = waited(s, if (s.now == T0) 2400 else 420),
   }
 
   // --- P11: frames move at once, at most FAULTS faults ------------------
@@ -560,12 +575,9 @@ module surb_replies {
     }),
     s.opened == Set() or s.opened == Set(s.blob),
   }
-  /// Section 8.1, SW-052: one blob, one token, and no try is refused while the
-  /// mailbox still takes that day.
-  val P4_depositOnce = and {
-    s.tokens <= 1, s.writes <= 1,
-    s.refusals.forall(t => not(dayAccepted(s.slotDay, t))),
-  }
+  /// SW-065, SW-052: one blob, one token, and no try is refused for a blob already
+  /// written, whatever the day and the room left.
+  val P4_depositOnce = and { s.tokens <= 1, s.writes <= 1, s.refusals == Set() }
   /// SW-061, trap M04: no deletion of a blob nobody opened.
   val P5_deleteOnlyWhatWasRead = and {
     s.jobs.get("ACK_DELETE").state != "none" implies s.opened != Set(),
@@ -588,6 +600,8 @@ module surb_replies {
   val P10_replyKeepsEpoch = s.toMix.union(s.toGate).forall(r => headerOpens(s, r))
   /// SW-047: a request with a bad SURB runs nothing.
   val P12_deadSurbRunsNothing = not(s.runs.keys().contains(0))
+  /// SW-088: once the blob is opened, no response undoes it or is used again.
+  val P13_nothingChangesOnceOpened = s.opened != Set() implies s.got and s.blobReads == 1
   /// Every request ends, as deadlines, under `fair` only (SW-083, SW-088).
   val P11_everyRequestEnds = and {
     s.jobs.get("DEPOSIT").state != "sent" or s.now <= T0 + SLACK,
@@ -599,16 +613,10 @@ module surb_replies {
     P1_oneReplyPerSurb, P1_noFrameOpensTwice, P2_keysGoAtFirstUse, P3_outcomeIsTheMailbox,
     P4_depositOnce, P5_deleteOnlyWhatWasRead, P6_okIsFinal, P7_keyWithItsSet,
     P8_discardsAreSilent, P9_closingStopsNothing, P10_replyKeepsEpoch, P12_deadSurbRunsNothing,
+    P13_nothingChangesOnceOpened,
   }
 
   // --- Limits: what the RFC does not promise ----------------------------
-  /// SW-088 repeats a DEPOSIT until the end of the day after `slot_day`, SW-023
-  /// refuses it from that instant on: a retry that leaves at 23:58 and arrives
-  /// at 00:05 gets REFUSED for a blob that is already written.
-  val L_writtenIsNeverRefused = s.refusals != Set() implies s.writes == 0
-  /// "A late response remains valid and does no harm" (SW-088), but after the
-  /// blob was opened nothing says that a late MISS or a second copy is ignored.
-  val L_nothingChangesOnceOpened = s.opened != Set() implies s.got and s.blobReads == 1
   /// A command can run although its response never comes.
   val L_silenceMeansNotDone = s.event == "retry" implies s.jobs.keys().forall(op =>
     s.jobs.get(op).state == "sent" implies not(s.said.contains((op, "OK"))))
@@ -620,6 +628,11 @@ module surb_replies {
   val W_lateMiss = s.event != "late MISS"
   val W_secondCopy = s.event != "second copy"
   val W_lateRefused = s.event != "late REFUSED"
+  /// A retry of a written blob, after the last day of SW-023.
+  val W_retryAfterLastDay = not(s.slot == "written" and not(dayAccepted(s.slotDay, s.now))
+    and s.requests.exists(r => r.op == "DEPOSIT"))
+  val W_okAfterRefused = not(s.event == "OK" and s.said.contains(("DEPOSIT", "REFUSED"))
+    and s.answers.get("DEPOSIT") == 2)
   val W_refused = s.jobs.get("DEPOSIT").state != "REFUSED"
   val W_depositWiped = s.jobs.get("DEPOSIT").state != "wiped"
   val W_missThenWritten = not(s.answers.get("FETCH") > 0 and s.opened == Set() and s.slot == "written")

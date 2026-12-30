@@ -142,3 +142,16 @@ module m22_sameFrameAgain {
 module m23_readsOnce {
   import surb_replies(MAX_SURBS = 12, FAULTS = 1, AGES = Set(0, 1, 13), MUTANT = "readsOnce").* from "./surb_replies"
 }
+
+/// The mailbox looks at the day before the slot (before SW-065): a retry that
+/// crosses the last midnight is REFUSED for a blob already written.
+/// Must break P4_depositOnce.
+module m24_dayBeforeSlot {
+  import surb_replies(MAX_SURBS = 12, FAULTS = 1, AGES = Set(1), MUTANT = "dayBeforeSlot").* from "./surb_replies"
+}
+
+/// A response that comes after the blob was opened is used like the first.
+/// Must break P13_nothingChangesOnceOpened.
+module m25_lateAnswersCount {
+  import surb_replies(MAX_SURBS = 12, FAULTS = 1, AGES = Set(0, 1, 13), MUTANT = "lateAnswersCount").* from "./surb_replies"
+}

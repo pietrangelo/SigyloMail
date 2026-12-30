@@ -21,6 +21,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | M13 | regenerating only the freshly freed filler of the header | two colluding mixes pass each other a mark through an honest node | rewrite all the filler at every hop (SW-035) | mark in every byte of the filler, absent on output |
 | M14 | excluding the gateway's operator from the choice of mixes | the mailbox sees which operator never appears and derives the gateway from it | uniform choice among triples of different operators, without looking at gateway and mailbox (SW-010) | the gateway's operator appears among the mixes with the expected frequency |
 | M15 | ACK_DELETE only if the session accepts the envelope | the mailbox recognises duplicates and forks from the missing deletions | ACK_DELETE after the opening of the blob layer, whatever the session answers (SW-124) | same deletions for a good, a duplicate and a diverged envelope |
+| M16 | sending ACK_DELETE while its slot can still be written | a contact who withholds one replica deposits it later, and sees after midnight whether the ACK_DELETE had already come | count the delay from the start of `slot_day + 2` at the earliest (SW-061) | one replica withheld: no ACK_DELETE before that day |
 
 ## Degradation and replay
 

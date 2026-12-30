@@ -166,7 +166,7 @@ The all-zero nonce is safe because `(ke, km)` encrypts a single plaintext. `fres
 
 **SW-118.** The envelope MUST NOT be available outside the session before its state and its blob are saved together (SW-052).
 
-**SW-119.** Content without confirmation (RFC 0001, §9.3) MUST be encrypted again as a new message, with the same `msg_id`. An old envelope MUST NOT be put in a new slot, with three exceptions. In all of them the 5840 bytes are the same and the blob is new:
+**SW-119.** When to send content without confirmation again, and when to stop, is in RFC 0001, §7.4 and §9.3. Every time, it MUST be encrypted again as a new message, with the same `msg_id`. An old envelope MUST NOT be put in a new slot, with three exceptions. In all of them the 5840 bytes are the same and the blob is new:
 
 1. **At the cap.** A step carries at most 2000 messages. After the last one the client MUST NOT encrypt anything new in that step: the outcome is "awaiting reply", and the mail stays queued. Once a day the client MUST deposit the last envelope again.
 2. **When a reply is due** after a duplicate (SW-124), the last envelope, at most once a day.
@@ -219,7 +219,7 @@ These rules judge only the messages of the definitive flows. Those found in `inv
 
 **SW-126.** Skipping derives every position, but MUST store only the last 512 below `pn` and the last 512 below `n`. The two windows limit what a single skip stores: the keys stored before it stay. In total a session keeps at most 2048 skipped keys: beyond that, those with the lowest `(step, n)` are deleted first. A key MUST be deleted when it is used. A session remembers at most 1024 closed steps: beyond that, the lowest are deleted first.
 
-With 32 messages a day and blobs that live 15 days, only the last 480 positions can still arrive. 512 corresponds to 16 days. Repeated envelopes (SW-119) do not break the bound: when it is deposited again, an envelope is always the highest position of its step, or position 0 of step 0 for a peer that has no session yet, and the repeats stop before we open our next step. With one new message per step at least, at most 512 steps close in 16 days.
+With 32 messages a day and blobs that live 15 days, only the last 480 positions can still arrive. 512 corresponds to 16 days. Repeated envelopes (SW-119) do not break the bound: when it is deposited again, an envelope is always the highest position of its step, or position 0 of step 0 for a peer that has no session yet, and the repeats stop before we open our next step. Only the reply can still be repeated after that, in `inv/B` (SW-145), and there it never reaches an existing session (SW-124). With one new message per step at least, at most 512 steps close in 16 days.
 
 **SW-127.** Whenever `today` advances, and before anything else, the client MUST delete the skipped keys with `today ≥ day stored + 16` and the closed steps with `today ≥ day closed + 16`, and save. No message is needed for this to happen. The 16 days are the 15 of a blob plus the early deposit of SW-023.
 
@@ -240,7 +240,7 @@ These are the properties we intend. They are arguments and tests, not proofs.
 2. **One use.** No `(ke, km)` encrypts two different plaintexts, even after a crash, a rollback or a repeated `rnd`.
 3. **At most once.** A plaintext is delivered at most once per `(step, n)`, if the recipient's state is not rolled back.
 4. **Unchanged on refusal,** with bounded work (SW-121).
-5. **Liveness.** After any loss, reordering, duplication or absence, the session goes on as soon as blobs pass again in both directions, if the state is not rolled back. Before Alice has read a first message, the limit is the life of the invitation. A first reply lost after both mailboxes have answered OK is not repeated (SW-145): the contact then needs a new invitation.
+5. **Liveness.** After any loss, reordering, duplication or absence, the session goes on as soon as blobs pass again in both directions, if the state is not rolled back. Before Alice has read a first message, the limit is the life of the invitation. A first reply lost after both mailboxes have answered OK is repeated only after 14 days, and never after the expiry day (SW-145): if none arrives, the contact needs a new invitation.
 6. **Forward secrecy.** From the state at an instant, no message already opened can be decrypted.
 7. **Recovery** after a one-time copy of the state, against an adversary who afterwards only listens. See the table below.
 8. **Hybrid.** The content stays secret if either X25519 or ML-KEM falls, not both.
@@ -266,6 +266,7 @@ With X25519 broken Alice recovers one step later than Bruno: the KEM secret that
 - Whoever holds a live copy of the state and is active can keep impersonating. The ratchet recovers only against those who listen.
 - Whoever holds the roots of the flows reads the headers of the envelopes until a RESEED heals the flow (RFC 0001, §7.4). It heals only if it is sent in a step that has already recovered (§11): in an earlier one the copy of the state reads the new secret too. If the other side never writes, it never heals.
 - Skipped keys weaken forward secrecy for up to 16 days.
+- A one-fragment message can be delivered twice. SW-119 repeats the last envelope with no final day, while the recipient forgets a `msg_id` after 31 days (RFC 0001, SW-077). It takes an envelope that holds a copy and that the session of the recipient receives for the first time more than 31 days after completing the message: for example a sender at the cap, for weeks without a reply.
 - A leaked root key exposes the classical and the PQ part together. In Signal's parallel ratchets it would expose only one.
 
 ## 13. Questions for the external reviewer
