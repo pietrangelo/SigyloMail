@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft. No code exists yet |
+| Status | Draft. The session is implemented in `sigylomail-client` and `sigylowire-crypto`, without an independent audit. Invitations, flows and the encrypted store do not exist yet |
 | Date | 2026-12-29 |
 | Scope | E2E handshake and ratchet between two contacts: keys, envelope, state, transitions, limits |
 | Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the wire, the mailboxes and the invitation; this document on the handshake and the ratchet |
@@ -240,7 +240,7 @@ These are the properties we intend. They are arguments and tests, not proofs.
 2. **One use.** No `(ke, km)` encrypts two different plaintexts, even after a crash, a rollback or a repeated `rnd`.
 3. **At most once.** A plaintext is delivered at most once per `(step, n)`, if the recipient's state is not rolled back.
 4. **Unchanged on refusal,** with bounded work (SW-121).
-5. **Liveness.** After any loss, reordering, duplication or absence, the session goes on as soon as blobs pass again in both directions, if the state is not rolled back. Before Alice has read a first message, the limit is the life of the invitation.
+5. **Liveness.** After any loss, reordering, duplication or absence, the session goes on as soon as blobs pass again in both directions, if the state is not rolled back. Before Alice has read a first message, the limit is the life of the invitation. A first reply lost after both mailboxes have answered OK is not repeated (SW-145): the contact then needs a new invitation.
 6. **Forward secrecy.** From the state at an instant, no message already opened can be decrypted.
 7. **Recovery** after a one-time copy of the state, against an adversary who afterwards only listens. See the table below.
 8. **Hybrid.** The content stays secret if either X25519 or ML-KEM falls, not both.

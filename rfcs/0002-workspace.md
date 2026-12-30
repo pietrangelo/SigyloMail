@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft. `sigylowire-core` is written and, for the route of a request, so are `sigylowire-mix` and `sigylowire-crypto`. The other crates are only designed |
+| Status | Draft. Written: `sigylowire-core`; in `sigylowire-mix`, the layers of requests and responses; in `sigylomail-client`, the E2E session; in `sigylowire-crypto`, the ports of both. The rest is only designed. Nothing has an independent audit |
 | Date | 2026-12-29 |
 | Scope | Crates, dependencies, `unsafe` boundaries, traits and libraries |
 | Takes precedence | [RFC 0001](0001-sigylowire-v0.1.md) on the protocol, [RFC 0003](0003-e2e-session.md) on the E2E session, the code on signatures already written |
@@ -143,7 +143,7 @@ That the first hop of the SURB is an L1 mix must be checked by the node, which h
 
 ## 6. Planned traits
 
-They are not code yet: the signatures may change when the first test is written. Simple types not defined here are omitted.
+Except the E2E session in §6.4, which is written, they are not all code yet: the signatures of what is missing may change when the first test is written. Simple types not defined here are omitted.
 
 ### 6.1 Rights over slots, in `sigylowire-core`
 
@@ -331,7 +331,7 @@ pub trait ReadPlanner {
 
 `sigylomail-client` owns the state machine of [RFC 0003](0003-e2e-session.md): it is domain logic, tested with doubles. Here the signatures are precise, because the tests are written against them.
 
-**Where it lives.** Crate `sigylomail-client`, module `session` in both rings. `src/core/session/` holds values and deterministic rules: `layout.rs` with the sizes and limits of RFC 0003, the types of the table below, `PublicBlock`, `Envelope`, `Refusal`, `Record`. `src/application/session/` holds the ports (`ports.rs`), the use cases and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod session`. `sigylowire-crypto` implements the four cryptographic ports for one type, `ClientSuite`. `SlotDay(u32)`, with `new` and `get`, does not exist yet: it enters `sigylowire-core` with this slice.
+**Where it lives.** Crate `sigylomail-client`, module `session` in both rings. `src/core/session/` holds values and deterministic rules: `layout.rs` with the sizes and limits of RFC 0003, the types of the table below, `PublicBlock`, `Envelope`, `Refusal`, `Record`. `src/application/session/` holds the ports (`ports.rs`), the use cases and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod session`. `sigylowire-crypto` implements the four cryptographic ports for one type, `ClientSuite`. `SlotDay(u32)`, with `new` and `get`, is in `sigylowire-core`.
 
 | Types | Bytes | Form |
 |---|---|---|
@@ -520,9 +520,10 @@ impl Session {
     /// again from the store. Fills of `rng`, in order: encapsulation, `R_0`, `rnd`.
     pub fn reply<S: SessionSuite>(suite: &S, keys: ReplierKeys, block: &VerifiedBlock, oob: OobSecret,
         first: &Plaintext, today: SlotDay, rng: &mut impl CryptoRng) -> Result<NewReply, ReplyError>;
-    /// First message at the inviter. The keys are borrowed: a refusal does not consume the invitation.
-    pub fn accept<S: SessionSuite>(suite: &S, keys: &InvitationKeys, auth: &AuthHash, oob: &OobSecret,
-        message: &[u8], today: SlotDay) -> Result<NewAcceptance, ReceiveError>;
+    /// First message at the inviter. It takes the keys: an invitation serves for a single session.
+    /// A refusal gives them back.
+    pub fn accept<S: SessionSuite>(suite: &S, keys: InvitationKeys, auth: &AuthHash, oob: &OobSecret,
+        message: &[u8], today: SlotDay) -> Result<NewAcceptance, NotAccepted<ReceiveError>>;
 
     /// Fills of `rng`, in order: if it opens a step, `R_s` and then the KEM; always, `rnd`.
     pub fn send<S: SessionSuite>(&mut self, suite: &S, plaintext: &Plaintext, rng: &mut impl CryptoRng)
@@ -553,9 +554,13 @@ impl Session {
 impl NewReply {
     pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope), T::Error>;
 }
+/// Dropped without `commit`, it loses only the keys in memory: the store still has the saved ones.
 impl NewAcceptance {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Plaintext), T::Error>;
+    /// On success the keys of the invitation end here. If the save fails they come back.
+    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Plaintext), NotAccepted<T::Error>>;
 }
+/// `Debug` shows only the error.
+pub struct NotAccepted<E> { pub keys: InvitationKeys, pub error: E }
 /// It does not show the envelope. Only a committed send releases it.
 impl Outgoing<'_> {
     pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<Envelope, T::Error>;
@@ -648,8 +653,9 @@ The first four already exist for part of the code. The others are planned. Every
 | 3 | `mix`: SURB | done |
 | 4 | `mix`: delays, cover; `testkit` | to do |
 | 5 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
-| 6 | `client` with the E2E session of RFC 0003 and encrypted store; its ports in `crypto` | to do |
-| 7 | complete `runtime`, `node` and `cli` | to do |
+| 6 | `client`: E2E session of RFC 0003, with its ports in `crypto` | done, not audited |
+| 7 | `client`: invitations, contacts, flows, encrypted store | to do |
+| 8 | complete `runtime`, `node` and `cli` | to do |
 
 After step 5 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
 

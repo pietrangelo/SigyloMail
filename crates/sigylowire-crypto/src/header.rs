@@ -2,16 +2,12 @@ use chacha20::{
     ChaCha20,
     cipher::{KeyIvInit, StreamCipher},
 };
-use hmac::{Hmac, KeyInit, Mac};
+use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use sigylowire_core::AuthenticationFailed;
 use sigylowire_mix::{HEADER_MAC_LEN, HeaderCipher, HeaderKeys};
-use zeroize::Zeroizing;
 
-use crate::PostQuantumSuite;
-
-/// Block of SHA-256, to which HMAC pads its key.
-const HMAC_KEY_LEN: usize = 64;
+use crate::{PostQuantumSuite, hmac_with};
 
 impl HeaderCipher for PostQuantumSuite {
     fn seal(&self, keys: &HeaderKeys, ad: &[&[u8]], body: &mut [u8]) -> [u8; HEADER_MAC_LEN] {
@@ -39,12 +35,7 @@ fn apply_keystream(keys: &HeaderKeys, body: &mut [u8]) {
 }
 
 fn authenticate(keys: &HeaderKeys, ad: &[&[u8]], body: &[u8]) -> Hmac<Sha256> {
-    // Padded here, because only the constructor for whole blocks cannot fail.
-    let mut key = Zeroizing::new([0; HMAC_KEY_LEN]);
-    for (slot, byte) in key.iter_mut().zip(keys.mac()) {
-        *slot = *byte;
-    }
-    let mut hmac = <Hmac<Sha256> as KeyInit>::new((&*key).into());
+    let mut hmac = hmac_with(keys.mac());
     for part in ad {
         hmac.update(part);
     }
