@@ -18,9 +18,11 @@ Models of the flows whose correctness depends on the order of events, written in
 
 One row for each plan. The header of the `.qnt` file says what is modelled and what is not. The properties, mutants and known limits are in the plan.
 
-| Model | Flow | RFC 0001 | Traces replayed on the code |
+| Model | Flow | RFC 0001, unless named | Traces replayed on the code |
 |---|---|---|---|
 | [`node_replay`](node_replay.qnt) ([plan](node_replay.plan)) | a node admits frames, across restarts and with a wrong clock | §5.1, §6.7 | yes: [`mbt_node_replay.rs`](../crates/sigylowire-core/tests/mbt_node_replay.rs) |
+| [`ratchet`](ratchet.qnt) ([plan](ratchet.plan)) | the counters of an E2E session: loss, repeats, crashes, the cap, one rollback | [RFC 0003](../rfcs/0003-e2e-session.md) §6 to §11 | not yet: the code is in `sigylomail-client` |
+| [`ratchet_secrecy`](ratchet_secrecy.qnt) ([plan](ratchet_secrecy.plan)) | what one copy of the state of an E2E session reveals, and until when | [RFC 0003](../rfcs/0003-e2e-session.md) §3 to §5, §11 | not yet: the code is in `sigylomail-client` |
 | [`slot_lifecycle`](slot_lifecycle.qnt) ([plan](slot_lifecycle.plan)) | a message in its two replicas, from deposit to deletion | §5.2, §7.3, §8.1 to §8.3, §9.3, §10, §14 | no code yet |
 | [`surb_replies`](surb_replies.qnt) ([plan](surb_replies.plan)) | a command, its reply through a SURB, and the retry | §5.1, §6.5, §6.7, §8, §10, §14 | not yet: only the reply codec exists |
 | [`surb_timing`](surb_timing.qnt) ([plan](surb_timing.plan)) | the time budget of a round trip and the life of the reply keys | §5.1, §6.5, §10 | not yet: only the reply codec exists |

@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
 //
-// E2E session, RFC 0003 (rfcs/0003-e2e-session.md, design v3.1): the counters
+// E2E session, RFC 0003 (rfcs/0003-e2e-session.md): the counters
 // of the hybrid Double Ratchet. Claims 1-5 of section 11, the duplicate and
 // diverged outcomes, the windows of skipped keys, the cap, "reply due" and
 // forks after a rollback. Secrecy (claims 6-9) is in ratchet_secrecy.qnt.
@@ -286,7 +286,7 @@ module ratchet {
       last: { what: "receive", kind: r.kind, changed: party(st1, w) != p, chainSteps: r.chainSteps,
               rootSteps: r.rootSteps, why: r.why } }
   /// New day: blobs, skipped keys and closed steps expire; an unanswered invitation too.
-  pure def age(p: Party, d: int): Party = { ...p, 
+  pure def age(p: Party, d: int): Party = { ...p,
     skipped: p.skipped.filter(k => MUTANT == "keysForever" or d < k.day + (if (MUTANT == "keysEarly") LIFE - 1 else LIFE + 1)),
     closed: p.closed.filter(c => d < c.day + (if (MUTANT == "digestsEarly") LIFE - 1 else LIFE + 1)), outbox: p.outbox.filter(e => e.day + LIFE > d) }
   pure def doTick(st: State): State =
@@ -300,7 +300,7 @@ module ratchet {
   action encryptMsg(w: str): bool = all {
     not(busy(s, w)), canSend(party(s, w), s.today), s.today_.get(w) < RATE, s.sent.get(w) < MAX_SENDS, s' = doEncrypt(s, w) }
   action commitMsg(w: str): bool = all { busy(s, w), s' = doCommit(s, w) }
-  action crash(w: str): bool = all { busy(s, w), 
+  action crash(w: str): bool = all { busy(s, w),
     s' = note(mark({ ...withClient(if (MUTANT == "dueNotSaved") withParty(s, w, { ...party(s, w), dueSend: false }) else s, w, IDLE),
                      pend: unpend(s, w) }, "crash"), "crash") }
   action leave(w: str): bool = all { party(s, w).outbox.size() > 0, s' = doLeave(s, w) }

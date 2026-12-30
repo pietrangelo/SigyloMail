@@ -71,7 +71,7 @@ Tests without a path are in `src/`, next to the code or in `application/session/
 - **Constant time has not been measured.**
 - **The day and the random generator are trusted.** The caller provides both.
 - **`VerifiedBlock::assume_verified` believes its caller.** The invitation module, which will do the checks of SW-130, does not exist yet.
-- **The Quint model that RFC 0003 mentions is not in the repository yet,** and nothing compares it with this code.
+- **The Quint models of RFC 0003 check the text of the RFC,** and nothing compares them with this code.
 
 ## Dependencies
 
