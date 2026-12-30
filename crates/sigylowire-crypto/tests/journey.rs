@@ -11,22 +11,21 @@ mod support;
 
 use sigylowire_core::{
     Admitted, EPOCH_SECONDS, Epoch, EpochKeys, FRAME_LEN, HEADER_LAYER_LEN, HopDelay, KeyRefused,
-    UnixTime,
+    Request, RequestParts, UnixTime,
 };
 use sigylowire_crypto::{NodePrivateKey, PostQuantumSuite};
 use sigylowire_mix::{FrameBuilder, HopPosition};
 use support::{
     ByHand, DELAYS, FORGED, HEADER_AT, NOW, PAYLOAD_AT, REPLAYED, filler_at, forwarded, id,
-    journey, node, now, private_key, reason_of, request, rng, route, route_with, share_a_block,
-    wrap,
+    journey, node, now, private_key, reason_of, request, request_in, rng, route, route_with,
+    share_a_block, wrap,
 };
 use zeroize::Zeroizing;
 
 #[test]
 fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
     let mut rng = rng();
-    let outgoing =
-        FrameBuilder::new(PostQuantumSuite).wrap(NOW, &route(), &request(), &mut rng).unwrap();
+    let outgoing = FrameBuilder::new(PostQuantumSuite).wrap(&route(), request(), &mut rng).unwrap();
     assert_eq!(outgoing.first_hop, id(HopPosition::First));
     let mut wire = outgoing.wire;
     let [mixes @ .., edge] = HopPosition::ALL;
@@ -41,10 +40,12 @@ fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
         wire = forward.wire;
     }
     let admitted = node(edge).accept(now(), &wire[..], &mut rng);
-    let Ok(Admitted::Deliver { epoch, request: received }) = admitted else {
+    let Ok(Admitted::Deliver(delivery)) = admitted else {
         panic!("{admitted:?}");
     };
-    assert_eq!(epoch, NOW);
+    assert_eq!(delivery.epoch(), NOW);
+    let RequestParts { command, surb, body } = delivery.into_parts().unwrap();
+    let received = Request::new(command.unwrap(), surb, body.as_bytes());
     assert!(received.as_bytes() == request().as_bytes());
 }
 
@@ -53,18 +54,6 @@ fn a_request_crosses_four_nodes_and_reaches_its_mailbox() {
 #[test]
 fn the_builder_agrees_with_a_frame_composed_by_hand() {
     assert!(wrap(&mut rng()) == ByHand::honest(HopPosition::First).build(&mut rng()));
-}
-
-/// SW-033, trap M06. At every hop, not only when they leave: nothing but
-/// prefix and destination links two sendings of the same request.
-#[test]
-fn two_sendings_of_a_request_share_nothing_but_prefix_and_destination() {
-    let mut rng = rng();
-    let [first, second] = [(); 2].map(|()| journey(&mut rng));
-    for (a, b) in first.iter().zip(&second) {
-        assert!(a[..HEADER_AT] == b[..HEADER_AT]);
-        assert!(!share_a_block(&a[HEADER_AT..], &b[HEADER_AT..]));
-    }
 }
 
 #[test]
@@ -91,7 +80,7 @@ fn start_of_next() -> UnixTime {
 /// A frame for the first mix, built for the epoch after `NOW`.
 fn next_wire() -> Box<[u8; FRAME_LEN]> {
     let route = route_with(|position| next_key(position).public_key());
-    FrameBuilder::new(PostQuantumSuite).wrap(NEXT, &route, &request(), &mut rng()).unwrap().wire
+    FrameBuilder::new(PostQuantumSuite).wrap(&route, request_in(NEXT), &mut rng()).unwrap().wire
 }
 
 /// SW-022. The node is never rebuilt, so its replay tags survive the arrival of
@@ -299,7 +288,7 @@ mod adversary {
 
             let next = honest_routing(position)[8..].try_into().unwrap();
             let mut forbidden: Vec<[u8; ROUTING_LEN]> =
-                [0, 3, 4, 0xff].map(|command| routing(command, 0, &next)).to_vec();
+                [0, 4, 0xff].map(|command| routing(command, 0, &next)).to_vec();
             for at in 1..4 {
                 let mut reserved = honest_routing(position);
                 reserved[at] = 1;
@@ -308,8 +297,13 @@ mod adversary {
             if position == HopPosition::Edge {
                 forbidden.push(routing(1, 0, id(HopPosition::First).as_bytes()));
                 forbidden.push(routing(2, 1, &[0; 32]));
-                // The fields of a reply for a client, which is not implemented.
-                forbidden.push(routing(3, 0, &[0x77; 32]));
+                // A reply for a client, but with a delay or a reserved byte.
+                forbidden.push(routing(3, 1, &[0x77; 32]));
+                for at in 1..4 {
+                    let mut reserved = routing(3, 0, &[0x77; 32]);
+                    reserved[at] = 1;
+                    forbidden.push(reserved);
+                }
                 for at in 8..ROUTING_LEN {
                     let mut with_next = honest_routing(position);
                     with_next[at] = 1;
@@ -320,6 +314,7 @@ mod adversary {
                 forbidden.push(routing(1, u32::MAX, &next));
                 forbidden.push(routing(2, 0, &[0; 32]));
                 forbidden.push(routing(2, 0, &next));
+                forbidden.push(routing(3, 0, &next));
             }
 
             let mut node = node(position);

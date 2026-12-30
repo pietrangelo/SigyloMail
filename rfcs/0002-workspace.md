@@ -128,6 +128,18 @@ let action = opener.open_payload(instructions, &frame)?;
 
 The filter is an exact set with a capacity per epoch. A Bloom filter would silently discard legitimate messages. When the set is full it refuses the new frame, it does not forget the old ones.
 
+**The way back is in the types too.** The mailbox receives a closed `Delivery`: `into_parts` checks the epoch of the SURB and only then gives command, SURB and body. `respond` consumes the SURB, so a second response does not compile. `PendingReplies` removes the keys before opening.
+
+```rust,ignore
+let (surb, pending) = builder.surb(epoch, &way_back, session, rng)?;   // client
+replies.expect(pending)?;                                              // before sending
+let RequestParts { command, surb, body } = delivery.into_parts()?;     // mailbox, SW-047
+let frame = builder.respond(surb, &response)?;
+let opened = replies.open(now, &deliver_frame);                        // client, once
+```
+
+That the first hop of the SURB is an L1 mix must be checked by the node, which has the epoch document.
+
 `KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, where `rosette.md` already places it, when `mailbox` also has to derive slots.
 
 ## 6. Planned traits
@@ -177,7 +189,7 @@ pub trait MixStrategy {
 }
 
 /// With no mail queued, `Deposit` writes a dummy flow.
-pub enum Emission { Deposit, Read, Loop }
+pub enum Emission { Deposit, Read }
 
 /// One instance per gateway. The signature does not expose the state of the queue.
 /// That the timings do not depend on it is verified by the test of SW-080.
@@ -402,7 +414,7 @@ The test fails before the code exists. The `SW-nnn` requirements and their tests
 5. **Simulation** of clients, mixes and mailboxes in a single process, with injected time and randomness. One seed reproduces the whole execution.
 6. **Fuzzing** of parsing, layer opening and reassembly.
 
-The first three already exist for part of the code. The others are planned. Every attack found in review becomes a permanent test.
+The first four already exist for part of the code. The others are planned. Every attack found in review becomes a permanent test.
 
 ## 9. Order of work
 
@@ -410,12 +422,13 @@ The first three already exist for part of the code. The others are planned. Ever
 |---|---|---|
 | 1 | `core`: frame, padding, epochs, anti-replay | done |
 | 2 | `mix` and `crypto`: layers of a request | done |
-| 3 | `mix`: SURB, delays, cover; `testkit` | to do |
-| 4 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
-| 5 | `client` with ratchet and encrypted store | to do |
-| 6 | complete `runtime`, `node` and `cli` | to do |
+| 3 | `mix`: SURB | done |
+| 4 | `mix`: delays, cover; `testkit` | to do |
+| 5 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
+| 6 | `client` with ratchet and encrypted store | to do |
+| 7 | complete `runtime`, `node` and `cli` | to do |
 
-After step 4 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
+After step 5 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.
 
 ## 10. Open questions
 
