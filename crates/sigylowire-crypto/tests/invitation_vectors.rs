@@ -9,16 +9,17 @@ use std::convert::Infallible;
 
 use rand_core::CryptoRng;
 use sigylomail_client::{
+    contact::{
+        ContactChange, ContactEffect, ContactStore, Content, ContentKind, Disposition, MessageId,
+        Opened,
+    },
     invitation::{
         Answer, CardDigest, CardSecret, Invitation, InvitationChange, InvitationFlowSecret,
         InvitationSchedule, InvitationSecret, InvitationStore, InviterRandom, IssuedInvitation,
         Known, MalformedCard, Mode, Preparation, ReceivedInvitation, RefusedReply, Replier,
         ReplyCard, SafetyCode, Scanned, Source,
     },
-    session::{
-        AuthHash, Change, DhPublic, Envelope, Plaintext, ReceiveError, Refusal, Role, Session,
-        SessionStore, TranscriptHash,
-    },
+    session::{AuthHash, DhPublic, Envelope, ReceiveError, Record, Refusal, TranscriptHash},
 };
 use sigylowire_core::SlotDay;
 use sigylowire_crypto::ClientSuite;
@@ -144,18 +145,48 @@ impl InvitationStore for Disk {
     }
 }
 
-impl SessionStore for Disk {
+/// The mail that each side sees or has aside, and its contact after a restart.
+#[derive(Default)]
+struct Contacts {
+    record: Vec<u8>,
+    inbox: Vec<Vec<u8>>,
+    held: Vec<Vec<u8>>,
+}
+
+impl ContactStore for Contacts {
     type Error = Infallible;
 
-    fn commit(&mut self, _: Change<'_>) -> Result<(), Infallible> {
+    fn commit(&mut self, change: ContactChange<'_>) -> Result<(), Infallible> {
+        let ContactChange::Saved { contact, effect } = change else {
+            *self = Self::default();
+            return Ok(());
+        };
+        self.record = contact.as_bytes().to_vec();
+        match effect {
+            ContactEffect::Received { message: Disposition::Deliver(mail) } => {
+                self.inbox.push(mail.data().to_vec());
+            }
+            ContactEffect::Received { message: Disposition::Hold(mail) } => {
+                self.held.push(mail.data().to_vec());
+            }
+            ContactEffect::Confirmed => self.inbox.append(&mut self.held),
+            _ => {}
+        }
         Ok(())
+    }
+}
+
+impl Contacts {
+    fn restart(&self) -> Opened {
+        let record = Record::new(Zeroizing::new(self.record[..].into()));
+        Opened::import(&record).unwrap()
     }
 }
 
 const TODAY: SlotDay = SlotDay::new(20_000);
 
-fn first() -> Plaintext {
-    Plaintext::new(Zeroizing::new([0x42; 4_096]))
+fn mail(text: &[u8]) -> Content {
+    Content::new(ContentKind::Mail, MessageId::new([0x42; 16]), &[], text).unwrap()
 }
 
 fn issued(mode: Mode, rng: &mut impl CryptoRng) -> IssuedInvitation {
@@ -182,43 +213,80 @@ fn scanned(issued: IssuedInvitation, card: &[u8]) -> IssuedInvitation {
 }
 
 /// The reply, saved. Checks that the card can still be shown.
-fn reply(replier: Replier, offer: &[u8], rng: &mut impl CryptoRng) -> (Session, Envelope) {
+fn reply(replier: Replier, offer: &[u8], rng: &mut impl CryptoRng) -> (Contacts, Envelope) {
     let card = replier.card(&ClientSuite);
-    match replier.reply(&ClientSuite, offer, &first(), TODAY, rng) {
+    match replier.reply(&ClientSuite, offer, TODAY, rng) {
         Ok(Answer::Reply(reply)) => {
-            let (session, envelope, shown) = reply.commit(&mut Disk).unwrap();
+            let mut store = Contacts::default();
+            let (_, envelope, shown) = reply.commit(&mut store).unwrap();
             let shown = shown.map(|card| card.encode(&ClientSuite));
             assert!(shown == card, "not the card of before the reply");
-            (session, envelope)
+            (store, envelope)
         }
         Ok(Answer::Used(_)) => panic!("an offer was taken for the marker"),
         Err(error) => panic!("no reply to a genuine offer: {error:?}"),
     }
 }
 
-/// SW-130, SW-133, SW-140, SW-141 with real cryptography: from the code to one session.
-#[test]
-fn an_invitation_leads_both_sides_to_the_same_session_in_both_modes() {
-    for (name, _, mode) in MODES {
-        let mut rng = rng();
-        let mut alice = issued(mode, &mut rng);
-        let bruno = prepared(&alice.invitation().encode(&ClientSuite)[..], &mut rng);
-        let card = bruno.card(&ClientSuite);
-        assert_eq!(card.is_some(), mode == Mode::InPerson);
-        if let Some(card) = card {
-            alice = scanned(alice, &card[..]);
-        }
-        let (theirs, envelope) = reply(bruno, &alice.offer()[..], &mut rng);
-        let accepted = alice.accept(&ClientSuite, envelope.as_bytes(), TODAY);
-        let accepted = accepted.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        let (ours, text) = accepted.commit(&mut Disk).ok().unwrap();
-        assert!(text.as_bytes() == first().as_bytes(), "{name}");
-        assert_eq!((ours.role(), theirs.role()), (Role::Inviter, Role::Replier));
-        assert_eq!(ours.transcript_hash(), theirs.transcript_hash(), "{name}");
-        let [our_code, their_code] = [&ours, &theirs]
-            .map(|session| SafetyCode::of(&ClientSuite, session.transcript_hash()).unwrap());
-        assert_eq!(our_code, their_code, "{name}");
+/// From the code to a contact on each side, both after a restart.
+fn meet(mode: Mode, rng: &mut impl CryptoRng) -> (Contacts, Contacts) {
+    let mut alice = issued(mode, rng);
+    let bruno = prepared(&alice.invitation().encode(&ClientSuite)[..], rng);
+    let card = bruno.card(&ClientSuite);
+    assert_eq!(card.is_some(), mode == Mode::InPerson);
+    if let Some(card) = card {
+        alice = scanned(alice, &card[..]);
     }
+    let (theirs, envelope) = reply(bruno, &alice.offer()[..], rng);
+    let accepted = alice.accept(&ClientSuite, envelope.as_bytes(), TODAY);
+    let accepted = accepted.unwrap_or_else(|error| panic!("{mode:?}: {error:?}"));
+    let mut ours = Contacts::default();
+    let (_, first) = accepted.commit(&mut ours).ok().unwrap();
+    let expected = (mode == Mode::InPerson).then_some(ContentKind::Filler);
+    assert_eq!(first.map(|content| content.kind()), expected);
+    (ours, theirs)
+}
+
+/// SW-130, SW-133, SW-140, SW-141 with real cryptography: from the code to mail.
+#[test]
+fn an_invitation_in_person_leads_both_sides_to_write_to_each_other() {
+    let mut rng = rng();
+    let (mut ours, mut theirs) = meet(Mode::InPerson, &mut rng);
+    let (Opened::Confirmed(mut alice), Opened::Confirmed(mut bruno)) =
+        (ours.restart(), theirs.restart())
+    else {
+        panic!("a contact met in person is pending")
+    };
+    assert_eq!(alice.safety_code(&ClientSuite).unwrap(), bruno.safety_code(&ClientSuite).unwrap());
+    let sent = alice.write(&ClientSuite, &mut ours, &mail(b"ciao"), &mut rng).unwrap();
+    let read = bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().unwrap();
+    assert_eq!((read.kind(), read.data()), (ContentKind::Mail, &b"ciao"[..]));
+    let sent = bruno.write(&ClientSuite, &mut theirs, &mail(b"hello"), &mut rng).unwrap();
+    assert!(alice.receive(&ClientSuite, &mut ours, sent.as_bytes()).unwrap().is_some());
+    assert_eq!((ours.inbox, theirs.inbox), (vec![b"hello".to_vec()], vec![b"ciao".to_vec()]));
+}
+
+/// SW-134, SW-143 with real cryptography.
+#[test]
+fn a_remote_invitation_leads_to_mail_only_after_the_codes_are_compared() {
+    let mut rng = rng();
+    let (mut ours, mut theirs) = meet(Mode::Remote, &mut rng);
+    let (Opened::Pending(mut alice), Opened::Pending(bruno)) = (ours.restart(), theirs.restart())
+    else {
+        panic!("a remote contact is confirmed")
+    };
+    assert_eq!(alice.safety_code(&ClientSuite).unwrap(), bruno.safety_code(&ClientSuite).unwrap());
+    let mut bruno = bruno.confirm(&mut theirs, TODAY).ok().unwrap();
+    let sent = bruno.write(&ClientSuite, &mut theirs, &mail(b"hello"), &mut rng).unwrap();
+    alice.receive(&ClientSuite, &mut ours, sent.as_bytes(), TODAY).unwrap();
+    assert_eq!((ours.inbox.len(), ours.held.len()), (0, 1));
+    let filler = alice.filler(&ClientSuite, &mut ours, TODAY, &mut rng).unwrap();
+    let read = bruno.receive(&ClientSuite, &mut theirs, filler.as_bytes()).unwrap().unwrap();
+    assert_eq!(read.kind(), ContentKind::Filler);
+    let mut alice = alice.confirm(&mut ours, TODAY).ok().unwrap();
+    assert_eq!((&ours.inbox[..], ours.held.len()), (&[b"hello".to_vec()][..], 0));
+    let sent = alice.write(&ClientSuite, &mut ours, &mail(b"ciao"), &mut rng).unwrap();
+    assert!(bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().is_some());
 }
 
 mod adversary {
@@ -254,6 +322,27 @@ mod adversary {
         let diverged = ReceiveError::Refused(Refusal::Diverged);
         assert_eq!(refused.error, RefusedReply::Handshake(diverged));
         assert!(refused.invitation.accept(&ClientSuite, &genuine[..], TODAY).is_ok());
+    }
+
+    /// SW-143, SW-144 with real cryptography. Remote, the same Mallory gets a contact, and
+    /// no mail: her code is another one than that of Bruno.
+    #[test]
+    fn remote_whoever_has_only_the_code_gets_a_contact_that_does_not_write() {
+        let mut rng = rng();
+        let alice = issued(Mode::Remote, &mut rng);
+        let code = alice.invitation().encode(&ClientSuite);
+        let [bruno, mallory] = [(); 2].map(|()| prepared(&code[..], &mut rng));
+        let (bruno, _) = reply(bruno, &alice.offer()[..], &mut rng);
+        let (_, hers) = reply(mallory, &alice.offer()[..], &mut rng);
+        let accepted = alice.accept(&ClientSuite, hers.as_bytes(), TODAY).ok().unwrap();
+        let mut ours = Contacts::default();
+        let Ok((Opened::Pending(alice), None)) = accepted.commit(&mut ours) else {
+            panic!("a remote contact is confirmed, or shows its first message")
+        };
+        let Opened::Pending(bruno) = bruno.restart() else { panic!("confirmed by nobody") };
+        assert_ne!(alice.safety_code(&ClientSuite), bruno.safety_code(&ClientSuite));
+        assert!(!alice.differs(&mut ours).unwrap().unread);
+        assert!(ours.record.is_empty());
     }
 
     /// SW-130 with the real checksum.

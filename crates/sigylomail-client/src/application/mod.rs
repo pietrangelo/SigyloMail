@@ -1,5 +1,6 @@
 //! Use cases and the ports they need.
 
+pub mod contact;
 pub mod invitation;
 pub mod session;
 

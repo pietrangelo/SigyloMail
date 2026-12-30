@@ -63,6 +63,8 @@ The state machine of the E2E session is domain logic: it lives in `sigylomail-cl
 | `sigylowire-mailbox` | verification of tokens and proof of work |
 | `sigylomail-client` | token collection, computation of the proof of work, blob encryption, the digests and derivations of the invitation (`InvitationSchedule`) and, for the E2E session, X25519, ML-KEM-1024, key schedule, message cipher |
 
+The ports for saving in `sigylomail-client` are transactions, one for each owner of a state: `InvitationStore` for an invitation, `ContactStore` for a contact, `SessionStore` for a session. The contact implements the last one over its own, so what a session saves enters the record of its contact.
+
 ## Status
 
 `tools/architecture-guard` checks roles, dependencies, rings and purity of the domains in CI. It repeats the table of roles in `CRATES` (`src/manifest.rs`): a new crate is added here and there, otherwise the check fails. Locally: `cargo run --locked -p architecture-guard`. What it does not see is written at the top of its `src/lib.rs`.

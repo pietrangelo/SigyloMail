@@ -1,4 +1,4 @@
-//! The invitation of RFC 0001, §7.2, up to the session that it opens:
+//! The invitation of RFC 0001, §7.2, up to the [`contact`](crate::contact) that it opens:
 //! the code of the inviter, the reply card of the replier, the check of the block
 //! and the safety code.
 //!
@@ -8,8 +8,8 @@
 //! IssuedInvitation::issue, which saves -> its code, its offer
 //! ReceivedInvitation::open -> prepare, which saves -> Replier, its card
 //! IssuedInvitation::scan, which saves -> Ready | Cancelled
-//! Replier::reply + offer -> Used | UnsavedReply -> commit -> Session, Envelope, ShownCard
-//! IssuedInvitation::accept + envelope -> AcceptedReply -> commit -> Session, Plaintext
+//! Replier::reply + offer -> Used | UnsavedReply -> commit -> Opened, Envelope, ShownCard
+//! IssuedInvitation::accept + envelope -> AcceptedReply -> commit -> Opened, Content
 //! ```
 //!
 //! What a caller cannot write is part of the contract. Each example below is
@@ -192,11 +192,39 @@
 //! ```compile_fail,E0382
 //! use sigylomail_client::{invitation::*, session::*};
 //! fn twice<S: InvitationSchedule + SessionSuite>(
+//!     replier: Replier, suite: &S, today: sigylowire_core::SlotDay,
+//!     rng: &mut impl rand_core::CryptoRng,
+//! ) {
+//!     let _ = replier.reply(suite, &[1], today, rng);
+//!     let _ = replier.reply(suite, &[2], today, rng);
+//! }
+//! ```
+//!
+//! The first message is filler: there is nothing to pass for it (SW-143).
+//!
+//! ```compile_fail,E0061
+//! use sigylomail_client::{invitation::*, session::*};
+//! fn with_mail<S: InvitationSchedule + SessionSuite>(
 //!     replier: Replier, suite: &S, first: &Plaintext, today: sigylowire_core::SlotDay,
 //!     rng: &mut impl rand_core::CryptoRng,
 //! ) {
 //!     let _ = replier.reply(suite, &[1], first, today, rng);
-//!     let _ = replier.reply(suite, &[2], first, today, rng);
+//! }
+//! ```
+//!
+//! Neither side gets a bare session:
+//!
+//! ```compile_fail,E0308
+//! use sigylomail_client::{contact::ContactStore, invitation::*, session::Session};
+//! fn bare<T: ContactStore>(reply: UnsavedReply, store: &mut T) -> Option<Session> {
+//!     reply.commit(store).ok().map(|(opened, _, _)| opened)
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use sigylomail_client::{contact::ContactStore, invitation::*, session::Session};
+//! fn bare<T: ContactStore>(accepted: AcceptedReply, store: &mut T) -> Option<Session> {
+//!     accepted.commit(store).ok().map(|(opened, _)| opened)
 //! }
 //! ```
 //!
@@ -274,7 +302,7 @@ mod ports;
 mod replier;
 
 #[cfg(test)]
-mod fakes;
+pub(crate) mod fakes;
 #[cfg(test)]
 mod tests;
 

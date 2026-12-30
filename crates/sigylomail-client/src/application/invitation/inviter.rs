@@ -8,10 +8,11 @@ use zeroize::Zeroizing;
 use super::ports::{InvitationChange, InvitationSchedule, InvitationStore};
 use crate::{
     application::{
+        contact::{ContactStore, Content, Opened},
         draw,
         session::{
             DiffieHellman, InvitationKeys, NewAcceptance, NotAccepted, Session, SessionKem,
-            SessionStore, SessionSuite,
+            SessionSuite,
         },
     },
     core::{
@@ -28,7 +29,6 @@ use crate::{
             envelope::Envelope,
             outcome::CorruptRecord,
             record::Record,
-            values::Plaintext,
         },
     },
 };
@@ -154,10 +154,6 @@ impl IssuedInvitation {
     /// are on these same bytes, and in person only the keys of the scanned card pass
     /// (SW-141). The order is: day, a card scanned, envelope of step 0, its keys, the
     /// handshake.
-    ///
-    /// The session comes out as it is. For now the caller must keep a remote contact
-    /// pending until the safety code is compared (SW-143): the type that enforces it
-    /// comes with the next slice.
     ///
     /// # Errors
     ///
@@ -362,18 +358,21 @@ pub struct AcceptedReply {
 }
 
 impl AcceptedReply {
-    /// Saves the session and the first message, then releases them. The invitation
+    /// Saves the contact and the first message, then releases them. If the invitation is
+    /// remote the contact is pending, and the message does not come out even if there
+    /// is something to hold (SW-143). `None` in person is a malformed one. The invitation
     /// ends here: the transaction does the deletions of SW-138.
     ///
     /// # Errors
     ///
     /// [`Unaccepted`] with the error of the store, and the invitation as it was.
-    pub fn commit<T: SessionStore>(
+    pub fn commit<T: ContactStore>(
         self,
         store: &mut T,
-    ) -> Result<(Session, Plaintext), Unaccepted<T::Error>> {
+    ) -> Result<(Opened, Option<Content>), Unaccepted<T::Error>> {
         let Self { session, rest } = self;
-        session.commit(store).map_err(|NotAccepted { keys, error }| Unaccepted {
+        let born = (rest.invitation.mode, rest.invitation.expiry);
+        Opened::accepted(session, born, store).map_err(|NotAccepted { keys, error }| Unaccepted {
             invitation: rest.with(keys),
             error,
         })

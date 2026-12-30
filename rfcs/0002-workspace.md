@@ -329,7 +329,7 @@ pub trait ReadPlanner {
 
 #### The invitation
 
-`sigylomail-client` also owns the codes and the rules of [RFC 0001, §7.2](0001-sigylowire-v0.1.md#72-invitation), up to the session that an invitation opens. The pending contact and the flows are not written yet: until then the session comes out bare, and MUST NOT be used for a remote contact (SW-143). The secret types have the form described below for the session.
+`sigylomail-client` also owns the codes and the rules of [RFC 0001, §7.2](0001-sigylowire-v0.1.md#72-invitation), up to the [contact](#the-contact) that an invitation opens. The flows are not written yet. The secret types have the form described below for the session.
 
 **Where it lives.** Crate `sigylomail-client`, module `invitation` in both rings. `src/core/invitation/` holds the sizes, the day rules, the fields of the two codes, the digits of the safety code and the refusals. `src/application/invitation/` holds the ports (`ports.rs`), what needs one to read or write a code (`codes.rs`), the two sides (`inviter.rs`, `replier.rs`) and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod invitation`. `sigylowire-crypto` implements `InvitationSchedule` for `ClientSuite`. Keys, blocks and envelopes are those of the session.
 
@@ -372,7 +372,7 @@ pub enum InvitationChange<'a> {
     /// Delete the record: only these two remain (SW-141).
     Cancelled { flows: &'a InvitationFlowSecret, expiry: SlotDay },
     /// Keys, `conf` and invitation of the replier, before any card is shown (SW-140).
-    /// The card, only in person, is a record apart: `Effect::Replied` deletes the replier and leaves it.
+    /// The card, only in person, is a record apart: `ContactEffect::Replied` deletes the replier and leaves it.
     /// The store deletes it with the first valid message of the inviter and, like the replier,
     /// in any case at the end of the day after the expiry day (SW-142).
     Prepared { flows: &'a InvitationFlowSecret, replier: &'a Record, card: Option<&'a Record> },
@@ -407,7 +407,7 @@ impl SafetyCode {
 }
 ```
 
-**The inviter.** `issue` and `scan` save inside: there is no unsaved invitation to show. A session comes out only of a `commit`.
+**The inviter.** `issue` and `scan` save inside: there is no unsaved invitation to show. A contact comes out only of a `commit`.
 
 ```rust
 impl IssuedInvitation {
@@ -448,9 +448,9 @@ impl Cancellation {
 pub struct NotCancelled<E> { pub cancellation: Cancellation, pub error: E }
 
 pub enum RefusedReply { Over, NoCardYet, NotTheCard, NotAReply, Handshake(ReceiveError) }
-/// The transaction is `Effect::Accepted`.
+/// The transaction is `ContactEffect::Accepted`. The content is always `None` if the contact is pending.
 impl AcceptedReply {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Plaintext), Unaccepted<T::Error>>;
+    pub fn commit<T: ContactStore>(self, store: &mut T) -> Result<(Opened, Option<Content>), Unaccepted<T::Error>>;
 }
 /// The invitation as it was: a reply that is refused, or not saved, does not consume it.
 pub struct Unaccepted<E> { pub invitation: IssuedInvitation, pub error: E }
@@ -481,18 +481,19 @@ impl Replier {
     /// `None` if remote. The same bytes every time, after a restart too (SW-140).
     pub fn card(&self, suite: &impl InvitationSchedule) -> Option<Box<Zeroizing<[u8; REPLY_CARD_LEN]>>>;
     /// One message read in `inv/A`. In order: days, length, marker, `auth_hash` in constant time, and only then
-    /// the block and `Session::reply`. Draws nothing before `auth_hash` matches.
-    pub fn reply<S: InvitationSchedule + SessionSuite>(self, suite: &S, message: &[u8], first: &Plaintext,
-        today: SlotDay, rng: &mut impl CryptoRng) -> Result<Answer, Unanswered>;
+    /// the block and `Session::reply`. The first message is always filler (SW-143).
+    /// Draws nothing before `auth_hash` matches, then 16 bytes for the filler, then what `Session::reply` draws.
+    pub fn reply<S: InvitationSchedule + SessionSuite>(self, suite: &S, message: &[u8], today: SlotDay,
+        rng: &mut impl CryptoRng) -> Result<Answer, Unanswered>;
     pub fn export(&self) -> Record;
     /// Refuses a card that is not that of the saved keys.
     pub fn import(suite: &impl InvitationSchedule, record: &Record) -> Result<Self, CorruptRecord>;
 }
 /// `Used` is only a notice (SW-148).
 pub enum Answer { Used(Replier), Reply(UnsavedReply) }
-/// The transaction is `Effect::Replied`. If the save fails, the replier is read again from the store.
+/// The transaction is `ContactEffect::Replied`. If the save fails, the replier is read again from the store.
 impl UnsavedReply {
-    pub fn commit<T: SessionStore>(self, store: &mut T) -> Result<(Session, Envelope, Option<ShownCard>), T::Error>;
+    pub fn commit<T: ContactStore>(self, store: &mut T) -> Result<(Opened, Envelope, Option<ShownCard>), T::Error>;
 }
 /// The reply card with the `auth_hash` of its invitation, without keys and without `inv`: it can be shown
 /// after the reply too (SW-142).
@@ -507,7 +508,115 @@ pub struct Unanswered { pub replier: Replier, pub cause: RefusedOffer }
 pub enum RefusedOffer { OutOfDays, Malformed, NotAuthentic, Handshake(ReplyError) }
 ```
 
-**What `Effect` does not carry yet.** The roots of the flows need `ra` and `oob_secret` too (RFC 0001, §7.2), and it has only `flow_seed`. `Effect::Accepted` also lacks what SW-138 keeps of the invitation: `pinv`, the expiry day and the digest of the accepted reply. How they reach the transaction is decided with the flows.
+**What the transaction does not carry yet.** The roots of the flows need `ra` and `oob_secret` too (RFC 0001, §7.2), and `ContactEffect` has only `flow_seed`. `ContactEffect::Accepted` also lacks what SW-138 keeps of the invitation: `pinv`, the expiry day and the digest of the accepted reply. How they reach the transaction is decided with the flows.
+
+#### The contact
+
+What an invitation opens is a contact, never a bare `Session`: pending if the invitation was remote, confirmed if in person (SW-143). A pending contact is a type of its own, without an operation for writing user content. Roots of the flows, deposits, marker, reads, notices (SW-145 to SW-148) and fragments (SW-072, SW-073) are not written yet.
+
+**Where it lives.** Crate `sigylomail-client`, module `contact` in both rings. `src/core/contact/` holds the content of RFC 0001, §9.3 (`content.rs`), and the status with its limit (`status.rs`). `src/application/contact/` holds the port (`ports.rs`), the types below (`machine.rs`), what turns the transaction of the session into that of the contact (`bridge.rs`) and the doubles (`fakes.rs`). `lib.rs` re-exports everything with `pub mod contact`.
+
+```rust
+pub enum ContentKind { Mail = 1, Reseed = 2, Confirmations = 3, Filler = 4 }
+/// `msg_id`, 16 bytes.
+pub struct MessageId(/* … */);
+/// The 4096 bytes of RFC 0001, §9.3, in a single fragment. No `Clone`, no `==`.
+impl Content {
+    /// Refuses more than 8 confirmations or 3936 bytes, and any data in `Confirmations` and `Filler`.
+    pub fn new(kind: ContentKind, id: MessageId, confirmed: &[MessageId], data: &[u8]) -> Result<Self, InvalidContent>;
+    /// One error for every cause.
+    pub fn parse(plaintext: &Plaintext) -> Result<Self, MalformedContent>;
+    pub fn encode(&self) -> Plaintext;
+    pub fn kind(&self) -> ContentKind;
+    pub fn id(&self) -> &MessageId;
+    pub fn confirmed(&self) -> &[MessageId];
+    pub fn data(&self) -> &[u8];
+}
+
+/// One transaction of one contact, with the same promise as `SessionStore`: all, or `Err` and nothing.
+pub trait ContactStore {
+    type Error: core::error::Error;
+    fn commit(&mut self, change: ContactChange<'_>) -> Result<(), Self::Error>;
+}
+pub enum ContactChange<'a> {
+    /// The record holds the session too.
+    Saved { contact: &'a Record, effect: ContactEffect<'a> },
+    /// Delete contact, roots, queue and held content. The requests of SW-088 stay (SW-144).
+    Closed,
+}
+/// As the `Effect` with the same name, with the message already judged.
+pub enum ContactEffect<'a> {
+    Replied { envelope: &'a Envelope, th: &'a TranscriptHash, flow_seed: &'a FlowSeed },
+    Accepted { message: Disposition<'a>, th: &'a TranscriptHash, flow_seed: &'a FlowSeed },
+    Sent { envelope: &'a Envelope },
+    DepositedAgain { envelope: &'a Envelope },
+    /// The ACK_DELETEs are queued in the same way whatever the message is (SW-061).
+    Received { message: Disposition<'a> },
+    NewDay,
+    /// Deliver what is held, in the order it came.
+    Confirmed,
+}
+/// Decided by the domain, never by the store. Mail is delivered or held, by the status of the contact.
+/// The other kinds are `Protocol`. What is not a content is dropped.
+pub enum Disposition<'a> { Deliver(&'a Content), Hold(&'a Content), Protocol(&'a Content), Drop }
+
+/// The mode of the invitation decides, not the caller.
+pub enum Opened { Pending(PendingContact), Confirmed(Contact) }
+impl Opened {
+    pub fn export(&self) -> Record;
+    /// Refuses a limit before the day of the session, or more than 45 days after it (`D0` to the limit).
+    pub fn import(record: &Record) -> Result<Self, CorruptRecord>;
+}
+
+/// After the limit, `expiry day + 15`, every operation with `today` answers `Over`, except `new_day`, which closes.
+/// The last day seen is kept in memory: an earlier one does not reopen the contact.
+impl PendingContact {
+    /// Fills of `rng`, in order: 16 bytes, then those of `Session::send`.
+    pub fn filler<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, today: SlotDay,
+        rng: &mut impl CryptoRng) -> Result<Envelope, ContactError<SendError, T::Error>>;
+    pub fn deposit_again<T: ContactStore>(&mut self, store: &mut T, today: SlotDay)
+        -> Result<Option<Envelope>, ContactError<SendError, T::Error>>;
+    /// Never says what came.
+    pub fn receive<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, message: &[u8], today: SlotDay)
+        -> Result<(), ContactError<ReceiveError, T::Error>>;
+    /// Takes no day: it answers after the limit too.
+    pub fn safety_code(&self, suite: &impl InvitationSchedule) -> Result<SafetyCode, SuiteFailure>;
+    pub fn confirm<T: ContactStore>(self, store: &mut T, today: SlotDay) -> Result<Contact, NotConfirmed<T::Error>>;
+    pub fn differs<T: ContactStore>(self, store: &mut T) -> Result<Closed, NotClosed<T::Error>>;
+    pub fn new_day<T: ContactStore>(self, store: &mut T, today: SlotDay) -> Result<DayBegun, NewDayError<T::Error>>;
+    pub fn export(&self) -> Record;
+}
+impl Contact {
+    pub fn write<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, content: &Content,
+        rng: &mut impl CryptoRng) -> Result<Envelope, ContactError<SendError, T::Error>>;
+    pub fn filler<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, rng: &mut impl CryptoRng)
+        -> Result<Envelope, ContactError<SendError, T::Error>>;
+    pub fn deposit_again<T: ContactStore>(&mut self, store: &mut T) -> Result<Option<Envelope>, T::Error>;
+    /// `None`: authentic, but malformed.
+    pub fn receive<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, message: &[u8])
+        -> Result<Option<Content>, ContactError<ReceiveError, T::Error>>;
+    pub fn safety_code(&self, suite: &impl InvitationSchedule) -> Result<SafetyCode, SuiteFailure>;
+    pub fn new_day<T: ContactStore>(&mut self, store: &mut T, today: SlotDay) -> Result<(), T::Error>;
+    pub fn export(&self) -> Record;
+}
+/// `Over` only from a pending contact.
+pub enum ContactError<C, E> { Over, Session(C), Store(E) }
+pub struct NotConfirmed<E> { pub contact: PendingContact, pub error: ConfirmError<E> }
+pub enum ConfirmError<E> { Over, Store(E) }
+pub enum DayBegun { Pending(PendingContact), Closed(Closed) }
+pub enum NewDayError<E> { NotSaved { contact: PendingContact, error: E }, NotClosed { closing: Closing, error: E } }
+/// The session is no longer in it.
+impl Closing {
+    pub fn commit<T: ContactStore>(self, store: &mut T) -> Result<Closed, NotClosed<T::Error>>;
+}
+pub struct NotClosed<E> { pub closing: Closing, pub error: E }
+/// Whether some mail was held, and nobody will read it.
+pub struct Closed { pub unread: bool }
+```
+
+- **Saving.** Every operation saves inside, and gives nothing back before. The session is saved within the record of its contact, in one transaction.
+- **Data in confirmations and filler** is refused. RFC 0001, §9.3, does not say so: it is a choice of this crate.
+- **Still open.** `Session::reply` and `Session::accept` are public: whoever calls them directly gets a session without a contact. A pending contact cannot send types `2` and `3` yet, which SW-143 allows: it comes with RESEED.
 
 #### The E2E session
 
@@ -753,7 +862,7 @@ impl Incoming<'_> {
 }
 ```
 
-- **Atomicity.** `SessionStore` is implemented in this crate over `ClientStore`, with one `StoreTx` per `commit`. It closes the envelope in the two blobs with `BlobCipher` inside the transaction, so the session knows neither slots nor contacts. The envelope that `commit` returns is already saved: what leaves the device are the saved blobs.
+- **Atomicity.** `SessionStore` is implemented in this crate over `ContactStore`, and `ContactStore`, still to be written, over `ClientStore`, with one `StoreTx` per `commit`. The latter closes the envelope in the two blobs with `BlobCipher` inside the transaction, so the session knows neither slots nor contacts. The envelope that `commit` returns is already saved: what leaves the device are the saved blobs.
 - **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`: then it saves the ACK_DELETE alone, because the session has not changed. If that save, or a `commit`, fails there is no ACK_DELETE (SW-061). `Refusal` reaches the interface, never the network (SW-124).
 - **`deposit_again`** is called only with `awaiting_reply`, or after `Duplicate { deposit_again: true }`.
 - **`KeyDerivation` is neither reused nor replaced.** The session has its own port, `SessionKeySchedule`, with typed secrets. That of `mix` extracts from a single `LayerSecret`, the handshake from four secrets. It stays where it is, and its move to `core` (§5) concerns slots, not the session. The session also defines its own `SuiteFailure`, so the client does not depend on `mix`.
@@ -837,7 +946,7 @@ The first four already exist for part of the code. The others are planned. Every
 | 4 | `mix`: delays, cover; `testkit` | to do |
 | 5 | `mailbox` with in-memory store, then `redb` in `runtime` | to do |
 | 6 | `client`: E2E session of RFC 0003, with its ports in `crypto` | done, not audited |
-| 7 | `client`: invitations, contacts, flows, encrypted store | begun: the invitation up to the session it opens, not audited |
+| 7 | `client`: invitations, contacts, flows, encrypted store | begun: the invitation and the contact it opens, not audited |
 | 8 | complete `runtime`, `node` and `cli` | to do |
 
 After step 5 the simulation will be able to cover the DEPOSIT, FETCH, ACK_DELETE sequence.

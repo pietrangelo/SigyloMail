@@ -23,12 +23,14 @@ use super::{
         flow_secret, in_person_secret, invitation_checksum, safety_bytes,
     },
 };
+use crate::application::contact::{
+    Opened,
+    fakes::{FakeContacts, Kind},
+};
 use crate::application::session::{
-    AuthHash, CorruptRecord, Envelope, InvitationKeys, Plaintext, ReceiveError, Record, Refusal,
-    ReplierKeys, ReplyError, Session, SuiteFailure, TranscriptHash,
-    fakes::{
-        self, Crash, Event, FakeRng, FakeStore, FakeSuite, Key, LOW_ORDER, dh_public, kem_public,
-    },
+    AuthHash, CorruptRecord, Envelope, InvitationKeys, ReceiveError, Record, Refusal, ReplierKeys,
+    ReplyError, Session, SuiteFailure, TranscriptHash,
+    fakes::{self, Crash, Event, FakeRng, FakeSuite, Key, LOW_ORDER, dh_public, kem_public},
 };
 
 const TODAY: u32 = 100;
@@ -52,8 +54,13 @@ fn record(bytes: &[u8]) -> Record {
     Record::new(Zeroizing::new(bytes.into()))
 }
 
-fn text() -> Plaintext {
-    Plaintext::new(Zeroizing::new([0x5a; 4_096]))
+/// The session in the contact of this store, to look inside it. Before it a pending
+/// contact has 8 bytes and a confirmed one 3.
+fn session_in(store: &FakeContacts, mode: Mode) -> Session {
+    let head = if mode == Mode::Remote { 8 } else { 3 };
+    let saved = store.record.as_ref().unwrap();
+    assert_eq!(saved[..2], [1, 7], "not the record of a contact");
+    Session::import(&record(&saved[head..])).unwrap()
 }
 
 fn flipped(bytes: &[u8], bit: usize) -> Vec<u8> {
@@ -177,17 +184,17 @@ impl Alice {
         self.disk
     }
 
-    /// The session that a reply opens with a copy of the invitation, saved.
+    /// The session of the contact that a reply opens with a copy of the invitation, saved.
     fn admits(&self, reply: &[u8]) -> Session {
         let accepted = self.copy().accept(&self.suite, reply, day(TODAY + 5));
         let accepted = accepted.unwrap_or_else(|error| panic!("a genuine reply: {error:?}"));
-        let mut store = FakeStore::default();
-        let Ok((session, first)) = accepted.commit(&mut store) else {
+        let mut store = FakeContacts::default();
+        let Ok((contact, _)) = accepted.commit(&mut store) else {
             panic!("an accepted reply was not saved")
         };
-        assert!(first.as_bytes() == text().as_bytes());
-        assert_eq!(store.commits, [fakes::Kind::Accepted]);
-        assert!(store.state == session.export().as_bytes());
+        assert_eq!(store.commits, [Kind::Accepted]);
+        let session = session_in(&store, self.issued.invitation().mode());
+        assert!(store.record.unwrap() == contact.export().as_bytes());
         session
     }
 
@@ -303,7 +310,7 @@ impl Bruno {
         let (replier, mut rng) = (self.copy(), FakeRng::new(300));
         self.suite.take_calls();
         self.suite.session.take_events();
-        let answer = replier.reply(&self.suite, message, &text(), day(today), &mut rng);
+        let answer = replier.reply(&self.suite, message, day(today), &mut rng);
         let calls = self.suite.take_calls();
         let Err(refused) = answer else { panic!("answered a message, expected: {cause:?}") };
         assert_eq!(refused.cause, cause);
@@ -324,15 +331,18 @@ impl Bruno {
 
     fn replies_at(&self, today: u32, offer: &[u8]) -> (Session, Envelope, Option<ShownCard>) {
         let (replier, mut rng) = (self.copy(), FakeRng::new(300));
-        let answer = replier.reply(&self.suite, offer, &text(), day(today), &mut rng);
+        let answer = replier.reply(&self.suite, offer, day(today), &mut rng);
         let reply = match answer {
             Ok(Answer::Reply(reply)) => reply,
             Ok(Answer::Used(_)) => panic!("a block was taken for the marker"),
             Err(error) => panic!("the block of the invitation: {error:?}"),
         };
-        let mut store = FakeStore::default();
-        let (session, envelope, shown) = reply.commit(&mut store).unwrap();
-        assert_eq!(store.commits, [fakes::Kind::Replied]);
+        let mut store = FakeContacts::default();
+        let (contact, envelope, shown) = reply.commit(&mut store).unwrap();
+        let mode = self.replier.card(&self.suite).map_or(Mode::Remote, |_| Mode::InPerson);
+        assert_eq!(matches!(contact, Opened::Pending(_)), mode == Mode::Remote);
+        let session = session_in(&store, mode);
+        assert_eq!(store.commits, [Kind::Replied]);
         assert_eq!(store.outbox, [envelope.as_bytes()]);
         assert_eq!((session.today(), session.recovery_day()), (day(today), day(today)));
         (session, envelope, shown)
@@ -350,7 +360,7 @@ impl Bruno {
     /// Checks that the marker is only a notice.
     fn is_told_of_use(&self) {
         let (replier, mut rng) = (self.copy(), FakeRng::new(300));
-        let answer = replier.reply(&self.suite, MARKER, &text(), day(TODAY), &mut rng);
+        let answer = replier.reply(&self.suite, MARKER, day(TODAY), &mut rng);
         let Ok(Answer::Used(replier)) = answer else { panic!("the marker is not a notice") };
         assert!(replier.export().as_bytes() == self.replier.export().as_bytes());
         assert_eq!(rng.sizes_from(0), []);
@@ -676,7 +686,7 @@ fn both_sides_open_the_same_session_with_the_secret_of_their_mode() {
 
 /// The reply carries the keys that were saved, which are those of the card (SW-140).
 #[test]
-fn the_reply_is_made_with_the_prepared_keys_and_the_given_message() {
+fn the_reply_is_made_with_the_prepared_keys() {
     let alice = alice(Mode::InPerson);
     let bruno = bruno(&alice.code());
     let reply = bruno.reply(&alice.drawn.offer);
@@ -1100,13 +1110,8 @@ mod adversary {
         }
         for offer in forged {
             let bruno = bruno(&authentic(&offer));
-            let answer = bruno.copy().reply(
-                &bruno.suite,
-                &offer,
-                &text(),
-                day(TODAY),
-                &mut FakeRng::new(300),
-            );
+            let answer =
+                bruno.copy().reply(&bruno.suite, &offer, day(TODAY), &mut FakeRng::new(300));
             let Err(refused) = answer else { panic!("replied to a block with unusable keys") };
             assert_eq!(refused.cause, RefusedOffer::Handshake(ReplyError::InvalidBlock));
             assert!(refused.replier.export().as_bytes() == bruno.replier.export().as_bytes());
@@ -1123,8 +1128,7 @@ mod adversary {
         loop {
             let replier = bruno.copy();
             bruno.suite.session.fail_at(failures[0]);
-            let answer =
-                replier.reply(&bruno.suite, offer, &text(), day(TODAY), &mut FakeRng::new(300));
+            let answer = replier.reply(&bruno.suite, offer, day(TODAY), &mut FakeRng::new(300));
             let Err(refused) = answer else { break };
             assert_eq!(refused.cause, RefusedOffer::Handshake(ReplyError::Suite(SuiteFailure)));
             assert!(refused.replier.export().as_bytes() == bruno.replier.export().as_bytes());
@@ -1610,11 +1614,11 @@ mod adversary {
                 Mode::Remote => alice,
             };
             let (before, reply) = (alice.issued.export(), bruno.reply(&alice.drawn.offer));
-            let mut full = FakeStore { crash: Some(Crash::Refuses), ..FakeStore::default() };
+            let mut full = FakeContacts { crash: Some(Crash::Refuses), ..FakeContacts::default() };
             let accepted = alice.issued.accept(&alice.suite, &reply, day(TODAY)).ok().unwrap();
             let Err(failed) = accepted.commit(&mut full) else { panic!("saved on a full disk") };
             assert_eq!(failed.error, fakes::DiskFull);
-            assert!(full.commits.is_empty() && full.inbox.is_empty());
+            assert!(full == FakeContacts::default());
             assert!(failed.invitation.export().as_bytes() == before.as_bytes());
             alice.issued = failed.invitation;
             alice.admits(&reply);
@@ -1627,11 +1631,11 @@ mod adversary {
         let (alice, mut bruno) = honest(Mode::InPerson);
         let alice = alice.scan(&bruno.card());
         let (offer, mut rng) = (&alice.drawn.offer, FakeRng::new(400));
-        let mut full = FakeStore { crash: Some(Crash::Refuses), ..FakeStore::default() };
-        let answer = bruno.copy().reply(&bruno.suite, offer, &text(), day(TODAY), &mut rng);
+        let mut full = FakeContacts { crash: Some(Crash::Refuses), ..FakeContacts::default() };
+        let answer = bruno.copy().reply(&bruno.suite, offer, day(TODAY), &mut rng);
         let Ok(Answer::Reply(reply)) = answer else { panic!("no reply to a genuine offer") };
         assert_eq!(reply.commit(&mut full).err(), Some(fakes::DiskFull));
-        assert!(full.commits.is_empty() && full.outbox.is_empty());
+        assert!(full == FakeContacts::default());
         let mut none = FakeRng::new(500);
         let code = alice.code();
         bruno.replier = ready(scanned_with(&code, &bruno.suite, &mut bruno.disk, &mut none));
@@ -1742,7 +1746,7 @@ mod adversary {
         let refused = alice.copy().accept(&alice.suite, &[], day(TODAY)).err().unwrap();
         assert_eq!(format!("{refused:?}"), "Unaccepted { error: NoCardYet, .. }");
         let mut rng = FakeRng::new(300);
-        let answer = bruno.copy().reply(&bruno.suite, &[], &text(), day(TODAY), &mut rng);
+        let answer = bruno.copy().reply(&bruno.suite, &[], day(TODAY), &mut rng);
         let refused = answer.err().unwrap();
         assert_eq!(format!("{refused:?}"), "Unanswered { cause: Malformed, .. }");
         let scan = |issued: IssuedInvitation, disk: &mut FakeDisk, card: &[u8]| {

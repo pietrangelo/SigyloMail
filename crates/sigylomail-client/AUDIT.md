@@ -1,12 +1,12 @@
 # Audit checklist: `sigylomail-client`
 
-Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §7.2, [RFC 0003](../../rfcs/0003-e2e-session.md) and [RFC 0002](../../rfcs/0002-workspace.md), §6.4. For now this crate holds the invitation, up to the session it opens, and the end-to-end session.
+Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §7.2, [RFC 0003](../../rfcs/0003-e2e-session.md) and [RFC 0002](../../rfcs/0002-workspace.md), §6.4. For now this crate holds the invitation, the contact it opens, and the end-to-end session.
 
 **The ratchet is our own. It has not been audited, no published proof covers it, and it is not ready to protect real people. Before any real use it needs a review by an external cryptographer**, starting from the questions in §13 of RFC 0003. This page is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
 Legend: ✅ verified by a test or by the compiler · 👁 checked by reading the code · ⚠️ open limit
 
-Tests without a path are in `src/`, next to the code or in the `tests.rs` of `application/session/` and `application/invitation/`, and use a fake suite. Those marked *crypto* are in `sigylowire-crypto/tests/` and use real cryptography.
+Tests without a path are in `src/`, next to the code or in the `tests.rs` of `application/session/`, `application/invitation/` and `application/contact/`, and use a fake suite. Those marked *crypto* are in `sigylowire-crypto/tests/` and use real cryptography.
 
 ## Handshake and ratchet
 
@@ -52,11 +52,33 @@ Tests without a path are in `src/`, next to the code or in the `tests.rs` of `ap
 | ✅ | The safety code has the 60 digits of the specification, and a suite that fails gives none (SW-133) | `safety.rs`, `a_suite_that_fails_gives_no_safety_code`; *crypto*, `invitation_vectors.rs` |
 | 👁 | `auth_hash`, the digest of a card, whole cards and whole invitations are compared with `subtle`. The checksums are not: they only find reading errors | `values.rs`, `card.rs`, `offered.rs`, `codes.rs` |
 | ⚠️ | Nothing deletes the keys when the days end: `is_over` only says that it is time. Deleting them, and keeping them and `conf` out of a backup, is up to the client, still to be written (SW-132, SW-142) | `inviter.rs` |
-| ⚠️ | **The session comes out bare.** Nothing holds back a remote contact before the safety code is compared, so until the pending contact is written the session must not be used for remote contacts (SW-143) | `inviter.rs`, `replier.rs` |
-| ⚠️ | The transaction that saves the session gets `flow_seed`, but neither `ra` nor `oob_secret`, which the roots of the flows also need (RFC 0001, §7.2). At the inviter it also lacks what SW-138 keeps: `pinv`, the expiry day and the digest of the accepted reply | `machine.rs` |
-| ⚠️ | The deletions of SW-138 and SW-142 are up to the store, still to be written. The pending contact, the deposits and the notices are not written either (SW-143 to SW-148) | |
+| ✅ | An invitation gives out a contact, never a bare session: pending if it was remote, on both sides (SW-143) | `the_mode_of_the_invitation_decides_what_both_sides_get`; `compile_fail` examples of `invitation` |
+| ⚠️ | The transaction that saves a new contact gets `flow_seed`, but neither `ra` nor `oob_secret`, which the roots of the flows also need (RFC 0001, §7.2). At the inviter it also lacks what SW-138 keeps: `pinv`, the expiry day and the digest of the accepted reply | `contact/ports.rs` |
+| ⚠️ | The deletions of SW-138 and SW-142 are up to the store, still to be written | |
 | ✅ | The keys of an invitation in memory open a single session: `accept` takes them, a refusal or a failed save gives them back, a `commit` ends them (SW-125) | `an_invitation_consumed_by_a_commit_opens_no_second_session`; `compile_fail` example of `session` |
 | 👁 | A `NewAcceptance` dropped without `commit` loses the keys in memory, not the saved ones | `machine.rs` |
+
+## Contact
+
+| | Point | Where |
+|---|---|---|
+| ✅ | A pending contact has no operation for writing, and nothing gives out its session. Only `confirm` makes it a `Contact` (SW-143) | `compile_fail` examples of `contact`, `a_pending_contact_sends_filler_and_nothing_else` |
+| ⚠️ | **`Session::reply` and `Session::accept` are still public.** A caller who uses them directly gets a session without a contact, and so bypasses all of this section | `session/machine.rs` |
+| ✅ | The first message is filler in both modes, and the caller has nothing to pass for it (SW-143) | `the_first_message_is_filler`; `compile_fail` example of `invitation` |
+| ✅ | Whoever answers a remote invitation with only `inv` gets a contact that writes nothing to them, and another safety code | `whoever_answers_a_remote_invitation_with_only_inv_gets_no_mail`; *crypto*, `remote_whoever_has_only_the_code_gets_a_contact_that_does_not_write` |
+| ⚠️ | Nobody can know whether the codes were really compared: `confirm` believes its caller (SW-134) | `contact/machine.rs` |
+| ✅ | Mail for a pending contact is held. The caller is not told, and the transaction queues the same ACK_DELETEs as for any other message (SW-061, SW-143) | `whatever_a_message_says_a_pending_contact_answers_the_same`, `mail_or_junk_in_the_first_message_is_handled_like_any_other` |
+| ✅ | The confirmation delivers what was held, once and in order, after a restart too. It concerns one side only (SW-143) | `a_confirmation_delivers_what_was_held`, `the_confirmation_of_one_side_changes_nothing_on_the_other` |
+| ✅ | A pending contact ends with day `expiry day + 15`. Afterwards it can only be closed, and a clock that goes back does not reopen it while the process lives (SW-144) | `a_pending_contact_ends_with_its_limit_day_on_both_sides`, `after_the_limit_a_pending_contact_can_only_be_closed`, `a_clock_that_goes_back_does_not_reopen_a_contact` |
+| ✅ | A closing deletes everything but the ACK_DELETEs, and says whether mail was unread. If it is not saved, it can only be committed again (SW-144) | `different_codes_close_the_contact_and_say_whether_mail_was_unread`, `a_closing_that_is_not_saved_is_committed_again_until_it_is` |
+| ⚠️ | After a restart a closing that was not saved is forgotten: the contact is pending again, and `differs` or `new_day` must be asked again. The days seen by a refused operation are forgotten too, so with a clock that also went back the contact is open | `contact/machine.rs` |
+| ⚠️ | `safety_code` takes no day, so it answers after the limit too | `contact/machine.rs` |
+| ✅ | What is not saved did not happen, and a crash leaves the state before or the state after | `an_operation_that_is_not_saved_did_not_happen`, `an_operation_of_a_confirmed_contact_that_is_not_saved_did_not_happen`, `a_crash_at_any_commit_leaves_the_state_before_or_the_state_after`, `a_crash_while_a_contact_is_born_leaves_all_of_it_or_nothing` |
+| ✅ | No changed bit in the head of a saved pending contact makes it a confirmed one, and a limit that no contact can have is refused | `a_pending_record_never_comes_back_confirmed`, `a_limit_that_no_contact_can_have_is_refused`, `a_record_that_is_not_whole_or_not_of_a_contact_is_refused` |
+| ⚠️ | Reading a saved contact does not notice a limit moved within the 45 days from `D0`, nor a changed flag of held mail. The encrypted store, still to be written, must authenticate the record | `status.rs` |
+| ✅ | A content has one encoding: every byte that must be zero is checked, and nothing is allocated from a length before it is judged (RFC 0001, §9.3) | `every_byte_that_must_be_zero_is_checked`, `every_other_kind_fragment_or_count_is_refused`, `a_length_beyond_the_data_or_in_a_kind_without_data_is_refused` |
+| ⚠️ | **Mail in more than one fragment is lost:** it is dropped, and its ACK_DELETE follows. No release before SW-072 and SW-073 | `content.rs` |
+| ⚠️ | A pending contact cannot send types `2` and `3` yet, which SW-143 allows. The roots of the flows, the deposits, the marker, the reads and the notices do not exist (SW-145 to SW-148) | |
 
 ## Refusals
 
@@ -86,7 +108,7 @@ Tests without a path are in `src/`, next to the code or in the `tests.rs` of `ap
 
 | | Point | Where |
 |---|---|---|
-| ✅ | Secrets have no `Clone` and no `==`, and `Debug` does not show them | `debug_output_never_shows_a_secret`, `debug_output_never_shows_a_secret_of_an_invitation`, `debug_output_shows_neither_codes_nor_keys` and, for every secret type, saved form, key pair, session and state of an invitation, the `Lacks` examples of `session` and `invitation` |
+| ✅ | Secrets have no `Clone` and no `==`, and `Debug` does not show them | `debug_output_never_shows_a_secret`, `debug_output_never_shows_a_secret_of_an_invitation`, `debug_output_shows_neither_codes_nor_keys`, `a_content_never_shows_itself`, `debug_output_says_nothing_of_the_contact` and, for every secret type, saved form, key pair, session, contact, content and state of an invitation, the `Lacks` examples of `session`, `invitation` and `contact` |
 | 👁 | Secrets live on the heap and are wiped on drop. The buffer of a saved form is measured first, so it never grows (trap R06) | `values.rs`, `codec.rs` |
 | 👁 | Every operation works on a copy of the whole state, secrets included, through a trait private to the crate. The copy that loses is wiped. The handshake of the replier gets a copy of its keys in the same way | `values.rs` |
 | ⚠️ | Building a secret takes its bytes by value: copies may remain on the stack. The same goes for reading a saved form | `values.rs`, `codec.rs` |

@@ -8,12 +8,14 @@ use zeroize::Zeroizing;
 use super::ports::{InvitationChange, InvitationSchedule, InvitationStore, Known};
 use crate::{
     application::{
+        contact::{ContactStore, Opened, filler},
         draw,
-        session::{DiffieHellman, NewReply, ReplierKeys, Session, SessionStore, SessionSuite},
+        session::{DiffieHellman, NewReply, ReplierKeys, Session, SessionSuite},
     },
     core::{
         invitation::{
             card::ReplyCard,
+            expiry::Expiry,
             layout::{OFFER_LEN, REPLY_CARD_LEN, USED_MARKER},
             offered::Invitation,
             outcome::{RefusedInvitation, RefusedOffer},
@@ -26,7 +28,7 @@ use crate::{
             layout::BLOCK_LEN,
             outcome::CorruptRecord,
             record::Record,
-            values::{AuthHash, Duplicate, Plaintext},
+            values::{AuthHash, Duplicate},
         },
     },
 };
@@ -176,11 +178,9 @@ impl Replier {
     /// `auth_hash` over the raw bytes and in constant time, then the block and its keys
     /// (SW-130, SW-147). The handshake is with the keys of the card.
     ///
-    /// The session comes out as it is. For now the caller must keep a remote contact
-    /// pending until the safety code is compared, and `first` must be filler (SW-143):
-    /// the type that enforces it comes with the next slice.
+    /// The first message is always filler (SW-143).
     ///
-    /// Draws nothing before `auth_hash` matches, then what
+    /// Draws nothing before `auth_hash` matches, then 16 bytes for the filler, then what
     /// [`Session::reply`](crate::session::Session::reply) draws.
     ///
     /// # Errors
@@ -190,14 +190,16 @@ impl Replier {
         self,
         suite: &S,
         message: &[u8],
-        first: &Plaintext,
         today: SlotDay,
         rng: &mut impl CryptoRng,
     ) -> Result<Answer, Unanswered> {
-        match self.answer(suite, message, first, today, rng) {
-            Ok(Some(reply)) => {
-                Ok(Answer::Reply(UnsavedReply { reply: Box::new(reply), card: self.card }))
-            }
+        match self.answer(suite, message, today, rng) {
+            Ok(Some(reply)) => Ok(Answer::Reply(UnsavedReply {
+                reply: Box::new(reply),
+                mode: self.invitation.mode,
+                expiry: self.invitation.expiry,
+                card: self.card,
+            })),
             Ok(None) => Ok(Answer::Used(self)),
             Err(cause) => Err(Unanswered { replier: self, cause }),
         }
@@ -208,7 +210,6 @@ impl Replier {
         &self,
         suite: &S,
         message: &[u8],
-        first: &Plaintext,
         today: SlotDay,
         rng: &mut impl CryptoRng,
     ) -> Result<Option<NewReply>, RefusedOffer> {
@@ -217,7 +218,8 @@ impl Replier {
         let oob = self.invitation.oob_secret(suite, card);
         // The handshake consumes the keys even when it fails: it gets a copy.
         let keys = self.keys.duplicate();
-        Ok(Some(Session::reply(suite, keys, &block, oob, first, today, rng)?))
+        let first = filler(rng).encode();
+        Ok(Some(Session::reply(suite, keys, &block, oob, &first, today, rng)?))
     }
 
     /// The block of this invitation, or `None` for the used marker.
@@ -348,11 +350,14 @@ pub enum Answer {
 #[must_use = "without `commit` there is no session"]
 pub struct UnsavedReply {
     reply: Box<NewReply>,
+    mode: Mode,
+    expiry: Expiry,
     card: Option<ShownCard>,
 }
 
 impl UnsavedReply {
-    /// Saves the session and its first envelope, then releases them. The transaction
+    /// Saves the contact and its first envelope, then releases them. If the invitation is
+    /// remote the contact is pending (SW-143). The transaction
     /// deletes the keys, after which the store knows the invitation as answered. In
     /// person the card comes out too: the inviter may not have scanned it yet (SW-142).
     /// It holds `conf`: drop it when its record goes.
@@ -361,12 +366,13 @@ impl UnsavedReply {
     ///
     /// That of the store: nothing was saved. The keys in memory are gone, and the
     /// [`Replier`] is read again from the store.
-    pub fn commit<T: SessionStore>(
+    pub fn commit<T: ContactStore>(
         self,
         store: &mut T,
-    ) -> Result<(Session, Envelope, Option<ShownCard>), T::Error> {
-        let (session, envelope) = self.reply.commit(store)?;
-        Ok((session, envelope, self.card))
+    ) -> Result<(Opened, Envelope, Option<ShownCard>), T::Error> {
+        let Self { reply, mode, expiry, card } = self;
+        let (contact, envelope) = Opened::replied(*reply, (mode, expiry), store)?;
+        Ok((contact, envelope, card))
     }
 }
 

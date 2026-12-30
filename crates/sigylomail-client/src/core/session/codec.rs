@@ -92,6 +92,11 @@ impl<'a> Reader<'a> {
         self.number().map(SlotDay::new).filter(|day| *day <= today)
     }
 
+    /// Everything that is left, as the record that it was.
+    pub fn record(&mut self) -> Record {
+        Record::new(Zeroizing::new(mem::take(&mut self.0).into()))
+    }
+
     /// Nothing may be left over.
     pub fn finish(self) -> Option<()> {
         self.0.is_empty().then_some(())
@@ -117,6 +122,8 @@ pub enum Kind {
     PreparedReplier = 5,
     /// Reply card of an invitation, after the keys are gone.
     ShownCard = 6,
+    /// A contact with its session.
+    Contact = 7,
 }
 
 /// Where a saved form is written.
