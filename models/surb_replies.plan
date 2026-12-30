@@ -1,0 +1,66 @@
+# Responses through SURBs: see surb_replies.qnt.
+holds replies step all_properties samples=200
+holds replies leaving all_properties samples=150
+holds replies crossing all_properties samples=100 steps=40
+holds replies_last_day midnight all_properties samples=300 steps=20
+holds replies reboots P1_noFrameOpensTwice samples=150 steps=30
+holds replies backwards P1_noFrameOpensTwice samples=300 steps=20
+holds replies fair P11_everyRequestEnds samples=100 steps=100
+
+reach replies crossing W_depositCrossed steps=40
+reach replies crossing W_ackCrossed steps=40
+reach replies crossing W_lateMiss steps=40
+reach replies crossing W_secondCopy steps=40
+reach replies_last_day midnight W_lateRefused steps=20
+reach replies_last_day midnight W_refused steps=20
+reach replies_last_day honest W_depositWiped
+reach replies honest W_missThenWritten
+reach replies crossing W_allDone
+reach replies leaving W_ackAfterClosing
+reach replies leaving W_retryAfterClosing
+reach replies step W_malformed
+reach replies step W_closedSession
+reach replies relay W_queueFull
+reach replies relay W_unreadable
+reach replies step W_unknownSurb
+reach replies step W_deadSurb
+reach replies reboots W_requestReplayedAfterRestart
+reach replies reboots W_replyReplayedAfterRestart
+reach replies honest W_twoEpochs
+reach replies crossing W_keysExpired
+reach replies crossing W_ackAfterMidnight
+reach replies fair W_doneDespiteFaults steps=100
+
+# Open in the RFC, or not promised: each is explained next to its definition.
+limit replies_last_day midnight L_writtenIsNeverRefused steps=20
+limit replies crossing L_nothingChangesOnceOpened steps=40
+limit replies honest L_silenceMeansNotDone
+
+mutant m01_keysKept relay P1_oneReplyPerSurb
+mutant m02_restartKeepsEpoch reboots P1_noFrameOpensTwice
+mutant m03_restartTrustsClock reboots P1_noFrameOpensTwice
+mutant m04_windowFollowsClock backwards P1_noFrameOpensTwice
+mutant m05_keysGoIfOpened relay P2_keysGoAtFirstUse
+mutant m06_keysOnDisk step P2_keysGoAtFirstUse
+mutant m07_zerosUnchecked relay P3_outcomeIsTheMailbox
+mutant m08_malformedIsRefused step P3_outcomeIsTheMailbox
+mutant m09_tokenBeforeSlot crossing P4_depositOnce
+mutant m10_retryPaysAgain crossing P4_depositOnce
+mutant m11_encryptsAgain crossing P4_depositOnce
+mutant m12_ackAfterMiss honest P5_deleteOnlyWhatWasRead
+mutant m13_refusedUndoesOk midnight P6_okIsFinal steps=20
+mutant m14_setGoesFirst honest P7_keyWithItsSet
+mutant m15_keepsOldEpochs honest P7_keyWithItsSet
+mutant m16_errorFrame step P8_discardsAreSilent
+mutant m17_closingDropsJobs leaving P9_closingStopsNothing
+mutant m18_replyTakesCurrentEpoch honest P10_replyKeepsEpoch
+mutant m19_runsBeforeChecking step P12_deadSurbRunsNothing
+mutant m20_hopUnchecked step P12_deadSurbRunsNothing
+mutant m21_neverRetries fair P11_everyRequestEnds steps=100
+mutant m22_sameFrameAgain fair P11_everyRequestEnds steps=100
+mutant m23_readsOnce fair P11_everyRequestEnds steps=100
+
+trace late_miss_after_retry replies crossing W_lateMiss steps=30
+trace replay_after_restart replies reboots W_replyReplayedAfterRestart steps=14
+trace late_refused_after_ok replies_last_day midnight W_lateRefused steps=20
+trace ack_after_closing replies leaving W_ackAfterClosing steps=40

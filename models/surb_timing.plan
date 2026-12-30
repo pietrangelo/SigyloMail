@@ -1,0 +1,53 @@
+# Time budget of a round trip: see surb_timing.qnt. Only `verify` covers every
+# second; `latest`, `earliest`, `fastest`, `slowest` walk along the extremes.
+holds timing step P9_everyNodeAccepts samples=2000 steps=12
+holds timing latest P9_everyNodeAccepts steps=12
+holds timing earliest P9_everyNodeAccepts steps=12
+holds timing latest P10_keysOutliveQueue steps=12
+holds timing earliest P9_earlyMargin60 steps=12
+holds timing latest P10_margin101 steps=12
+holds timing_exact latest P10_margin28 steps=12
+holds retries fastest P13_sevenPendingAtMost steps=10
+holds retries slowest P13_retryBeforeExpiry steps=10
+
+reach timing latest W_lastSecondAtGateway steps=12
+reach timing latest W_delivered steps=12
+reach timing latest W_deliveredAfterDelay steps=12
+reach timing earliest W_beforeEpochStarts steps=12
+reach retries fastest W_sevenPending steps=10
+
+# One second beyond the exact margins, and frames beyond the budget.
+limit timing latest L9_lateMargin2 steps=12
+limit timing earliest L9_earlyMargin61 steps=12
+limit timing latest L10_margin102 steps=12
+limit timing_exact latest L10_margin29 steps=12
+limit timing latest L9_acceptedIsAnswered steps=12
+
+# The nearest value of each constant that breaks its property.
+mutant m01_tolerance899 latest P9_everyNodeAccepts steps=12
+mutant m02_lead599 latest P9_everyNodeAccepts steps=12
+mutant m03_lead661 earliest P9_everyNodeAccepts steps=12
+mutant m04_skew121 latest P9_everyNodeAccepts steps=12
+mutant m05_route541 latest P9_everyNodeAccepts steps=12
+mutant m06_route600 latest P9_everyNodeAccepts steps=12
+mutant m07_hold121 latest P9_everyNodeAccepts steps=12
+mutant m08_link61 latest P9_everyNodeAccepts steps=12
+mutant m09_wallClockHold latest P9_everyNodeAccepts steps=12
+mutant m10_keys10699 latest P10_keysOutliveQueue steps=12
+mutant m11_keys3600 latest P10_keysOutliveQueue steps=12
+mutant m12_queue202 latest P10_keysOutliveQueue steps=12
+mutant m13_downlink52501 latest P10_keysOutliveQueue steps=12
+mutant m14_retry2271 fastest P13_sevenPendingAtMost steps=12
+mutant m15_retry12301 slowest P13_retryBeforeExpiry steps=12
+mutant m03_lead661 earliest P9_earlyMargin60 steps=12
+mutant m10_keys10699 latest P10_margin101 steps=12
+mutant m10_keys10699 latest P10_margin28 steps=12
+
+verify timing P9_everyNodeAccepts 10
+verify timing P9_earlyMargin60 10
+verify timing P10_margin101 10
+verify timing_exact P10_margin28 10
+verify retries P13_sevenPendingAtMost 8
+verify retries P13_retryBeforeExpiry 8
+
+trace last_second_round_trip timing latest W_lastSecondAtGateway steps=12

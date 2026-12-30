@@ -12,7 +12,7 @@ Start from the assumption that the work is wrong and try to prove it. Who review
 1. **Choose the adversary** and write down what they see and what they control.
 2. **Compare two worlds.** With mail and without, contact A or contact B, valid or forged frame: what changes in size, number, order, time or error? Every difference is a candidate.
 3. **Go through the [traps](../sigylowire/references/traps.md)** one by one on the text or the diff.
-4. **Verify.** The reviewer delivers the findings as "hypothesis". The coordinator gives the verification to another agent. On code, a finding is confirmed only with a failing test. On a document, with the sentence that allows it and the sequence of steps of the attack. The rest is called "hypothesis".
+4. **Verify.** The reviewer delivers the findings as "hypothesis". The coordinator gives the verification to another agent. On code, a finding is confirmed only with a failing test. On a document, with the sentence that allows it and the sequence of steps of the attack. A finding about order or interleaving comes with its trace: the shortest list of steps, from a [model](../../../models/README.md) if there is one. The rest is called "hypothesis".
 5. **Deliver** in the format below and propose the new traps. The fix follows the cycle of [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 
 For a large change or before a release, several reviewers are needed, each on one area.
@@ -55,4 +55,5 @@ Trap: existing ID, or new
 
 - Whoever receives the finding fixes it or refuses it with a written reason. Silence closes nothing.
 - Do not propose new cryptography as a mitigation: point to a known construction and a library.
+- If the same class of order problem comes back, propose a [model](../../../models/README.md) of the flow instead of one more fix.
 - "No problem found" is a valid outcome only with the list of what you tried.
