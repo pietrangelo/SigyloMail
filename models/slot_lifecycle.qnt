@@ -24,7 +24,7 @@
 // LEFT OUT. Fragments, the share of the 32 slots for copies (SW-077), RESEED,
 // dummy flows, the invitation, SW-013 routing, the 32 slots a day of SW-086, the
 // share of the reads that closes days (SW-089) and that of the
-// ACK_DELETEs (SW-088), a restart of a mailbox, a restore from backup, the closing of a contact. Held mail (SW-143): it is acknowledged
+// repeats (SW-088), a restart of a mailbox, a restore from backup, the closing of a contact. Held mail (SW-143): it is acknowledged
 // like any other, so `got` counts what is handed over, held or shown. The delays of SW-061 and
 // SW-088 are "at any later time", which includes the real ones; only the hour of
 // SW-061 after the start of `slot_day + 2` is exact. A DEPOSIT that declares a
