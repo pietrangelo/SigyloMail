@@ -40,6 +40,7 @@ reach slot_lifecycle_closing closing W_MissAndLoss
 reach slot_lifecycle_closing closing W_OutageThenRead
 reach slot_lifecycle_closing closing W_SecondAfterBlob
 reach slot_lifecycle_closing closing W_FinishedPastSilent
+reach slot_lifecycle_closing closing W_FinishedPastGateway
 reach slot_lifecycle_one resending W_LateCopy
 
 # L14, accepted: the walk of SW-089 stops at four holes in a row, and a blob whose
@@ -60,6 +61,7 @@ mutant slot_mutant_both_oks sending oneReplicaSuffices
 mutant slot_mutant_ends_at_hole closing holesArePassed
 mutant slot_mutant_opened_in_row closing holesArePassed
 mutant slot_mutant_ignores_warning closing outageKeepsDays
+mutant slot_mutant_pauses_on_one_gateway closing onlyOutagesPause
 mutant slot_mutant_pauses_on_mailbox closing onlyOutagesPause
 mutant slot_mutant_counts_from_first_day closing outageKeepsDays
 mutant slot_mutant_repeats_lost closing oneClosingFetch

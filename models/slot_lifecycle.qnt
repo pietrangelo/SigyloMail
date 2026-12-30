@@ -6,7 +6,8 @@
 // MODELLED. One flow. The sender's durable outbox and its window of 3, the two
 // replicas of every slot, tokens, the 8.1 table, deletion at midnight, marks,
 // expiry; the recipient's look-ahead of 3, its closing reads (SW-089), its ACK
-// queue and its memory of `msg_id`. An outage may lose every response to it.
+// queue and its memory of `msg_id`. An outage may lose every response to it that
+// comes through one of its two gateways, or through both.
 // Requests and replies are frames in flight: they may never arrive, arrive late
 // (up to 1,200 s) or be repeated in a new frame until the first OK or REFUSED
 // (SW-088). Mailboxes may be down, full, or lie. Either client may crash.
@@ -15,11 +16,12 @@
 //
 // Under `closing` one mailbox may be silent for good, with a loss warning of its own.
 //
-// ASSUMED of an outage: the loss warning of SW-085 about a gateway is on for as long
+// ASSUMED of an outage: the loss warning of SW-085 about its gateway is on for as long
 // as it lasts, and a silent mailbox alone never raises it: how the client tells the
 // two apart by counting (SW-089) is left out.
-// It starts when no closing FETCH is in flight, so the losses of the time that
-// the warning needs to come on are left out (L14).
+// It reaches both gateways when no closing FETCH is in flight, so the losses of the
+// time that the warnings need to come on are left out (L14). An unreachable gateway
+// is one that loses everything, as in SW-089. SW-013 forbids no gateway here.
 //
 // READING CHOSEN where the text leaves a choice: the mailbox ignores the day of
 // an ACK_DELETE, since the honest client is the only one here that sends it.
@@ -64,6 +66,7 @@ module slot_lifecycle {
   pure val LOOK_AHEAD = 3             // SW-083 and section 14
   pure val MAX_TRANSIT = 1200         // section 5.1
   pure val MAILBOXES = Set(0, 1)
+  pure val GATEWAYS = Set(0, 1)       // SW-011
   /// Instants of a day where a rule changes: 00:00, 12:00, 23:56, 23:58. Each
   /// stands for the interval up to the next one.
   pure def nextInstant(t: int): int = {
@@ -109,12 +112,13 @@ module slot_lifecycle {
   var seen: int -> int                // msg_id -> day it was opened
   var ackQ: Set[Replica]
   var e2e: Set[int]                   // msg_ids whose E2E confirmation came back
-  var cut: bool                       // every response to the recipient is lost
+  var cut: Set[int]                   // gateways that lose every response to it
+  var swapped: Set[int]               // counters whose replica m is read through 1 - m
   // Ghosts: history no participant holds, or needs.
   var sentOnce: Set[Replica]          // a closing FETCH left...
   var twice: Set[Replica]             // ...and then another one
   var noBlob: Set[Replica]            // closing FETCH answered with no valid blob
-  var burnt: Set[Frame]               // FETCHes whose response an outage lost
+  var burnt: Set[Frame]               // FETCHes lost while both gateways were cut
   var got: int -> int                 // times each msg_id was shown to the user
   var wrote: Replica -> Wrote
   var uploads: Set[(Replica, Blob)]
@@ -210,25 +214,30 @@ module slot_lifecycle {
     val sent = closings.keys().filter(r => r._1 == d)
     val walked = sent.map(r => r._2)
     val halves = sent.filter(r => not((d, r._2, 1 - r._3).in(sent)))
+      .filter(r => MUTANT != "second_waits_for_first" or r.in(quiet) or isDue(r, quiet))
+      .map(r => (d, r._2, 1 - r._3))
     val again = if (MUTANT == "repeats_lost")
       sent.filter(r => isDue(r, quiet) and not(r.in(quiet)) and not(r._2.in(ns))) else Set()
     val n = firstMissing(ns.union(walked))
     val rowLen = if (MUTANT == "ends_at_a_hole") 1 else HOLES_IN_A_ROW
     val row = if (MUTANT == "opened_in_the_row") walked.exclude(ns)
       else 0.to(MAX_N).filter(k => n - rowLen <= k and k < n)
-    def due(k) = sent.filter(r => r._2 == k).forall(r => isDue(r, quiet))
+    def isHalf(k) = sent.filter(r => r._2 == k).size() == 1
+    def due(k) = not(isHalf(k)) and sent.filter(r => r._2 == k).forall(r => isDue(r, quiet))
     if (again != Set()) { next: again, done: false }
-    else if (halves != Set()) { next: halves
-        .filter(r => MUTANT != "second_waits_for_first" or r.in(quiet) or isDue(r, quiet))
-        .map(r => (d, r._2, 1 - r._3)), done: false }
-    else if (n >= MAX_N) { next: Set(), done: true }
-    else if (row.size() < rowLen or row.exists(k => k.in(ns) and due(k)))
-      { next: MAILBOXES.map(m => (d, n, m)), done: false }
-    else { next: Set(), done: row.forall(k => due(k)) }
+    // Each gateway goes up the counters on its own: the halves do not stop it.
+    else if (n < MAX_N and (row.size() < rowLen or row.exists(k => k.in(ns) and due(k))))
+      { next: halves.union(MAILBOXES.map(m => (d, n, m))), done: false }
+    else { next: halves, done: not(walked.exists(k => isHalf(k)))
+      and (n >= MAX_N or row.forall(k => due(k))) }
   }
 
-  /// SW-089: the closing reads wait only for a warning about a gateway.
-  val paused = or { cut and MUTANT != "ignores_warning",
+  /// SW-089: the gateway drawn for the closing FETCH of a replica; the other replica
+  /// has the other one.
+  def gatewayOf(r: Replica): int = if (r._2.in(swapped)) 1 - r._3 else r._3
+  /// SW-089: the closing reads wait only for a warning about both gateways.
+  val paused = or { cut == GATEWAYS and MUTANT != "ignores_warning",
+    MUTANT == "pauses_on_one_gateway" and cut != Set(),
     MUTANT == "pauses_on_mailbox" and MAILBOXES.exists(m => health.get(m) == "silent") }
 
   // --- Actions -----------------------------------------------------------
@@ -238,7 +247,8 @@ module slot_lifecycle {
     cells' = Map(), spent' = Set(), frames' = Set(), replies' = Set(),
     outbox' = Map(), depQ' = Set(), nonces' = 0,
     opened' = Set(), read' = Set(), closings' = Map(), seen' = Map(), ackQ' = Set(), e2e' = Set(),
-    cut' = false, sentOnce' = Set(), twice' = Set(), noBlob' = Set(), burnt' = Set(),
+    cut' = Set(), swapped' = Set(), burnt' = Set(),
+    sentOnce' = Set(), twice' = Set(), noBlob' = Set(),
     got' = 0.to(MSGS - 1).mapBy(_ => 0),
     wrote' = Map(), uploads' = Set(), ackDay' = Map(), answered' = Set(),
   }
@@ -249,7 +259,7 @@ module slot_lifecycle {
   action keepSender = all { outbox' = outbox, depQ' = depQ, nonces' = nonces, uploads' = uploads, e2e' = e2e }
   action keepWalk = all { closings' = closings, sentOnce' = sentOnce, twice' = twice,
     noBlob' = noBlob }
-  action keepNetwork = all { cut' = cut, burnt' = burnt }
+  action keepNetwork = all { cut' = cut, swapped' = swapped, burnt' = burnt }
   action keepRecipient = all { keepWalk, keepNetwork,
     opened' = opened, read' = read, seen' = seen, ackQ' = ackQ, got' = got }
 
@@ -281,12 +291,16 @@ module slot_lifecycle {
     all { now' = now, health' = health.set(m, h), frames' = frames, replies' = replies,
       keepMailbox, keepSender, keepRecipient }
   }
-  /// Every response to the recipient is lost, for as long as it lasts.
-  action outage = all {
-    cut or not(frames.exists(f => f.closing) or replies.exists(a => a.closing)),
-    cut' = not(cut), burnt' = burnt, frames' = frames, replies' = replies,
-    opened' = opened, read' = read, seen' = seen, ackQ' = ackQ, got' = got,
-    keepWalk, keepClock, keepMailbox, keepSender }
+  /// Every response through some gateways is lost, until the next change.
+  action outage = {
+    nondet gateways = GATEWAYS.powerset().oneOf()
+    all {
+      gateways != cut, gateways != GATEWAYS
+        or not(frames.exists(f => f.closing) or replies.exists(a => a.closing)),
+      cut' = gateways, swapped' = swapped, burnt' = burnt, frames' = frames, replies' = replies,
+      opened' = opened, read' = read, seen' = seen, ackQ' = ackQ, got' = got,
+      keepWalk, keepClock, keepMailbox, keepSender }
+  }
 
   /// SW-052: blob and ratchet reach the disk in one transaction. A message not
   /// confirmed E2E takes another slot in the two cases of SW-077;
@@ -368,7 +382,8 @@ module slot_lifecycle {
     val acks = f.kind == "ACK_DELETE" and (f.who != "outsider" or MUTANT == "no_cap_check")
     val known = r.in(cells.keys())
     val hit = known and not(cells.get(r).deleted)
-    val lost = cut and f.who == "recipient"
+    nondet other = GATEWAYS.oneOf()   // ordinary reads and ACKs use either
+    val lost = f.who == "recipient" and (if (f.closing) gatewayOf(r) else other).in(cut)
     all {
       not(health.get(r._3).in(Set("down", "silent"))),
       frames' = frames.exclude(Set(f)),
@@ -398,7 +413,8 @@ module slot_lifecycle {
       ackDay' = if (acks and not(r.in(ackDay.keys())))
         ackDay.put(r, { day: dayOf(now), hit: hit }) else ackDay,
       answered' = if (f.kind == "DEPOSIT") answered.union(Set(r)) else answered,
-      burnt' = if (lost and f.kind == "FETCH") burnt.union(Set(f)) else burnt, cut' = cut,
+      burnt' = if (lost and f.kind == "FETCH" and cut == GATEWAYS) burnt.union(Set(f)) else burnt,
+      cut' = cut, swapped' = swapped,
       opened' = opened, read' = read, seen' = seen, ackQ' = ackQ, got' = got,
       keepWalk, keepClock, keepSender,
     }
@@ -451,7 +467,7 @@ module slot_lifecycle {
     }
   }
   /// SW-089: the next closing FETCH of a day, saved before it leaves. None leaves
-  /// while the loss warning about a gateway is on.
+  /// while there is a loss warning about both gateways.
   action close = {
     nondet d = readable.oneOf()
     nondet ahead = Set(0, SKEW).oneOf()
@@ -567,6 +583,7 @@ module slot_lifecycle {
     nondet kept = tuples(0.to(MAX_N - 1), MAILBOXES).powerset().oneOf()
     nondet gaps = 0.to(MAX_N - 1).powerset().oneOf()   // more holes, sooner
     nondet some = 0.to(MAX_N - 1).powerset().oneOf()
+    nondet drawn = 0.to(MAX_N - 1).powerset().oneOf()  // SW-089: gateway of each replica
     nondet days = Set(2, 3).oneOf()
     nondet silent = Set(0, 1, 2, 3).oneOf()            // 2 and 3: neither
     val held = kept.exclude(LIARS).filter(k => not(k._1.in(gaps)))
@@ -588,7 +605,7 @@ module slot_lifecycle {
       seen' = mine.mapBy(_ => 2), got' = got.keys().mapBy(m => if (m.in(mine)) 1 else 0),
       ackQ' = all2.filter(r => r._2.in(mine)),
       spent' = spent, frames' = frames, replies' = replies, depQ' = depQ, e2e' = e2e,
-      ackDay' = ackDay, keepWalk, keepNetwork }
+      ackDay' = ackDay, keepWalk, cut' = cut, burnt' = burnt, swapped' = drawn }
   }
   /// The recipient reads and closes that day, with losses. The contact may still
   /// bring a replica it withheld.
@@ -692,13 +709,14 @@ module slot_lifecycle {
     0.to(MAX_N).exists(n => n + HOLES_IN_A_ROW <= h
       and 0.to(MAX_N).filter(k => n <= k and k < n + HOLES_IN_A_ROW).forall(k => isHole(d, k))),
   }))
-  /// SW-089, SW-085: an outage has no part in a day finished with blobs unread.
+  /// SW-089, SW-085: an outage of both gateways has no part in a day finished with
+  /// blobs unread.
   val outageKeepsDays = finished.forall(d => heldOn(d).subseteq(readOf(d))
     or not(burnt.exists(f => f.closing and f.at._1 == d)))
-  /// SW-089: without an outage a day to close is finished, or its next FETCH can
-  /// leave, or it waits for the 40 minutes of one that left. A silent mailbox stops
-  /// nothing. With holesArePassed, what the other one holds is then read.
-  val onlyOutagesPause = cut or slots.map(s => s._1).forall(d =>
+  /// SW-089: without an outage of both gateways a day to close is finished, or its next FETCH can
+  /// leave, or it waits for the 40 minutes of one that left. A silent mailbox or one
+  /// gateway stops nothing. With holesArePassed, what the other one holds is then read.
+  val onlyOutagesPause = cut == GATEWAYS or slots.map(s => s._1).forall(d =>
     (live((d, 0, 0)) and dayOver(d, 0)) implies {
       val w = walk(d, noBlob)
       or { w.done, w.next != Set() and not(paused),
@@ -789,6 +807,9 @@ module slot_lifecycle {
   /// blob of the other.
   val W_FinishedPastSilent = finished.forall(d => not(
     MAILBOXES.exists(m => health.get(m) == "silent") and readOf(d).exists(n => walkedIn(d, n))))
+  /// The same with one gateway that loses everything.
+  val W_FinishedPastGateway = finished.forall(d => not(
+    cut.size() == 1 and readOf(d).exists(n => walkedIn(d, n))))
   /// Both closing FETCHes leave, though the first brought the blob.
   val W_SecondAfterBlob = read.forall(s => not(walkedIn(s._1, s._2)))
   val W_SpentTokenOnFreeSlot = frames.forall(f => not(f.who == "contact"
@@ -848,7 +869,7 @@ module slot_lifecycle_small {
       S::outbox' = Map((1, 0) -> { msg: 0, blob: b, ok: Set(0), saved: true, hasty: false }),
       S::depQ' = Set(), S::nonces' = 1,
       S::opened' = Set(), S::read' = Set(), S::closings' = Map(),
-      S::cut' = false, S::sentOnce' = Set(), S::twice' = Set(),
+      S::cut' = Set(), S::swapped' = Set(), S::sentOnce' = Set(), S::twice' = Set(),
       S::noBlob' = Set(), S::burnt' = Set(),
       S::seen' = Map(), S::ackQ' = Set(), S::e2e' = Set(),
       S::got' = Map(0 -> 0),

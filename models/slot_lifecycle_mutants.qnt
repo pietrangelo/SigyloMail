@@ -252,12 +252,20 @@ module slot_mutant_opened_in_row {
     MUTANT = "opened_in_the_row").* from "./slot_lifecycle"
 }
 
-/// The walk goes on while the loss warning is on, and an outage uses up its only
+/// The walk goes on while both loss warnings are on, and an outage uses up its only
 /// reads.
 /// Must break outageKeepsDays.
 module slot_mutant_ignores_warning {
   import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
     MUTANT = "ignores_warning").* from "./slot_lifecycle"
+}
+
+/// A warning about one gateway pauses the closing reads of the whole client (an
+/// earlier text of SW-089): that gateway chooses when they leave.
+/// Must break onlyOutagesPause.
+module slot_mutant_pauses_on_one_gateway {
+  import slot_lifecycle(MSGS = 6, MAX_N = 6, SKEW = 240, LIARS = Set((0, 0)),
+    MUTANT = "pauses_on_one_gateway").* from "./slot_lifecycle"
 }
 
 /// A warning about one mailbox pauses the closing reads too (an earlier text of
