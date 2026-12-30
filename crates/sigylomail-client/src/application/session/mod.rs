@@ -29,7 +29,7 @@
 //!     let again = session.deposit_again();
 //!     drop(again);
 //!     let _ = session.new_day(today, store);
-//!     let _ = session.export();
+//!     let _ = session.reply_due();
 //! }
 //! ```
 //!
@@ -72,14 +72,22 @@
 //! }
 //! ```
 //!
-//! Nor saving the state from outside in the middle of an operation:
+//! Nor reading the state in the middle of an operation:
 //!
 //! ```compile_fail,E0502
 //! use sigylomail_client::session::*;
 //! fn two_at_once<S: SessionSuite>(session: &mut Session, suite: &S) {
 //!     let incoming = session.receive(suite, &[]);
-//!     let _ = session.export();
+//!     let _ = session.reply_due();
 //!     drop(incoming);
+//! }
+//! ```
+//!
+//! Nor copying it from outside at any time: every operation saves it.
+//!
+//! ```compile_fail,E0624
+//! fn copy(session: &sigylomail_client::session::Session) {
+//!     let _ = session.export();
 //! }
 //! ```
 //!
@@ -243,7 +251,7 @@ mod receiving;
 mod sending;
 
 #[cfg(test)]
-mod fakes;
+pub(crate) mod fakes;
 #[cfg(test)]
 mod tests;
 

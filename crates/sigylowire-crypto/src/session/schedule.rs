@@ -10,7 +10,7 @@ use sigylomail_client::session::{
 use zeroize::Zeroizing;
 
 use super::ClientSuite;
-use crate::halves;
+use crate::{halves, secret_from};
 
 const TRANSCRIPT: &[u8] = b"SigyloWire/1/e2e/transcript";
 const HANDSHAKE: &[u8] = b"SigyloWire/1/e2e/handshake";
@@ -34,7 +34,7 @@ impl SessionKeySchedule for ClientSuite {
     ) -> Result<(RootKey, FlowSeed), SuiteFailure> {
         let HandshakeSecrets { identity_prekey, ephemeral_identity, ephemeral_prekey, kem } =
             secrets;
-        let hs = extract(
+        let (_, hs) = extract(
             oob.as_bytes(),
             &[
                 HANDSHAKE,
@@ -55,7 +55,7 @@ impl SessionKeySchedule for ClientSuite {
         context: &RootContext<'_>,
     ) -> Result<(RootKey, ChainKey), SuiteFailure> {
         let salt = root.as_bytes();
-        let prk = match secrets {
+        let (_, prk) = match secrets {
             RootSecrets::Classical(dh) => extract(salt, &[dh.as_bytes()]),
             RootSecrets::Hybrid(dh, kem) => extract(salt, &[dh.as_bytes(), kem.as_bytes()]),
         };
@@ -96,28 +96,27 @@ impl SessionKeySchedule for ClientSuite {
     }
 }
 
-fn hash(parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn hash(parts: &[&[u8]]) -> [u8; 32] {
     let mut hash = Sha256::new();
     parts.iter().for_each(|part| hash.update(part));
     hash.finalize().into()
 }
 
 /// HKDF-Extract over the concatenation of `ikm`, which is never put together in
-/// memory. The key that comes out stays inside the state that expands it.
-fn extract(salt: &[u8; 32], ikm: &[&[u8]]) -> Hkdf<Sha256> {
+/// memory. Returns the key and the state that expands it.
+pub(crate) fn extract(salt: &[u8], ikm: &[&[u8]]) -> (Zeroizing<[u8; 32]>, Hkdf<Sha256>) {
     let mut hkdf = HkdfExtract::<Sha256>::new(Some(salt));
     ikm.iter().for_each(|part| hkdf.input_ikm(part));
     let (prk, hkdf) = hkdf.finalize();
-    drop(Zeroizing::new(prk));
-    hkdf
+    (secret_from(prk), hkdf)
 }
 
 /// The state that expands a key which is already pseudorandom.
-fn keyed(key: &[u8; 32]) -> Result<Hkdf<Sha256>, SuiteFailure> {
+pub(crate) fn keyed(key: &[u8; 32]) -> Result<Hkdf<Sha256>, SuiteFailure> {
     Hkdf::from_prk(key).map_err(|_| SuiteFailure)
 }
 
-fn expand<const N: usize>(
+pub(crate) fn expand<const N: usize>(
     hkdf: &Hkdf<Sha256>,
     info: &[&[u8]],
 ) -> Result<Zeroizing<[u8; N]>, SuiteFailure> {

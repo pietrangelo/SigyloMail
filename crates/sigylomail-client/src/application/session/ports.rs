@@ -213,8 +213,8 @@ pub struct Change<'a> {
 /// The rest of a transaction, by the operation that caused it.
 pub enum Effect<'a> {
     /// The replier's reply. Close the envelope in its blobs and save them, save
-    /// the roots of the flows, delete `ReplierKeys` and `oob_secret` (SW-112,
-    /// SW-142).
+    /// the roots of the flows, delete the record of the replier with its keys
+    /// (SW-112). The record of its card stays (SW-142).
     Replied {
         /// Envelope 0 of step 0.
         envelope: &'a Envelope,
@@ -243,7 +243,8 @@ pub enum Effect<'a> {
         /// The same bytes as the first time.
         envelope: &'a Envelope,
     },
-    /// Save the plaintext and queue the ACK_DELETE (SW-122).
+    /// Save the plaintext and queue the ACK_DELETE (SW-122). At the replier, the first
+    /// one deletes the record of the card (SW-142).
     Received {
         /// The message.
         plaintext: &'a Plaintext,

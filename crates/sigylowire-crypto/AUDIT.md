@@ -1,6 +1,6 @@
 # Audit checklist: `sigylowire-crypto`
 
-Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3, §6.5 and §13, and [RFC 0003](../../rfcs/0003-e2e-session.md) for the end-to-end session. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
+Reference: [RFC 0001](../../rfcs/0001-sigylowire-v0.1.md), §6.2, §6.3, §6.5, §7.2 and §13, and [RFC 0003](../../rfcs/0003-e2e-session.md) for the end-to-end session. This is an internal review: tests and code were written by different agents, both internal to the project. **It is not an independent audit.**
 
 No primitive is written here. The composition is ours, though, and of the cryptographic libraries used, only `chacha20` has a known audit, from 2020 and on an earlier version. **Before any real use, a review by an external cryptographer is needed, on this crate and on the libraries, starting with `x-wing`, `ml-kem` and `lioness-rs`.**
 
@@ -53,6 +53,18 @@ The state machine is in `sigylomail-client`, with [its own checklist](../sigylom
 | 👁 | The tag is verified with `verify` of `hmac`, which compares in constant time, before decrypting | `session/cipher.rs` |
 | 👁 | Every error of `hkdf` and `chacha20` becomes `SuiteFailure`: no key of zeros and no text in clear | `session/schedule.rs`, `session/cipher.rs` |
 
+## Invitation
+
+The rules are in `sigylomail-client`. Here is only the port `InvitationSchedule`, for `ClientSuite`.
+
+| | Point | Where |
+|---|---|---|
+| ✅ | Labels, order and lengths of the digests and derivations are those of RFC 0001, §7.2, checked against an implementation in Python written from the text | `tests/invitation_vectors.rs` |
+| ✅ | The checksum of a card depends on the `auth_hash` of its invitation (SW-141) | `a_card_does_not_pass_for_another_invitation` |
+| ✅ | With real cryptography, in both modes, an invitation leads both sides to the same session and the same safety code | `an_invitation_leads_both_sides_to_the_same_session_in_both_modes` |
+| ✅ | In person, whoever has only the code opens no session, not even with the public keys of the card (SW-141) | `in_person_whoever_has_only_the_code_opens_no_session` |
+| 👁 | An error of `hkdf` becomes `SuiteFailure`: no safety code from bytes that were not derived | `invitation.rs` |
+
 ## Memory
 
 | | Point | Where |
@@ -88,7 +100,7 @@ cargo test --release -p sigylowire-crypto --test timing -- --ignored --nocapture
 
 ## Limits to know
 
-- **The cryptography is that of the layers of requests and responses and of the end-to-end session.** Signatures, credentials and the encryption of the blobs are not there.
+- **The cryptography is that of the layers of requests and responses, of the invitation and of the end-to-end session.** Signatures, credentials and the encryption of the blobs are not there.
 - **X-Wing is still a draft.** If the final version changes, the suite changes, and with it the format.
 - **A library that fails stops the operation** with `SuiteFailure`, without saying which one. That the operation stops is verified with a fake suite in `sigylowire-mix`. With the real libraries, a test makes HKDF fail (`an_expansion_beyond_the_limit_of_hkdf_is_a_failure`), but not `lioness-rs`: there the error conversion has only been read.
 - **The random generator is trusted.** The caller provides it: if it repeats itself, the secrets of two frames coincide.

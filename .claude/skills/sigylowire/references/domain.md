@@ -36,8 +36,14 @@ If a row names several crates, the first is the owner; the others implement or u
 | `Edge` | Node that acts as both gateway and mailbox | a request enters through an operator different from the mailbox's one (SW-013) | `sigylowire-node` |
 | Flow | Sequence of slots in a single direction between two contacts | never visible on the network | `sigylomail-client` |
 | Dummy flow | Flow that the client writes and reads by itself | to the mailbox it is identical to a real one, deletions included (SW-082) | `sigylomail-client` |
+| `Invitation` | What the inviter delivers out of band, as a QR code or a link: mode, expiry day, secret `inv` and `auth_hash` | single-use; the mode never changes (SW-139); whoever has it can reply, so `Debug` never shows it | `sigylomail-client` |
+| `SafetyCode` | The 60 digits that two contacts compare | derived from the `transcript_hash`, never from the identity keys alone (SW-133); not a secret | `sigylomail-client` |
 | `ReplyCard` | QR code with which the replier answers an in-person invitation: secret `conf` and hash of the replier's keys | one per invitation, never on the network; `conf` never enters a backup (SW-140, SW-142) | `sigylomail-client` |
 | `PendingContact` | Contact from a remote invitation, safety code not yet confirmed | has no operation for writing; mail received is held; becomes a `Contact` only through the user's confirmation, or is closed (SW-143, SW-144) | `sigylomail-client` |
+| Held content | Mail received by a `PendingContact` | neither shown nor announced nor confirmed to the sender; delivered in the transaction of the confirmation, or deleted unread (SW-143, SW-144) | `sigylomail-client` |
+| `Content` | What one envelope carries: kind, `msg_id`, confirmations, data | one encoding, in which every unused byte is zero; anything else is dropped (RFC 0001, §9.3) | `sigylomail-client` |
+| `Disposition` | What the store does with a received message: `Deliver`, `Hold`, `Protocol` or `Drop` | decided by the domain, from the content and the status of the contact; the store only leaves out the duplicates (SW-119); the ACK_DELETE does not depend on it (SW-061) | `sigylomail-client` |
+| `ContactStore` | Port for one transaction of one contact, its session included | everything is saved, or nothing | port in `sigylomail-client`, over the encrypted store still to be written |
 | `Contact` | Person one can write to, with a single E2E session | born only from an in-person invitation or from a confirmed `PendingContact`; a new session never inherits the confirmation (SW-135) | `sigylomail-client` |
 
 ## Commands

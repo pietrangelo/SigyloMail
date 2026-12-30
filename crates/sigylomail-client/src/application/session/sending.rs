@@ -1,9 +1,9 @@
 //! How a message is encrypted (RFC 0003, §4, §5 and §8).
 
 use rand_core::CryptoRng;
-use zeroize::Zeroizing;
 
 use super::ports::{RootContext, RootSecrets, SessionSuite};
+use crate::application::draw;
 use crate::core::session::{
     envelope::{Envelope, Head, StepHead},
     outcome::{SendError, SuiteFailure},
@@ -134,9 +134,7 @@ fn seal<S: SessionSuite>(
     rng: &mut impl CryptoRng,
 ) -> Result<(ChainKey, Envelope), SuiteFailure> {
     let (chain, key) = suite.chain(chain)?;
-    let mut rnd = Zeroizing::new([0; 32]);
-    rng.fill_bytes(rnd.as_mut_slice());
-    let fresh = suite.fresh(&key, &FreshRandom::new(rnd), plaintext)?;
+    let fresh = suite.fresh(&key, &FreshRandom::new(draw(rng)), plaintext)?;
     let keys = suite.envelope_keys(key, &fresh)?;
     let head = Head { of_step, n, fresh };
     let (ciphertext, tag) = suite.seal(keys, th, &head.encode(), plaintext)?;

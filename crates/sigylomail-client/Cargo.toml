@@ -1,6 +1,6 @@
 [package]
 name = "sigylomail-client"
-description = "SigyloMail client domain. For now only the end-to-end session: handshake and hybrid ratchet. No I/O, no cryptographic primitives."
+description = "SigyloMail client domain. For now the invitation, up to the session it opens, and the end-to-end session: handshake and hybrid ratchet. No I/O, no cryptographic primitives."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ workspace = true
 sigylowire-core = { version = "0.1.0", path = "../sigylowire-core" }
 # The caller's random generator, as a trait. No generator is included.
 rand_core = "0.10.1"
-# Constant-time comparisons of step digests.
+# Constant-time comparisons of digests and of what an invitation carries.
 subtle = { version = "2.6.1", default-features = false }
 # Typed errors without hand-written boilerplate.
 thiserror = "2.0.27"

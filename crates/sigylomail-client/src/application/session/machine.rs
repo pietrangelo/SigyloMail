@@ -184,8 +184,7 @@ impl Session {
     }
 
     /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
+    pub(crate) fn export(&self) -> Record {
         self.state.save()
     }
 

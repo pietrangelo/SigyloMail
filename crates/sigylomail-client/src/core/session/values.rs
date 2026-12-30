@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::{
@@ -10,9 +9,10 @@ use super::{
     layout::{KEM_CIPHERTEXT_LEN, KEM_FIELD_LEN, KEM_PUBLIC_LEN, KEM_SEED_LEN, PLAINTEXT_LEN},
 };
 
-/// A copy that somebody asked for by name. It is private to this crate: only a
-/// session makes one, to work on a candidate state and leave itself unchanged
-/// (SW-121). Outside, secrets have no copies.
+/// A copy that somebody asked for by name. It is private to this crate: a session
+/// makes one to work on a candidate state and leave itself unchanged (SW-121), and a
+/// replier one of its keys, to have them back if the handshake fails. Outside, secrets
+/// have no copies.
 pub trait Duplicate {
     /// The copy.
     fn duplicate(&self) -> Self;
@@ -69,6 +69,20 @@ macro_rules! secret {
         }
     };
 }
+
+/// Declares that two values of a type are compared in constant time.
+macro_rules! compared {
+    ($($name:ident),*) => {
+        $(impl $name {
+            /// Whether the two are the same, in constant time.
+            pub(crate) fn matches(&self, other: &Self) -> bool {
+                ::subtle::ConstantTimeEq::ct_eq(&self.0[..], &other.0[..]).into()
+            }
+        })*
+    };
+}
+
+pub(crate) use {compared, public, secret};
 
 public!(
     /// X25519 public key.
@@ -209,12 +223,7 @@ macro_rules! duplicate {
 
 duplicate!(DhSecret, KemSeed, RootKey, ChainKey, MessageKey, StepDigest);
 
-impl StepDigest {
-    /// Whether the two steps are the same one, in constant time.
-    pub fn matches(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
-    }
-}
+compared!(StepDigest, AuthHash);
 
 impl KemField {
     /// The field of step 0: `IK_B | EK_B | ct_0`.
