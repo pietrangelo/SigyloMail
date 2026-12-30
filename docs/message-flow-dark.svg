@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 680" width="960" height="680" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+  <title id="title">How a message travels through SigyloWire (specified design)</title>
+  <desc id="desc">Three rows. 1: the sender’s client sends a DEPOSIT request through its gateway and three mixes, L1, L2 and L3, to the mailbox. 2: the recipient’s client sends a FETCH request through its own gateway and three mixes to the same mailbox. 3: the response returns through mixes L1, L2 and L3 and the recipient’s gateway to the recipient’s client. The mailbox never pushes.</desc>
+  <style>
+    .t{fill:#f0f6fc}
+    .m{fill:#a9b3be}
+    .warn{fill:#f0b65a}
+    .l{stroke:#a9b3be;stroke-width:2;fill:none}
+    .back{stroke-dasharray:7 4}
+    .head{fill:#a9b3be}
+    .panel{fill:#151b23;stroke:#3d444d}
+    .rule{stroke:#3d444d}
+    .client{fill:#0c2d4d;stroke:#79c0ff;stroke-width:2}
+    .client-t{fill:#79c0ff}
+    .gateway{fill:#3d2600;stroke:#f0b65a;stroke-width:2}
+    .gateway-t{fill:#f0b65a}
+    .mix{fill:#2d1c4d;stroke:#d2a8ff;stroke-width:2}
+    .mix-t{fill:#d2a8ff}
+    .mailbox{fill:#0f3320;stroke:#6fdd8b;stroke-width:2}
+    .mailbox-t{fill:#6fdd8b}
+  </style>
+  <text class="t" x="16" y="28" font-size="20" font-weight="700">How a message travels</text>
+  <text class="warn" x="16" y="52" font-size="15" font-weight="600">Specified design, not a running system: the code builds and opens frames, but no node runs yet.</text>
+  <text class="t" x="380" y="100" font-size="15" font-weight="600">1. Request: DEPOSIT the encrypted message</text>
+  <text class="t" x="380" y="210" font-size="15" font-weight="600">2. Request: FETCH, asked by the recipient</text>
+  <text class="t" x="380" y="314" font-size="15" font-weight="600">3. Response to the FETCH, through its SURB</text>
+  <rect class="client" x="16" y="112" width="132" height="54" rx="8"/>
+  <text class="client-t" x="82.0" y="134.5" font-size="16" font-weight="600" text-anchor="middle">Client</text>
+  <text class="t" x="82.0" y="154.5" font-size="15" text-anchor="middle">sender</text>
+  <rect class="gateway" x="196" y="112" width="136" height="54" rx="8"/>
+  <text class="gateway-t" x="264.0" y="134.5" font-size="16" font-weight="600" text-anchor="middle">Gateway</text>
+  <text class="t" x="264.0" y="154.5" font-size="15" text-anchor="middle">sender’s edge</text>
+  <rect class="client" x="16" y="222" width="132" height="158" rx="8"/>
+  <text class="client-t" x="82.0" y="296.5" font-size="16" font-weight="600" text-anchor="middle">Client</text>
+  <text class="t" x="82.0" y="316.5" font-size="15" text-anchor="middle">recipient</text>
+  <rect class="gateway" x="196" y="222" width="136" height="158" rx="8"/>
+  <text class="gateway-t" x="264.0" y="296.5" font-size="16" font-weight="600" text-anchor="middle">Gateway</text>
+  <text class="t" x="264.0" y="316.5" font-size="15" text-anchor="middle">recipient’s edge</text>
+  <rect class="mailbox" x="818" y="112" width="126" height="268" rx="8"/>
+  <text class="mailbox-t" x="881.0" y="181.5" font-size="16" font-weight="600" text-anchor="middle">Mailbox</text>
+  <text class="t" x="881.0" y="201.5" font-size="15" text-anchor="middle">another edge</text>
+  <text class="t" x="881.0" y="221.5" font-size="15" text-anchor="middle"></text>
+  <text class="t" x="881.0" y="241.5" font-size="15" text-anchor="middle">keeps the</text>
+  <text class="t" x="881.0" y="261.5" font-size="15" text-anchor="middle">blob until it</text>
+  <text class="t" x="881.0" y="281.5" font-size="15" text-anchor="middle">is asked for:</text>
+  <text class="t" x="881.0" y="301.5" font-size="15" text-anchor="middle">it never</text>
+  <text class="t" x="881.0" y="321.5" font-size="15" text-anchor="middle">pushes</text>
+  <rect class="mix" x="380" y="112" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="429.0" y="144.5" font-size="16" font-weight="600" text-anchor="middle">Mix L1</text>
+  <rect class="mix" x="526" y="112" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="575.0" y="144.5" font-size="16" font-weight="600" text-anchor="middle">Mix L2</text>
+  <rect class="mix" x="672" y="112" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="721.0" y="144.5" font-size="16" font-weight="600" text-anchor="middle">Mix L3</text>
+  <path class="l" d="M149 139.0H186"/>
+  <path class="head" d="M195 139.0l-11 -6v12z"/>
+  <path class="l" d="M333 139.0H370"/>
+  <path class="head" d="M379 139.0l-11 -6v12z"/>
+  <path class="l" d="M479 139.0H516"/>
+  <path class="head" d="M525 139.0l-11 -6v12z"/>
+  <path class="l" d="M625 139.0H662"/>
+  <path class="head" d="M671 139.0l-11 -6v12z"/>
+  <path class="l" d="M771 139.0H808"/>
+  <path class="head" d="M817 139.0l-11 -6v12z"/>
+  <rect class="mix" x="380" y="222" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="429.0" y="254.5" font-size="16" font-weight="600" text-anchor="middle">Mix L1</text>
+  <rect class="mix" x="526" y="222" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="575.0" y="254.5" font-size="16" font-weight="600" text-anchor="middle">Mix L2</text>
+  <rect class="mix" x="672" y="222" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="721.0" y="254.5" font-size="16" font-weight="600" text-anchor="middle">Mix L3</text>
+  <path class="l" d="M149 249.0H186"/>
+  <path class="head" d="M195 249.0l-11 -6v12z"/>
+  <path class="l" d="M333 249.0H370"/>
+  <path class="head" d="M379 249.0l-11 -6v12z"/>
+  <path class="l" d="M479 249.0H516"/>
+  <path class="head" d="M525 249.0l-11 -6v12z"/>
+  <path class="l" d="M625 249.0H662"/>
+  <path class="head" d="M671 249.0l-11 -6v12z"/>
+  <path class="l" d="M771 249.0H808"/>
+  <path class="head" d="M817 249.0l-11 -6v12z"/>
+  <rect class="mix" x="380" y="326" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="429.0" y="358.5" font-size="16" font-weight="600" text-anchor="middle">Mix L3</text>
+  <rect class="mix" x="526" y="326" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="575.0" y="358.5" font-size="16" font-weight="600" text-anchor="middle">Mix L2</text>
+  <rect class="mix" x="672" y="326" width="98" height="54" rx="8"/>
+  <text class="mix-t" x="721.0" y="358.5" font-size="16" font-weight="600" text-anchor="middle">Mix L1</text>
+  <path class="l back" d="M195 353.0H158"/>
+  <path class="head" d="M149 353.0l11 -6v12z"/>
+  <path class="l back" d="M379 353.0H342"/>
+  <path class="head" d="M333 353.0l11 -6v12z"/>
+  <path class="l back" d="M525 353.0H488"/>
+  <path class="head" d="M479 353.0l11 -6v12z"/>
+  <path class="l back" d="M671 353.0H634"/>
+  <path class="head" d="M625 353.0l11 -6v12z"/>
+  <path class="l back" d="M817 353.0H780"/>
+  <path class="head" d="M771 353.0l11 -6v12z"/>
+  <path class="l" d="M380 408h36"/>
+  <text class="m" x="424" y="413" font-size="15">request</text>
+  <path class="l back" d="M526 408h36"/>
+  <text class="m" x="570" y="413" font-size="15">response by return path (SURB)</text>
+  <rect class="panel" x="16" y="436" width="928" height="228" rx="8"/>
+  <text class="t" x="32" y="463" font-size="15" font-weight="600">Each role alone</text>
+  <text class="t" x="196" y="463" font-size="15" font-weight="600">sees</text>
+  <text class="t" x="560" y="463" font-size="15" font-weight="600">does not see</text>
+  <path class="rule" d="M32 474H928"/>
+  <rect class="client" x="33" y="489" width="16" height="16" rx="4"/>
+  <text class="client-t" x="60" y="502.5" font-size="16" font-weight="600">Client</text>
+  <text class="t" x="196" y="493" font-size="15">Its own contacts, routes and messages:</text>
+  <text class="t" x="196" y="512" font-size="15">it is the only role that knows the contacts</text>
+  <text class="t" x="560" y="493" font-size="15">What the nodes do</text>
+  <text class="t" x="560" y="512" font-size="15">with its frames</text>
+  <path class="rule" d="M32 521H928"/>
+  <rect class="gateway" x="33" y="536" width="16" height="16" rx="4"/>
+  <text class="gateway-t" x="60" y="549.5" font-size="16" font-weight="600">Gateway</text>
+  <text class="t" x="196" y="540" font-size="15">The client’s IP address, when it is online,</text>
+  <text class="t" x="196" y="559" font-size="15">the neighbouring mix of each frame</text>
+  <text class="t" x="560" y="540" font-size="15">The command, the slot,</text>
+  <text class="t" x="560" y="559" font-size="15">the contacts</text>
+  <path class="rule" d="M32 568H928"/>
+  <rect class="mix" x="33" y="583" width="16" height="16" rx="4"/>
+  <text class="mix-t" x="60" y="596.5" font-size="16" font-weight="600">Mix</text>
+  <text class="t" x="196" y="587" font-size="15">The previous and the next node, how long</text>
+  <text class="t" x="196" y="606" font-size="15">to hold the frame, its epoch</text>
+  <text class="t" x="560" y="587" font-size="15">The client’s IP address, the command,</text>
+  <text class="t" x="560" y="606" font-size="15">the slot, the content</text>
+  <path class="rule" d="M32 615H928"/>
+  <rect class="mailbox" x="33" y="630" width="16" height="16" rx="4"/>
+  <text class="mailbox-t" x="60" y="643.5" font-size="16" font-weight="600">Mailbox</text>
+  <text class="t" x="196" y="634" font-size="15">The command, the slot, the encrypted blob,</text>
+  <text class="t" x="196" y="653" font-size="15">arrival times, repeated reads of a slot</text>
+  <text class="t" x="560" y="634" font-size="15">Clients’ IP addresses, identities,</text>
+  <text class="t" x="560" y="653" font-size="15">the content of the blob</text>
+</svg>
