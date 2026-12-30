@@ -22,7 +22,7 @@ This document says how the Rust code is divided and why. It may also help those 
 
 ## 2. Structure
 
-The shape is called *Rosette* and comes from [Sigylo](https://github.com/pietrangelo/Sigylo): domains at the centre, adapters around them, shells that only connect. The full rules are in [`rosette.md`](../.claude/skills/sigylowire/references/rosette.md) and in CI they are checked by [`architecture-guard`](../tools/architecture-guard/src/lib.rs).
+The shape is called *Rosette* and comes from [Sigylo](https://github.com/pietrangelo/Sigylo): domains at the centre, adapters around them, shells that only connect. The enforced rules, and what the check does not see, are described at the top of [`architecture-guard`](../tools/architecture-guard/src/lib.rs), which checks them in CI.
 
 ```mermaid
 flowchart TB
@@ -69,6 +69,8 @@ The arrow goes from what depends to what it depends on. For readability, the dir
 Only `runtime` is asynchronous. `testkit` is a separate crate and not a Cargo feature: a feature can be activated by unification in production too, and would bring a predictable random generator with it.
 
 Only four libraries enter the domain: `thiserror`, `subtle`, `zeroize` and the traits of `rand_core`. They do no I/O and contain no primitives.
+
+Labels such as "trap D01" in the comments of the crates are internal; the public reference is the `SW-nnn` requirement of RFC 0001.
 
 Three boundaries deserve attention.
 
@@ -139,7 +141,7 @@ let opened = replies.open(now, &deliver_frame);                        // client
 
 That the first hop of the SURB is an L1 mix must be checked by the node, which has the epoch document.
 
-`KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, where `rosette.md` already places it, when `mailbox` also has to derive slots.
+`KeyDerivation` is in `mix` because today it is the only one that uses it. It will move to `core`, its intended place, when `mailbox` also has to derive slots.
 
 ## 6. Planned traits
 

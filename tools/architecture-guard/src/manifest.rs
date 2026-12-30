@@ -22,9 +22,8 @@ pub enum Role {
     Tool,
 }
 
-/// The crates of the project and their roles, as in the table of
-/// `.claude/skills/sigylowire/references/rosette.md`. A role that a manifest could
-/// choose for itself would switch off every rule of the role it leaves.
+/// The crates of the project and their roles. A role that a manifest could choose
+/// for itself would switch off every rule of the role it leaves.
 const CRATES: &[(&str, Role)] = &[
     ("sigylowire-core", Role::Domain),
     ("sigylowire-mix", Role::Domain),
@@ -114,8 +113,9 @@ pub(crate) fn check_known_role(file: &Path, text: &str, declared: Role) -> Optio
         None => (
             Rule::UnknownCrate,
             format!(
-                "add `{name}` to the table in .claude/skills/sigylowire/references/rosette.md \
-                 and to CRATES in tools/architecture-guard/src/manifest.rs"
+                "add `{name}` and its role to CRATES in \
+                 tools/architecture-guard/src/manifest.rs (the maintainer keeps the same \
+                 table in the project instructions)"
             ),
         ),
     };

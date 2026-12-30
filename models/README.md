@@ -1,6 +1,6 @@
 # Models (Quint)
 
-Models of the flows whose correctness depends on the order of events, written in [Quint](https://quint-lang.org). This page owns everything about models. The decision to write one is step 2 of [`sigylowire-slice`](../.claude/skills/sigylowire-slice/SKILL.md).
+Models of the flows whose correctness depends on the order of events, written in [Quint](https://quint-lang.org). This page owns everything about models. The decision to write one comes before the first test, and only for a flow of this kind.
 
 ## What a model tells us
 
@@ -79,8 +79,8 @@ Without `--verify`, `check.sh` checks only the names in `verify` and `trace` lin
 1. **Decisions, not bytes.** Model who does what and when. Leave out formats and sizes.
 2. **The header** says what is modelled, what is left out and what the model cannot show.
 3. **One action, one atomic step** of the real node or client. Crashes and other actors can then come between any two steps.
-4. **Real names and values.** Use the terms of the [glossary](../.claude/skills/sigylowire/references/domain.md). Constants have the value of the RFC and, where it exists, the name used in the `layout` module.
-5. **Every property cites its rule:** an `SW-nnn` requirement, a section or a [trap](../.claude/skills/sigylowire/references/traps.md).
+4. **Real names and values.** Use the terms of the RFC and of the code. Constants have the value of the RFC and, where it exists, the name used in the `layout` module.
+5. **Every property cites its rule:** an `SW-nnn` requirement, a section or an internal trap label, such as M01.
 6. **Every property can fail.** It has a mutant, and the mutant is a bug that someone could really write.
 7. **Every property is exercised.** Its scenario has a `reach` line, so it does not hold only because nothing happened.
 8. **Never weaken a property to make it pass.** If you must narrow it, say why and add a `limit` line where the wider version fails.
@@ -95,7 +95,7 @@ A property that fails is a finding about the RFC, the code or the model itself.
 
 1. **Trace.** The author writes the shortest sequence of steps in plain words and names the sentence or function at fault. The status is "hypothesis". The plan gets a `limit` line with a comment, so that the finding stays visible.
 2. **Verification.** An agent that is not the author follows the trace on the RFC or on the code. If the model is wrong, the model is corrected.
-3. **Change.** A confirmed finding changes the RFC. If the code is wrong instead, it becomes a failing test, as in [`sigylowire-slice`](../.claude/skills/sigylowire-slice/SKILL.md).
+3. **Change.** A confirmed finding changes the RFC. If the code is wrong instead, it becomes a failing test before the fix.
 4. **Closure.** The model follows the new text and the `limit` line becomes `holds`, with a mutant that brings the old behaviour back.
 
 A `limit` that we decide to accept stays in the plan, and the RFC declares it. The checker keeps both kinds honest: when the property stops failing, the `limit` line fails.

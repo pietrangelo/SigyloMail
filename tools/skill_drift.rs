@@ -1,18 +1,21 @@
-//! Anti-drift: AGENTS.md and `.claude/skills/` stay short, navigable and consistent.
+//! Anti-drift: the project instructions and `.claude/skills/` stay short, navigable and
+//! consistent. Both are encrypted in git: here they are read in clear.
 //! Only `std`: run it with `sh tools/check-skills.sh`, from the repository root.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const INSTRUCTIONS: &str = ".claude/private/CLAUDE.md";
 const SKILLS: &str = ".claude/skills";
 const TRAPS: &str = ".claude/skills/sigylowire/references/traps.md";
 /// Documents that define `SW-nnn` requirements.
 const SPECS: [&str; 2] = ["rfcs/0001-sigylowire-v0.1.md", "rfcs/0003-e2e-session.md"];
 
 /// Limit in bytes. Out of space? Cut or move to `references/`, do not raise the limit.
+/// The session hook stops passing the instructions on by itself above 9000 bytes.
 fn budget(page: &Path) -> usize {
-    if page.ends_with("SKILL.md") || page.ends_with("AGENTS.md") {
+    if page.ends_with("SKILL.md") || page == Path::new(INSTRUCTIONS) {
         8 * 1024
     } else {
         16 * 1024
@@ -38,7 +41,7 @@ fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
 
 fn pages() -> Vec<PathBuf> {
     let mut pages = files(Path::new(SKILLS), "md");
-    pages.push("AGENTS.md".into());
+    pages.push(INSTRUCTIONS.into());
     pages
 }
 
@@ -148,12 +151,17 @@ fn every_relative_link_leads_somewhere() {
 }
 
 #[test]
-fn agents_md_routes_to_every_skill() {
-    let agents = read(Path::new("AGENTS.md"));
+fn the_instructions_route_to_every_skill() {
+    let page = Path::new(INSTRUCTIONS);
+    let text = read(page);
+    let routes: Vec<PathBuf> = links(&text)
+        .iter()
+        .filter_map(|l| page.parent().unwrap().join(l).canonicalize().ok())
+        .collect();
     for dir in skill_dirs() {
         let skill = dir.join("SKILL.md");
         assert!(
-            links(&agents).iter().any(|l| Path::new(l) == skill),
+            routes.contains(&skill.canonicalize().unwrap()),
             "missing {}",
             skill.display()
         );

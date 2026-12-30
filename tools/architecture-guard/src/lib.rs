@@ -3,8 +3,8 @@
 //! Each bounded context is a pure **domain** crate with two rings, `core` (values
 //! and deterministic rules) inside `application` (use cases and ports). Whatever
 //! touches the world lives in separate **adapters** crates, and **shells** only
-//! wire. The rules are in `.claude/skills/sigylowire/references/rosette.md`; this
-//! tool fails when the code drifts from them.
+//! wire. The rules it enforces are the variants of [`Rule`]; this tool fails when
+//! the code drifts from them.
 //!
 //! Every workspace member declares its role:
 //!
@@ -16,8 +16,8 @@
 //! A crate excluded from the workspace is checked too, and may only be a shell or
 //! a tool.
 //!
-//! The role must also be the one the page gives the crate: the table is repeated in
-//! `CRATES`, in `src/manifest.rs`.
+//! The role must also be the one the project gives the crate, in the table `CRATES`
+//! of `src/manifest.rs`.
 //!
 //! # What it does not see
 //!
@@ -41,8 +41,8 @@
 //!   opens `OsRng` to the domains too. From `rand_core` 0.10 it no longer exists.
 //! - Crates on disk that nobody lists are looked for only under `crates/` and
 //!   `tools/`, and not inside an excluded crate.
-//! - The roles in `CRATES` are those of the page only as long as whoever changes
-//!   one changes the other.
+//! - Whether a role in `CRATES` is the right one: whoever changes the table decides
+//!   it, and the review has to notice.
 //!
 //! # Origin
 //!
@@ -73,9 +73,9 @@ pub const DOMAIN_ALLOWED_DEPENDENCIES: &[&str] = &["zeroize", "thiserror", "subt
 pub enum Rule {
     /// A member without a known `[package.metadata.rosette] role`.
     UndeclaredRole,
-    /// A crate that declares another role than the page gives it.
+    /// A crate that declares another role than the one in `CRATES`.
     RoleMismatch,
-    /// A crate that the page of the rosette does not name.
+    /// A crate that `CRATES` does not name.
     UnknownCrate,
     /// A domain depends on something outside the allow-list.
     DomainDependency,

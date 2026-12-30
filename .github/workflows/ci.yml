@@ -81,6 +81,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Neither step proves who sealed a file: that takes the key, which is not here.
+      - name: Protected files start with the encryption header
+        run: .claude/cc/cc check
+      - name: No agent instructions in clear outside the pinned stub
+        run: bash tools/cc-guard.sh
+      - name: Adversary tests of cc (checkout, merge and commit) and of the checks
+        run: bash tools/cc-test.sh
+      # There is no key here, on purpose: on encrypted skills this step says that it did not check them.
       - name: Structure, links and examples
         if: hashFiles('tools/check-skills.sh') != ''
         run: sh tools/check-skills.sh
