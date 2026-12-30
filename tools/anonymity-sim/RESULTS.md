@@ -1,5 +1,22 @@
 # Anonymity simulator: first results (SW-002, partial)
 
+## Update 2026-12-30 (2): mailboxes cannot group a flow's slots; the realistic leak is small
+
+**Can colluding mailboxes group the slots of one flow-day?** New linkage `chain` (`--linkage chain`): the coalition of all mailboxes links a slot to the one whose first OK came just before its first read, with window and lookahead tuned on a separate simulated world. Measured in Rust and in the independent NumPy implementation: precision about 1e-4 at 50 clients (0 correct links of 12,104 in one Rust day), every chain mixes flows. The reader returns to a flow about 21 minutes after an opening, and meanwhile the mailboxes see about a thousand other first reads. Chain units give an advantage of 0.01 ± 0.03, below plain slots. So the flow-day results above are a pessimistic oracle, not a reachable attack by this route.
+
+**Realistic case: slot linkage.** NumPy reference, 24 worlds per row, 50 clients, 30 days, all edges, advantage after 30 days (Δ = difference from current, Welch 95%):
+
+| Profile | Always online | Δ | Half offline | Δ | Median latency online / offline |
+|---|---|---|---|---|---|
+| current (480 / 2160, 32 flows, 60 s) | 0.066 ± 0.021 | | 0.111 ± 0.016 | | 33 min / 8.0 h |
+| half (240 / 1080, 16, 150 s) | 0.060 | -0.007 ± 0.027 | 0.159 | **+0.047 ± 0.020** | 49 min / 9.0 h |
+| third (160 / 720, 16, 180 s) | 0.044 | -0.022 ± 0.029 | 0.179 | **+0.067 ± 0.021** | 70 min / 10.8 h |
+| combo (480 / 960, 16, 150 s) | 0.048 | -0.018 ± 0.026 | 0.199 | **+0.087 ± 0.023** | 62 min / 12.2 h |
+
+Rust, 6 worlds, current, slot: 0.063 [0.03, 0.09]; nulls within ±0.02.
+
+Conclusion for the owner's question: in the realistic case today's profile leaks little (advantage about 0.07, 0.11 for users online half of the time, 50 users, 30 days). Lighter profiles keep that level only for users who are always online; for users often offline they leak significantly more. No light profile can be proposed for everyone on this evidence. A profile choice would split users into recognisable groups (§10), which is not measured here.
+
 ## Update 2026-12-30: making dummy flows look like real ones made things worse
 
 Tried on the owner's choice ("fix the dummy traffic first"). Rule tested (`--cover-shape uniform`, profiles `*-u`): at each deposit tick the client picks one of the flows it writes uniformly at random and sends that flow's next replica, or a filler message if it has none. Real and dummy flow-days then carry the same number of deposits (about 15). Measured, and confirmed by the independent NumPy implementation (12 worlds each):

@@ -14,6 +14,7 @@
 
 pub mod adversary;
 mod attack;
+mod chain;
 mod clients;
 pub mod delay;
 pub mod known;

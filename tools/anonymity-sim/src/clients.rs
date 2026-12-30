@@ -28,8 +28,6 @@ const DAY_GRACE_S: f64 = 3600.0;
 const UNIFORM_DAY_GRACE_S: f64 = 12.0 * 3600.0;
 /// Range of the delay of an ACK after the message arrives.
 const ACK_DELAY_S: (f64, f64) = (3600.0, DAY_S);
-/// Probability that a FETCH asks for the next expected counter.
-const EXPECTED_SHARE: f64 = 0.75;
 /// How many counters after the expected one the other FETCH choose from.
 const LOOKAHEAD: u32 = 3;
 /// Days for which a reader remembers what it received, beyond the one it reads.
@@ -115,6 +113,7 @@ impl Population {
                 && profile.route_cap_hops.is_finite()
                 && profile.route_cap_hops >= 1.0
                 && profile.hold_cap_s >= profile.hold_mean_s
+                && (0.0..=1.0).contains(&profile.expected_share)
                 && (clients * profile.flows) >> FLOW_BITS == 0;
             if !in_range {
                 return Err(ConfigError::OutOfRange);
@@ -178,7 +177,15 @@ impl Road {
         let returned = answered + self.route.sample(rng);
         let (mailbox, slot) = self.names.name(ask.flow, ask.at, ask.replica);
         Request {
-            seen: MailboxEvent { mailbox, slot, command: ask.command, arrived, answered },
+            seen: MailboxEvent {
+                mailbox,
+                slot,
+                command: ask.command,
+                arrived,
+                answered,
+                full: false,
+                day: ask.at.day,
+            },
             truth: EventTruth {
                 client: self.client,
                 gateway: tick.gateway,
@@ -474,6 +481,8 @@ struct Progress {
 /// The half of a client that reads.
 struct Reader {
     road: Road,
+    /// Probability that a FETCH asks for the next expected counter.
+    expected_share: f64,
     /// How long after the end of a day a miss closes it.
     grace_s: f64,
     /// The first of its flows: the others follow.
@@ -521,7 +530,7 @@ impl Reader {
         self.visited += 1;
 
         let mut at = self.progress[flow].expected;
-        if !self.rng.random_bool(EXPECTED_SHARE) {
+        if !self.rng.random_bool(self.expected_share) {
             at.number += self.rng.random_range(1..=LOOKAHEAD);
         }
         let replica = u8::from(self.rng.random::<bool>());
@@ -530,7 +539,7 @@ impl Reader {
         let hit = self
             .stored(shelves, flow, at)
             .is_some_and(|stored| stored.arrived[usize::from(replica)] <= request.seen.arrived);
-        request.truth.hit = hit;
+        (request.seen.full, request.truth.hit) = (hit, hit);
         self.requests.push(request);
         if request.truth.received {
             let what = Response { flow, at, sent: tick.time, hit };
@@ -706,6 +715,7 @@ impl World {
                 || Progress { expected: Counter { day: 0, number: 0 }, received: Vec::new() };
             world.readers.push(Reader {
                 road: road(),
+                expected_share: profile.expected_share,
                 grace_s: if uniform { UNIFORM_DAY_GRACE_S } else { DAY_GRACE_S },
                 first_flow,
                 progress: std::iter::repeat_with(start).take(profile.flows).collect(),

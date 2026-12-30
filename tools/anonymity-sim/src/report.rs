@@ -7,9 +7,11 @@ use std::{
 
 use crate::{
     adversary::{
-        Advantage, Both, Level, Linking, RankedUnit, play, rank_contacts, rivals, student_interval,
+        Advantage, Both, Chain, Level, Linking, Mailboxes, RankedUnit, play, rank_contacts, rivals,
+        student_interval,
     },
     attack::{Attack, CANDIDATES, Plan, STRANGERS, Strangers},
+    chain::{self, Tally},
     clients::{Population, World},
     known::KnownAnswer,
     parallel,
@@ -145,6 +147,8 @@ pub(crate) struct Found {
     pub contact_ranks: Both<Vec<f64>>,
     messages: Vec<Message>,
     slog_cut: usize,
+    /// The chains, if the units are chains, and how good their links are.
+    pub chain: Option<(Chain, Tally)>,
     /// Deposits of each flow day of a real flow, and of a dummy one: the truth.
     deposits: [Vec<u32>; 2],
 }
@@ -181,6 +185,15 @@ pub fn study(study: &Study) -> Result<String, ConfigError> {
     let jobs = study.jobs.unwrap_or_else(|| jobs_in_memory(&population));
     let mut found = parallel::map_at_most(jobs, adversaries.len() * worlds, |index| {
         let ((level, linking), world) = (adversaries[index / worlds], (index % worlds) as u64);
+        // The window and lookahead of chains, on the world the shapes come from.
+        let linking = match linking {
+            Linking::Chain(chain) => Linking::Chain(chain::learn(
+                &population,
+                chain.mailboxes,
+                derive(study.seed, 2, world),
+            )?),
+            other => other,
+        };
         let plan = Plan {
             level,
             linking,
@@ -232,6 +245,10 @@ pub(crate) fn attack_world(
     let pairs = trials.iter().flat_map(|trial| rivals(&strangers, trial)).collect();
     let (after_days, seed) = (plan.after_days.clone(), plan.seed);
     let slog_cut = plan.shapes.all.slog_cut();
+    let chain = match plan.linking {
+        Linking::Chain(chain) => Some(chain),
+        _ => None,
+    };
     let mut attack = Attack::new(Plan { pairs, ..plan }, population.laws(), &flows);
     let mut flow_days: BTreeMap<(u32, FlowId), u32> = BTreeMap::new();
     while world.next_day() {
@@ -253,6 +270,7 @@ pub(crate) fn attack_world(
         units: findings.ranked,
         messages: world.into_mail(),
         slog_cut,
+        chain: chain.map(|chain| (chain, findings.links)),
         deposits,
     })
 }
@@ -328,6 +346,7 @@ impl Outcome {
         let linking = match self.linking {
             Linking::Slot => "slot",
             Linking::FlowDay => "flow day",
+            Linking::Chain(_) => "chain",
         };
         format!("| {level} | {linking} |")
     }
@@ -423,6 +442,12 @@ fn write_study(
         writeln!(text, "| {name} | {} | {mean:.2} | {p10} | {p50} | {p90} |", counts.len())?;
     }
 
+    let chained: Vec<&Outcome> =
+        outcomes.iter().filter(|o| matches!(o.linking, Linking::Chain(_))).collect();
+    if !chained.is_empty() {
+        write_linking(text, &chained)?;
+    }
+
     writeln!(text, "\n## M1: rank of the reader of a unit among all clients\n")?;
     if config.clients > CANDIDATES {
         writeln!(
@@ -511,6 +536,61 @@ fn write_study(
         ] {
             writeln!(text, "{} {name} | {}", outcome.label(), describe(ranks))?;
         }
+    }
+    Ok(())
+}
+
+/// A share, with its first digits even if it is small.
+fn small(share: f64) -> String {
+    if share > 0.0 && share < 1e-3 { format!("{share:.2e}") } else { format!("{share:.4}") }
+}
+
+/// How good the links of chains are, against the truth, over all the worlds.
+fn write_linking(text: &mut String, outcomes: &[&Outcome]) -> fmt::Result {
+    writeln!(text, "\n## Linking\n")?;
+    writeln!(
+        text,
+        "Chains made from the mailbox events alone, judged against the truth. A link is \
+         correct if it goes to a slot of the next counter of the same flow day. The window \
+         and the lookahead are learned in each world: one value if all agree, else one per world.\n"
+    )?;
+    writeln!(
+        text,
+        "| Adversary | Mailboxes | Window, min | Lookahead, min | Links | Precision | Recall \
+         | Mean chain length | Mixed chains |"
+    )?;
+    writeln!(text, "|---|---|---|---|---|---|---|---|---|")?;
+    for outcome in outcomes {
+        let chains: Vec<(Chain, Tally)> = outcome.worlds.iter().filter_map(|w| w.chain).collect();
+        let mut tally = Tally::default();
+        chains.iter().for_each(|(_, own)| tally.add(own));
+        let quality = tally.quality();
+        let minutes = |of: fn(&Chain) -> u32| {
+            let each: Vec<String> =
+                chains.iter().map(|(chain, _)| (of(chain) / 60).to_string()).collect();
+            if each.windows(2).all(|pair| pair[0] == pair[1]) {
+                each.first().cloned().unwrap_or_default()
+            } else {
+                each.join(", ")
+            }
+        };
+        let mailboxes = match chains.first().map(|(chain, _)| chain.mailboxes) {
+            Some(Mailboxes::One) => "one",
+            _ => "all",
+        };
+        let level = outcome.label();
+        let level = level.trim_start_matches("| ").split(" |").next().unwrap_or_default();
+        writeln!(
+            text,
+            "| {level} | {mailboxes} | {} | {} | {} | {} | {} | {:.3} | {:.4} |",
+            minutes(|chain| chain.window_s),
+            minutes(|chain| chain.lookahead_s),
+            quality.links,
+            small(quality.precision()),
+            small(quality.recall()),
+            quality.mean_chain_length,
+            quality.mixed_chains,
+        )?;
     }
     Ok(())
 }

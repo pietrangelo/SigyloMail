@@ -134,7 +134,7 @@ fn reference(
 ) -> Both<f64> {
     let truth = &simulation.truth;
     let units = match linking {
-        Linking::Slot => link_by_slot(&simulation.trace),
+        Linking::Slot | Linking::Chain(_) => link_by_slot(&simulation.trace),
         Linking::FlowDay => truth.link_by_flow_day(),
     };
     let view = observe(&simulation.trace, &units, level);

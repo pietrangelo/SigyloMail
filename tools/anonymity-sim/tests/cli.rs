@@ -374,3 +374,28 @@ fn the_latency_counts_the_first_replicas_that_waited_over_six_hours() {
     assert_eq!(latency.messages, 12);
     assert!((latency.first_replica_over_6h - 4.0 / 12.0).abs() < 1e-12, "{latency:?}");
 }
+
+#[test]
+fn a_run_with_chains_shows_how_good_the_links_are() {
+    let base = "run --scenario current --users 20 --days 2 --trials 20 --worlds 1 --seed 1 \
+                --level links,edges --linkage chain";
+    for (option, mailboxes) in
+        [("", "all"), (" --mailboxes all", "all"), (" --mailboxes one", "one")]
+    {
+        let text = printed(&format!("{base}{option}"));
+        assert_eq!(cells(&text, "Linking", "Adversary"), ["links and mailboxes", "all edges"]);
+        assert_eq!(cells(&text, "Linking", "Mailboxes"), [mailboxes, mailboxes]);
+        for column in ["Precision", "Recall", "Mixed chains"] {
+            for cell in cells(&text, "Linking", column) {
+                let value: f64 = cell.parse().unwrap();
+                assert!((0.0..=1.0).contains(&value), "{column}: {cell}");
+            }
+        }
+        for cell in cells(&text, "Linking", "Mean chain length") {
+            assert!(cell.parse::<f64>().unwrap() >= 1.0, "{cell}");
+        }
+        assert_eq!(cells(&text, "M2", "Linking"), ["chain"; 4], "two levels, days 1 and 2");
+    }
+    let wrong = simulator(&format!("{base} --mailboxes some"));
+    assert!(!wrong.status.success());
+}

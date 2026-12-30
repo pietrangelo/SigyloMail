@@ -1,11 +1,14 @@
 //! How many deposits and reads a unit has: it tells real flows from dummy ones.
 
+use std::collections::{BTreeMap, HashMap};
+
 use crate::{
     adversary::{Level, Linking, rivals},
     attack::{Attack, Plan, Strangers, rank},
+    chain::{Read, chain_units},
     clients::{Population, World},
     random::derive,
-    world::{Command, ConfigError, Request, WorldConfig},
+    world::{Command, ConfigError, MailboxId, Request, WorldConfig},
 };
 
 /// The cuts among which Slog chooses: units with more deposits are left out.
@@ -27,7 +30,7 @@ pub fn shape(deposits: usize, reads: usize) -> usize {
 /// The label of the unit of a request. That of a flow day is unique with the day.
 pub fn unit(request: &Request, linking: Linking) -> u64 {
     match linking {
-        Linking::Slot => request.seen.slot.0,
+        Linking::Slot | Linking::Chain(_) => request.seen.slot.0,
         Linking::FlowDay => u64::from(request.truth.flow.0) << 32 | u64::from(request.truth.day),
     }
 }
@@ -155,13 +158,37 @@ impl Learned {
         };
         let mut attack = Attack::new(plan, population.laws(), &flows).only_slog();
         let mut events = Vec::new();
+        let mut reads: BTreeMap<(u32, MailboxId), Vec<Read>> = BTreeMap::new();
         while world.next_day() {
             if slog {
                 attack.watch(world.requests());
                 attack.settle(world.known_until(), world.oldest_open_day());
             }
             let seen = world.requests().filter(|r| level.sees_mailbox(r.seen.mailbox));
-            events.extend(seen.map(|r| (unit(&r, linking), r.truth.flow, r.seen.command)));
+            for request in seen {
+                events.push((unit(&request, linking), request.truth.flow, request.seen.command));
+                let seen = request.seen;
+                if seen.command == Command::Fetch {
+                    let read = Read { slot: seen.slot.0, arrived: seen.arrived, full: seen.full };
+                    reads.entry((seen.day, seen.mailbox)).or_default().push(read);
+                }
+            }
+        }
+        // Chains are made on each slot day, from the mailboxes they pool.
+        if let Linking::Chain(chain) = linking {
+            let mut days: BTreeMap<u32, Vec<Read>> = BTreeMap::new();
+            for ((day, mailbox), own) in reads {
+                if chain.mailboxes.pools(mailbox) {
+                    days.entry(day).or_default().extend(own);
+                }
+            }
+            let mut labels = HashMap::new();
+            for (_, reads) in days {
+                labels.extend(chain_units(reads, chain).0);
+            }
+            for event in &mut events {
+                event.0 = labels.get(&event.0).copied().unwrap_or(event.0);
+            }
         }
         let findings = attack.finish();
         let mut advantages = [0.0; SLOG_CUTS.len()];

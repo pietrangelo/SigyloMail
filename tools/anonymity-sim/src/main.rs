@@ -9,7 +9,7 @@
 use std::{process::ExitCode, str::FromStr};
 
 use anonymity_sim::{
-    adversary::{Level, Linking},
+    adversary::{Chain, Level, Linking, Mailboxes},
     known::validate,
     profile::{CoverShape, PROFILES, Profile},
     report::{ONE_PAIR, Run, Study, study, validation},
@@ -36,7 +36,8 @@ attack:
   --jobs <n>              worlds at the same time (as many as fit in memory)
   --after <d,d,...>       days after which to guess, besides the last (1,7,30)
   --level <l,l,...>       links, edges, pair (all)
-  --linkage <l,l,...>     slot, flow-day (both)
+  --linkage <l,l,...>     slot, flow-day, chain (slot, flow-day)
+  --mailboxes <m>         mailboxes that pool their events to chain: all, one (all)
 profile, instead of the values of the scenario:
   --deposits <x>  --reads <x>  --flows <n>  --hop-delay <s>  --route-cap <hops>
   --hold <s>  --hold-cap <s>  --up-frame <bytes>  --down-frame <bytes>
@@ -122,6 +123,7 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
         seed: parse("--seed", required("--seed")?)?,
     });
     let (mut online_fraction, mut mean_online_s) = (1.0, 7200.0);
+    let mut mailboxes = None;
     for &(name, value) in options {
         let config = &mut study.config;
         let profile = &mut config.profile;
@@ -140,6 +142,7 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
             "--after" => study.after_days = list(name, value, |day| day.parse().ok())?,
             "--level" => study.levels = list(name, value, level)?,
             "--linkage" => study.linkings = list(name, value, linking)?,
+            "--mailboxes" => mailboxes = Some(pooled(name, value)?),
             "--deposits" => profile.deposits_per_day = parse(name, value)?,
             "--reads" => profile.reads_per_day = parse(name, value)?,
             "--flows" => profile.flows = parse(name, value)?,
@@ -153,6 +156,11 @@ fn read_study(options: &[(&str, &str)]) -> Result<Study, String> {
             "--cover" => profile.cover = parse(name, value)?,
             "--cover-shape" => profile.cover_shape = cover_shape(name, value)?,
             _ => return Err(format!("unknown option {name}")),
+        }
+    }
+    for linking in &mut study.linkings {
+        if let (Linking::Chain(chain), Some(mailboxes)) = (linking, mailboxes) {
+            chain.mailboxes = mailboxes;
         }
     }
     if online_fraction != 1.0 {
@@ -174,6 +182,10 @@ fn linking(name: &str) -> Option<Linking> {
     match name {
         "slot" => Some(Linking::Slot),
         "flow-day" => Some(Linking::FlowDay),
+        // The window and the lookahead are learned in each world.
+        "chain" => {
+            Some(Linking::Chain(Chain { window_s: 0, lookahead_s: 0, mailboxes: Mailboxes::All }))
+        }
         _ => None,
     }
 }
@@ -182,6 +194,14 @@ fn cover_shape(name: &str, value: &str) -> Result<CoverShape, String> {
     match value {
         "legacy" => Ok(CoverShape::Legacy),
         "uniform" => Ok(CoverShape::Uniform),
+        _ => Err(format!("wrong value for {name}: {value}")),
+    }
+}
+
+fn pooled(name: &str, value: &str) -> Result<Mailboxes, String> {
+    match value {
+        "all" => Ok(Mailboxes::All),
+        "one" => Ok(Mailboxes::One),
         _ => Err(format!("wrong value for {name}: {value}")),
     }
 }

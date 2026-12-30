@@ -8,12 +8,14 @@ pub use crate::shapes::{SHAPES, SLOG_CUTS, Shapes, shape};
 
 use crate::{
     attack::{Attack, Findings, Plan, Strangers, Trial, rank},
+    chain,
     delay::RouteDelay,
     random::stream,
     shapes::Learned,
     sums::{Paths, Way},
     world::{
-        ClientId, Command, DAY_S, Gateway, LinkFrame, MailboxId, Simulation, Trace, UnitId, Units,
+        ClientId, Command, ConfigError, DAY_S, Gateway, LinkFrame, MailboxId, Simulation, SlotId,
+        Trace, UnitId, Units, WorldConfig,
     },
 };
 
@@ -62,6 +64,101 @@ pub enum Linking {
     Slot,
     /// Those of a flow in a slot day: an oracle, pessimistic.
     FlowDay,
+    /// Slots chained by the times of their reads, from the mailbox events alone.
+    Chain(Chain),
+}
+
+/// Which mailboxes pool their events to chain slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mailboxes {
+    /// All of them: the strongest coalition.
+    All,
+    /// Mailbox 0 alone: links only among its slots.
+    One,
+}
+
+/// Windows, in seconds, among which the adversary chooses.
+pub const CHAIN_WINDOWS_S: [u32; 7] = [600, 1200, 1800, 2700, 3600, 5400, 7200];
+/// Lookahead allowances, in seconds, among which the adversary chooses.
+pub const CHAIN_LOOKAHEADS_S: [u32; 3] = [0, 1800, 3600];
+
+/// How slots are chained: b follows a when b is first read within `window_s` after a
+/// is opened (its first OK FETCH), and was not read earlier than `lookahead_s`
+/// before that opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chain {
+    /// W, in seconds.
+    pub window_s: u32,
+    /// L, in seconds.
+    pub lookahead_s: u32,
+    /// Whose events are pooled.
+    pub mailboxes: Mailboxes,
+}
+
+impl Chain {
+    /// The window and the lookahead of [`CHAIN_WINDOWS_S`] and [`CHAIN_LOOKAHEADS_S`]
+    /// with the largest precision times recall on a world of its own, simulated from
+    /// `config` and `seed` with at most 100 clients and 7 days: the profile is public.
+    /// Ties go to the first window, then the first lookahead. `seed` must not be that
+    /// of the world under attack.
+    ///
+    /// # Errors
+    ///
+    /// If no world has these parameters.
+    pub fn learn(
+        config: &WorldConfig,
+        mailboxes: Mailboxes,
+        seed: u64,
+    ) -> Result<Self, ConfigError> {
+        chain::learn_config(config, mailboxes, seed)
+    }
+}
+
+/// The chains of a trace.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Chains {
+    /// The unit of each event of the trace, in its order: a chain, or else its slot.
+    pub units: Units,
+    /// Each link made: the earlier slot, then the one chained after it.
+    pub links: Vec<(SlotId, SlotId)>,
+}
+
+/// Chains the slots of each slot day from what the mailboxes record, and nothing else.
+pub fn link_by_chain(trace: &Trace, chain: Chain) -> Chains {
+    chain::link_by_chain(trace, chain)
+}
+
+/// How good the links are, measured against the truth: only the referee calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LinkQuality {
+    /// Links made.
+    pub links: usize,
+    /// Links from a slot to one of the next counter of the same flow day.
+    pub correct: usize,
+    /// Opened slots in the view for which a slot of the next counter of the same flow
+    /// day was read in the view: the links there were to make.
+    pub true_pairs: usize,
+    /// Mean number of slots in a chain, singletons included.
+    pub mean_chain_length: f64,
+    /// Share of the chains of two slots or more that hold slots of two flows.
+    pub mixed_chains: f64,
+}
+
+impl LinkQuality {
+    /// Correct links over links made; zero if none was made.
+    pub fn precision(&self) -> f64 {
+        if self.links == 0 { 0.0 } else { self.correct as f64 / self.links as f64 }
+    }
+
+    /// Correct links over the links there were to make; zero if there were none.
+    pub fn recall(&self) -> f64 {
+        if self.true_pairs == 0 { 0.0 } else { self.correct as f64 / self.true_pairs as f64 }
+    }
+}
+
+/// Measures chains on the slots of the mailboxes they pooled.
+pub fn link_quality(simulation: &Simulation, chains: &Chains, mailboxes: Mailboxes) -> LinkQuality {
+    chain::link_quality(simulation, chains, mailboxes)
 }
 
 /// An event of a mailbox the adversary controls.

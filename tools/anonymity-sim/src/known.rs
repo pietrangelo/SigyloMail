@@ -6,9 +6,11 @@ use rand::{RngExt, rngs::ChaCha8Rng, seq::SliceRandom};
 
 use crate::{
     adversary::{
-        Advantage, Both, Challenge, Game, Level, Linking, Shapes, contact_game, student_quantile,
+        Advantage, Both, Chain, Challenge, Game, Level, Linking, Mailboxes, Shapes, contact_game,
+        student_quantile,
     },
     attack::{Plan, rank},
+    chain::{self, Tally},
     clients::{Population, hold},
     delay::RouteDelay,
     parallel,
@@ -555,7 +557,7 @@ fn check_reference(seed: u64) -> Vec<KnownAnswer> {
         let (case, world) = jobs[index];
         let (_, profile, linking, online, _, expected) = cases[case];
         let slog = expected.slog.is_some();
-        reference_world(profile, linking, online, slog, seed, world).ok()
+        reference_world(profile, linking, online, slog, seed, world).ok().map(|(both, _)| both)
     })
     .into_iter();
     let mut answers = Vec::new();
@@ -589,10 +591,16 @@ fn reference_world(
     slog: bool,
     seed: u64,
     world: u64,
-) -> Result<Both<f64>, ConfigError> {
+) -> Result<(Both<f64>, Option<Tally>), ConfigError> {
     let config = WorldConfig { online, ..small_world(profile, 50, 30) };
     let population = Population { config, other: None };
     let level = Level::AllEdges;
+    let linking = match linking {
+        Linking::Chain(chain) => {
+            Linking::Chain(chain::learn(&population, chain.mailboxes, derive(seed, 3, world))?)
+        }
+        other => other,
+    };
     let plan = Plan {
         level,
         linking,
@@ -609,10 +617,54 @@ fn reference_world(
     };
     let found = attack_world(&population, derive(seed, 0, world), plan, u32::MAX)?;
     let strangers = (config.clients - 1 - config.contacts) as f64;
-    Ok(found.contact_ranks.map(|ranks| {
+    let both = found.contact_ranks.map(|ranks| {
         let mean = ranks.iter().sum::<f64>() / ranks.len() as f64;
         1.0 - 2.0 * (mean - 1.0) / strangers
-    }))
+    });
+    Ok((both, found.chain.map(|(_, tally)| tally)))
+}
+
+/// Chains on `current`, 50 clients, 30 days, all edges, all mailboxes, against the
+/// independent NumPy program over 12 worlds: precision 1.2e-4 always online and 1.1e-3
+/// half offline, both at chance; S on chain units 0.007 ± 0.035 and 0.054 ± 0.043.
+/// Too long for `validate`: 24 worlds.
+pub fn check_chain_reference(seed: u64) -> Vec<KnownAnswer> {
+    const WORLDS: usize = 12;
+    /// Links no better than chance: far below what a real chaining would give.
+    const PRECISION_AT_CHANCE: f64 = 0.01;
+    let half_offline = Online::Sessions { online_fraction: 0.5, mean_online_s: 8.0 * 3600.0 };
+    let chain = Linking::Chain(Chain { window_s: 0, lookahead_s: 0, mailboxes: Mailboxes::All });
+    let cases: [(&str, Online, f64, (f64, f64)); 2] = [
+        ("always online", Online::Always, 1.2e-4, (0.007, 0.035)),
+        ("half offline in periods of 8 h", half_offline, 1.1e-3, (0.054, 0.043)),
+    ];
+    let worlds = parallel::map(cases.len() * WORLDS, |index| {
+        let online = cases[index / WORLDS].1;
+        reference_world(Profile::CURRENT, chain, online, false, seed, (index % WORLDS) as u64).ok()
+    });
+    let mut answers = Vec::new();
+    for ((name, _, precision, (expected, reach)), worlds) in cases.iter().zip(worlds.chunks(WORLDS))
+    {
+        let worlds: Vec<&(Both<f64>, Option<Tally>)> = worlds.iter().flatten().collect();
+        let mut tally = Tally::default();
+        worlds.iter().filter_map(|world| world.1.as_ref()).for_each(|own| tally.add(own));
+        let measured = tally.quality().precision();
+        answers.push(KnownAnswer {
+            name: format!("NumPy program, chains, {name}, precision"),
+            expected: format!("at chance, below {PRECISION_AT_CHANCE} (NumPy {precision:.1e})"),
+            measured: format!("{measured:.2e}"),
+            pass: worlds.len() == WORLDS && measured < PRECISION_AT_CHANCE,
+        });
+        let values: Vec<f64> = worlds.iter().map(|world| world.0.log_score).collect();
+        let (mean, own_reach) = mean_and_reach(&values, 0.95);
+        answers.push(KnownAnswer {
+            name: format!("NumPy program, chains, {name}, 30 days, log score"),
+            expected: format!("{expected:.3} ± {reach:.3}, and that of the measure"),
+            measured: format!("{mean:.3} ± {own_reach:.3}"),
+            pass: worlds.len() == WORLDS && (mean - expected).abs() <= reach.hypot(own_reach),
+        });
+    }
+    answers
 }
 
 fn check_one_pair(seed: u64) -> Vec<KnownAnswer> {

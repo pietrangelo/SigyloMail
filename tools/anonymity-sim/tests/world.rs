@@ -396,7 +396,7 @@ fn every_profile_with_cover_has_a_uniform_twin_and_the_old_names_stay_legacy() {
         assert_eq!(twin.cover_shape, CoverShape::Uniform);
         twins += 1;
     }
-    assert_eq!(twins, 7);
+    assert_eq!(twins, 9);
     for name in ["mixnet-no-cover", "tor-like", "no-protection"] {
         assert_eq!(Profile::named(&format!("{name}-u")), None);
     }

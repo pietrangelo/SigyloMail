@@ -29,6 +29,8 @@ pub struct Profile {
     pub cover: bool,
     /// How a client with cover chooses what to deposit.
     pub cover_shape: CoverShape,
+    /// Share of the FETCH that ask for the expected counter; the others look ahead.
+    pub expected_share: f64,
 }
 
 /// How a client with cover chooses what to deposit at each tick.
@@ -51,6 +53,8 @@ pub const PROFILES: &[Profile] = &[
     QUARTER_SLOW,
     FEW_FLOWS,
     QUICK_MIX,
+    THIRD,
+    COMBO,
     Profile { name: "mixnet-no-cover", cover: false, ..Profile::CURRENT },
     Profile {
         name: "tor-like",
@@ -68,6 +72,8 @@ pub const PROFILES: &[Profile] = &[
     QUARTER_SLOW.uniform("quarter-slow-u"),
     FEW_FLOWS.uniform("few-flows-u"),
     QUICK_MIX.uniform("quick-mix-u"),
+    THIRD.uniform("third-u"),
+    COMBO.uniform("combo-u"),
 ];
 
 const HALF: Profile =
@@ -92,6 +98,22 @@ const QUARTER_SLOW: Profile = Profile {
 };
 const FEW_FLOWS: Profile = Profile { name: "few-flows", flows: 16, ..Profile::CURRENT };
 const QUICK_MIX: Profile = Profile { name: "quick-mix", hop_delay_s: 20.0, ..Profile::CURRENT };
+const THIRD: Profile = Profile {
+    name: "third",
+    deposits_per_day: 160.0,
+    reads_per_day: 720.0,
+    flows: 16,
+    hop_delay_s: 180.0,
+    ..Profile::CURRENT
+};
+const COMBO: Profile = Profile {
+    name: "combo",
+    deposits_per_day: 480.0,
+    reads_per_day: 960.0,
+    flows: 16,
+    hop_delay_s: 150.0,
+    ..Profile::CURRENT
+};
 
 impl Profile {
     /// The values of RFC 0001.
@@ -109,6 +131,7 @@ impl Profile {
         down_factor: 1.25,
         cover: true,
         cover_shape: CoverShape::Legacy,
+        expected_share: 0.75,
     };
 
     /// Almost no delay and no cover: the attack must win against it.

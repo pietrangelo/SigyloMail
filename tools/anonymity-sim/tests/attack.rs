@@ -251,14 +251,24 @@ mod adversary {
         let Trace { clients: _, seconds: _, sends: _, returns: _, events: _ } = Trace::default();
         let View { clients: _, frames_seen: _, sends: _, returns: _, events: _ } = View::default();
         let LinkFrame { client: _, gateway: _, time: _ } = frame(0, 0.0);
-        let MailboxEvent { mailbox: _, slot: _, command: _, arrived: _, answered: _ } =
-            MailboxEvent {
-                mailbox: MailboxId(0),
-                slot: SlotId(0),
-                command: Command::Fetch,
-                arrived: 0.0,
-                answered: 0.0,
-            };
+        // What the mailbox answers and the day its slots expire with are its own.
+        let MailboxEvent {
+            mailbox: _,
+            slot: _,
+            command: _,
+            arrived: _,
+            answered: _,
+            full: _,
+            day: _,
+        } = MailboxEvent {
+            mailbox: MailboxId(0),
+            slot: SlotId(0),
+            command: Command::Fetch,
+            arrived: 0.0,
+            answered: 0.0,
+            full: false,
+            day: 0,
+        };
         let ObservedEvent { unit: _, command: _, arrived: _, answered: _ } =
             ObservedEvent { unit: UnitId(0), command: Command::Fetch, arrived: 0.0, answered: 0.0 };
     }
@@ -368,6 +378,8 @@ mod adversary {
                 command,
                 arrived,
                 answered,
+                full: false,
+                day: slot.day,
             };
             let client = ClientId(client);
             self.all.push((seen, EventTruth { client, gateway, sent, returned, ..slot }));
@@ -403,7 +415,8 @@ mod adversary {
                     let replica = self.rng.random_range(0..2);
                     let arrived = self.send(flow.reader.0, now, Command::Fetch, slot(replica));
                     hit = arrived > full[usize::from(replica)];
-                    self.all.last_mut().unwrap().1.hit = hit;
+                    let last = self.all.last_mut().unwrap();
+                    (last.0.full, last.1.hit) = (hit, hit);
                 }
                 for replica in [0, 1] {
                     let later = now + 3600.0 * (1.0 + 23.0 * self.rng.random::<f64>());

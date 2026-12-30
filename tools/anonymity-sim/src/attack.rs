@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use rand::seq::SliceRandom;
 
 use crate::{
-    adversary::{Both, Level, Linking, RATIO_FLOOR, RankedUnit},
+    adversary::{Both, Chain, Level, Linking, RATIO_FLOOR, RankedUnit},
+    chain::{Read, Tally, chain_units},
     delay::RouteDelay,
     parallel,
     random::stream,
     shapes::{Learned, SLOG_CUTS, shape, unit},
     sums::{Curve, Moment, Paths, Way},
-    world::{ClientId, Command, DAY_S, Flow, FlowId, Request},
+    world::{ClientId, Command, DAY_S, Flow, FlowId, MailboxId, Request},
 };
 
 /// Units scored together, so that their scores stay in the fast memory.
@@ -63,8 +64,12 @@ struct Linked {
     arrived: f64,
     answered: f64,
     command: Command,
-    /// Only to choose the units to rank and to count the shares.
+    mailbox: MailboxId,
+    /// For a FETCH, whether the slot was full.
+    full: bool,
+    /// Only to choose the units to rank, to count the shares and to judge the links.
     flow: FlowId,
+    counter: u32,
 }
 
 /// The attack in progress.
@@ -84,6 +89,8 @@ pub struct Attack<'a> {
     cut: usize,
     /// Whether only Slog is wanted: S and T cost most with many pairs.
     only_slog: bool,
+    /// How good the chains are, if the units are chains.
+    links: Tally,
 }
 
 /// The sums over the units, for one pair of a writer A and a reader X.
@@ -171,6 +178,7 @@ impl<'a> Attack<'a> {
         Self {
             others,
             only_slog: false,
+            links: Tally::default(),
             cut: SLOG_CUTS.iter().position(|other| *other == cut).unwrap_or(CUTS - 1),
             cap_s: laws.iter().map(RouteDelay::cap_s).fold(0.0, f64::max),
             paths: Paths::new(laws, plan.level.sees_returns(), plan.level.frames_seen()),
@@ -199,7 +207,10 @@ impl<'a> Attack<'a> {
                     arrived: seen.arrived,
                     answered: seen.answered,
                     command: seen.command,
+                    mailbox: seen.mailbox,
+                    full: seen.full,
                     flow: truth.flow,
+                    counter: truth.counter,
                 });
             }
         }
@@ -230,10 +241,19 @@ impl<'a> Attack<'a> {
     /// Scores what is left, at the end of the world.
     pub fn finish(mut self) -> Findings {
         self.settle(f64::INFINITY, u32::MAX);
-        Findings { pairs: self.pairs.keys, totals: self.totals, ranked: self.ranked, cut: self.cut }
+        Findings {
+            pairs: self.pairs.keys,
+            totals: self.totals,
+            ranked: self.ranked,
+            cut: self.cut,
+            links: self.links,
+        }
     }
 
     fn score_day(&mut self, day: u32, mut events: Vec<Linked>) {
+        if let Linking::Chain(chain) = self.plan.linking {
+            self.chain(day, &mut events, chain);
+        }
         events.sort_unstable_by(|a, b| a.unit.cmp(&b.unit).then(a.arrived.total_cmp(&b.arrived)));
         self.rank_readers(day, &events);
 
@@ -253,6 +273,32 @@ impl<'a> Attack<'a> {
             if let Some((_, scores)) = &seen {
                 self.totals[index].iter_mut().zip(scores).for_each(|(total, s)| total.add(s));
             }
+        }
+    }
+
+    /// Gives the events of the slots it chains the label of their chain, and judges
+    /// the links against the truth.
+    fn chain(&mut self, day: u32, events: &mut [Linked], chain: Chain) {
+        let pooled = |event: &&Linked| chain.mailboxes.pools(event.mailbox);
+        let reads = events
+            .iter()
+            .filter(pooled)
+            .filter(|event| event.command == Command::Fetch)
+            .map(|event| Read { slot: event.unit, arrived: event.arrived, full: event.full })
+            .collect();
+        let (labels, links) = chain_units(reads, chain);
+        let chain_of = |slot: u64| labels.get(&slot).copied().unwrap_or(slot);
+        // Before the slots get the label of their chain, the referee judges the links.
+        self.links.add(&Tally::of(
+            events.iter().filter(pooled).map(|event| {
+                let place = (event.flow.0, day, event.counter);
+                let fetch = event.command == Command::Fetch;
+                (event.unit, place, chain_of(event.unit), fetch, event.full)
+            }),
+            &links,
+        ));
+        for event in events.iter_mut() {
+            event.unit = chain_of(event.unit);
         }
     }
 
@@ -702,6 +748,8 @@ pub struct Findings {
     pub ranked: Vec<RankedUnit>,
     /// The place of the cut of Slog in [`SLOG_CUTS`].
     cut: usize,
+    /// How good the chains are, if the units are chains: for the referee.
+    pub(crate) links: Tally,
 }
 
 impl Findings {

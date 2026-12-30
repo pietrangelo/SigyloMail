@@ -134,6 +134,10 @@ pub struct MailboxEvent {
     pub arrived: f64,
     /// When the response leaves.
     pub answered: f64,
+    /// For a FETCH, whether the slot was full: the mailbox knows what it answers.
+    pub full: bool,
+    /// The day of the slot, which the mailbox knows because its slots expire with it.
+    pub day: u32,
 }
 
 /// Everything that can be recorded on links and in mailboxes, and nothing else.
