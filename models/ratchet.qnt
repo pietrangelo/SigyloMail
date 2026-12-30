@@ -25,8 +25,8 @@
 // covered: the `limit` on replyOnce shows that liveness then fails. A request
 // to repeat after a duplicate is not saved (SW-121) and waits for the next day
 // if today's repeat is spent. `today` is one for both parties: in reality each
-// reads its own epoch document. A party taken back runs the new day at once.
-// Liveness means "after enough days": `heal` ignores "once a day".
+// reads its own epoch document. A party taken back runs the new day at once
+// (SW-027, SW-127). Liveness means "after enough days": `heal` ignores "once a day".
 // Left out: bytes and sizes (claim 10), the cap of 1024 closed steps, invalid
 // ek_s and X25519 zeros (SW-123, SW-111), the outer blob layer and its
 // ACK_DELETE, slots dated the next day (SW-023: a key life of LIFE would pass
@@ -303,7 +303,7 @@ module ratchet {
       last: { what: "receive", kind: r.kind, changed: party(st1, w) != p, chainSteps: r.chainSteps,
               rootSteps: r.rootSteps, why: r.why } }
   /// New day: blobs, skipped keys and closed steps expire; an unanswered invitation too.
-  pure def age(p: Party, d: int): Party = { ...p, inv: p.inv and (d < INV_LIFE or MUTANT == "invForever"),
+  pure def age(p: Party, d: int): Party = { ...p, inv: p.inv and (d < (if (MUTANT == "invEarly") INV_LIFE - 1 else INV_LIFE) or MUTANT == "invForever"),
     skipped: p.skipped.filter(k => MUTANT == "keysForever" or d < k.day + (if (MUTANT == "keysEarly") LIFE - 1 else LIFE + 1)),
     closed: p.closed.filter(c => MUTANT == "digestsForever" or d < c.day + (if (MUTANT == "digestsEarly") LIFE - 1 else LIFE + 1)),
     outbox: p.outbox.filter(e => e.day + LIFE > d) }
@@ -315,7 +315,7 @@ module ratchet {
            a: age(st.a, d), b: age(st.b, d),
            notes: st.notes.union(if (st.a.skipped.exists(k => d >= k.day + LIFE + 1)) Set("keyExpired") else Set()) }, "tick")
   pure def doRollback(st: State): State =
-    mark(note({ ...withClient(withParty(st, ROLLBACK, age(st.snap, st.today)), ROLLBACK, IDLE), pend: unpend(st, ROLLBACK), rolledBack: true }, "rollback"), "rollback")
+    mark(note({ ...withClient(withParty(st, ROLLBACK, if (MUTANT == "oldDay") st.snap else age(st.snap, st.today)), ROLLBACK, IDLE), pend: unpend(st, ROLLBACK), rolledBack: true }, "rollback"), "rollback")
 
   action encryptMsg(w: str): bool = all {
     not(busy(s, w)), canSend(party(s, w), s.today), s.today_.get(w) < RATE, s.sent.get(w) < MAX_SENDS, s' = doEncrypt(s, w) }
@@ -418,6 +418,10 @@ module ratchet {
   action busyDay = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "B", 0, 0), op("send", "B", 0, 0),
     op("recv", "A", 0, 2), op("enc", "A", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0),
     op("commit", "A", 0, 0)])
+  /// The mirror: Bruno is sending.
+  action busyDayB = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "A", 0, 0), op("send", "A", 0, 0),
+    op("recv", "B", 1, 1), op("enc", "B", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0),
+    op("commit", "B", 0, 0)])
   /// A stored key does not come back with a disk image three days old either.
   action oldImage = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "A", 0, 0), op("send", "A", 0, 0),
     op("recv", "B", 1, 1), op("snap", "B", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0),
@@ -455,7 +459,8 @@ module ratchet {
   /// SW-124: an honest run never shows "diverged".
   val noFalseAlarm = s.rolledBack or not(s.notes.contains("diverged"))
   /// SW-126, SW-127: windows and eviction never drop a key whose blob can still arrive.
-  val windowKeepsLive = s.rolledBack or aliceExpired(s) or liveEnvs(s).forall(e => {
+  /// SW-132: so are Alice's keys through the day after the expiry day.
+  val windowKeepsLive = s.rolledBack or (s.a.rStep == -2 and s.today > expiryDay + 1) or liveEnvs(s).forall(e => {
     val rd = peer(e.src)
     s.delivered.exists(d => d.to == rd and d.step == e.step and d.n == e.n) or not(findable(party(s, rd), rd, e))
       or receive(rd, party(s, rd), e, s.today).ok })

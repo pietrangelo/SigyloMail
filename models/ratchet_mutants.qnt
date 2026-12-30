@@ -226,3 +226,17 @@ module m32_leaveBeforeCommit {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
     ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "leaveBeforeCommit").* from "./ratchet"
 }
+
+/// The keys of the invitation are deleted at the end of the expiry day, a day too early.
+/// Must break windowKeepsLive.
+module m33_invEarly {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 3, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "invEarly").* from "./ratchet"
+}
+
+/// A party taken back does not run the new day: its expired keys come back.
+/// Must break keysBounded.
+module m34_oldDay {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "oldDay").* from "./ratchet"
+}

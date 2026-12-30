@@ -12,6 +12,7 @@ holds scripted openStep all_properties samples=1 steps=11
 holds scripted forkPn all_properties samples=1 steps=10
 holds scripted unopened all_properties samples=1 steps=10
 holds scripted busyDay all_properties samples=1 steps=10
+holds scripted busyDayB all_properties samples=1 steps=10
 holds scripted oldImage all_properties samples=1 steps=10
 holds scripted lostReply all_properties samples=1 steps=1
 holds scriptedA forkA all_properties samples=1 steps=14
@@ -72,6 +73,7 @@ mutant m20_keysEarly late windowKeepsLive samples=1 steps=12
 mutant m21_digestsEarly late windowKeepsLive samples=1 steps=12
 mutant m22_noPnPosition forkPn forkSurfaces samples=1 steps=10
 mutant m23_tickWhileBusy busyDay keysBounded samples=1 steps=10
+mutant m23_tickWhileBusy busyDayB keysBounded samples=1 steps=10
 mutant m24_wideWindow evicts windowsBounded samples=1 steps=21
 mutant m25_digestsForever late closedBounded samples=1 steps=12
 mutant m26_keepEnv0 late envelopesDeleted samples=1 steps=12
@@ -82,3 +84,5 @@ mutant m30_invForever tooLate invitationDeleted samples=1 steps=4
 mutant m30_invForever late invitationDeleted samples=1 steps=2
 mutant m31_noOpenedCheck unopened openedInOrder samples=1 steps=10
 mutant m32_leaveBeforeCommit busyDay savedFirst samples=1 steps=10
+mutant m33_invEarly lastDay windowKeepsLive samples=1 steps=5
+mutant m34_oldDay oldImage keysBounded samples=1 steps=10
