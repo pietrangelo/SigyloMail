@@ -23,7 +23,7 @@ pub use crate::core::{
     NODE_ID_LEN, NodeId, PAYLOAD_CHECK_LEN, PAYLOAD_LEN, PREFIX_LEN, PaddingError, Plaintext,
     REPLAY_TAG_LEN, REPLY_KEYS_SECONDS, REQUEST_BODY_LEN, REQUEST_LEN, RESPONSE_BODY_LEN, Relay,
     ReplayError, ReplayTag, Request, RequestParts, Response, SESSION_ID_LEN, SURB_ID_LEN,
-    SURB_KEY_LEN, SURB_LEN, SessionId, Status, Surb, SurbId, SurbOfAnotherEpoch, UnixTime,
+    SURB_KEY_LEN, SURB_LEN, SessionId, SlotDay, Status, Surb, SurbId, SurbOfAnotherEpoch, UnixTime,
 };
 pub use application::{
     Admitted, AuthenticationFailed, DiscardReason, Discarded, EpochKeys, EpochLog,

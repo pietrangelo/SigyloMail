@@ -1,0 +1,26 @@
+[package]
+name = "sigylomail-client"
+description = "SigyloMail client domain. For now only the end-to-end session: handshake and hybrid ratchet. No I/O, no cryptographic primitives."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rosette]
+role = "domain"
+
+[lints]
+workspace = true
+
+[dependencies]
+sigylowire-core = { version = "0.1.0", path = "../sigylowire-core" }
+# The caller's random generator, as a trait. No generator is included.
+rand_core = "0.10.1"
+# Constant-time comparisons of step digests.
+subtle = { version = "2.6.1", default-features = false }
+# Typed errors without hand-written boilerplate.
+thiserror = "2.0.27"
+# Wipes keys, plaintexts and saved state when they are dropped.
+zeroize = "1.9.2"

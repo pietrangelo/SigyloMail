@@ -1,0 +1,77 @@
+# What the checker runs on node_replay.qnt. Format: see models/check.sh.
+
+# Properties. `step` is everything; the others are restrictions of it that reach
+# longer scenarios.
+holds node_replay_main step safety samples=300
+holds node_replay_main stepCalm safety samples=300
+holds node_replay_main stepRestart safety samples=300
+holds node_replay_main stepLostLog safety samples=300
+
+# Every property is exercised.
+reach node_replay_main stepCalm W_replayRefused
+reach node_replay_main stepCalm W_full
+reach node_replay_main stepCalm W_roomPerEpoch
+reach node_replay_main stepCalm W_forgedInWindow
+reach node_replay_main stepCalm W_tamperedBurns
+reach node_replay_main stepCalm W_twoEpochs
+reach node_replay_main stepCalm W_epochClosed
+reach node_replay_main stepCalm W_lateKeyRefused
+reach node_replay_main stepCalm W_secondKeyRefused
+reach node_replay_main step W_clockSetBack
+reach node_replay_main stepRestart W_acceptsAfterLogError
+reach node_replay_main stepRestart W_brokenLogUnneeded
+reach node_replay_main stepRestart W_crashAfterLog
+reach node_replay_main stepRestart W_crashAfterTag
+reach node_replay_main stepRestart W_replayAfterRestart
+reach node_replay_main stepRestart W_slowReplay
+reach node_replay_main stepRestart W_clockPastTheLog
+reach node_replay_main stepRestart W_acceptsAfterRestart
+reach node_replay_main stepLostLog W_newKeys
+
+# Duties of the caller: without them the core accepts replays.
+limit node_replay_stale_log stepRestart atMostOnce
+limit node_replay_kept_keys stepLostLog atMostOnce
+# Limits of the design, each explained next to its definition.
+limit node_replay_main step noCopyBurnsATag
+limit node_replay_main stepRestart openByTheClockOfNow
+limit node_replay_main stepRestart windowNeverMovesBackAcrossRestarts
+limit node_replay_main step goodClockSuffices
+
+mutant node_replay_clockOnlyResume stepRestart,step atMostOnce
+mutant node_replay_logOnlyResume stepRestart,step resumesAfterTheClock
+mutant node_replay_resumeOpen stepRestart,step atMostOnce
+mutant node_replay_marksBeforeWriting stepRestart,step loggedBeforeAcceptance
+mutant node_replay_ignoresLogError stepRestart,step loggedBeforeAcceptance
+mutant node_replay_logsFrameEpoch stepRestart,step loggedBeforeAcceptance
+mutant node_replay_logAfterTag stepRestart,step refusalBurnsNothing
+mutant node_replay_logBeforeAuth stepCalm,step forgedChangesNothing
+mutant node_replay_tagBeforeAuth stepCalm,step forgedChangesNothing
+mutant node_replay_evictsWhenFull stepCalm,step nothingEvicted
+mutant node_replay_oneTooMany stepCalm,step capacityHolds
+mutant node_replay_keepsOldTags stepCalm,step noTagsWithoutKey
+mutant node_replay_keepsOldKeys stepCalm,step noKeyWithoutTags
+mutant node_replay_installUnchecked stepCalm,step noKeyOfAClosedEpoch
+mutant node_replay_installThenAdvance stepCalm,step noKeyOfAClosedEpoch
+mutant node_replay_followsClock step windowNeverMovesBack
+mutant node_replay_wideTolerance stepCalm,step atMostTwoEpochs
+mutant node_replay_noLead stepCalm,step roundTripFits
+mutant node_replay_globalCapacity stepCalm,step fullOnlyWhenFull
+mutant node_replay_resumesLate stepRestart,step resumesAfterTheClock
+
+# Apalache, on the smaller instance and the unrestricted step.
+verify node_replay_small safety 6
+
+# Replayed by crates/sigylowire-core/tests/mbt_node_replay.rs.
+# Written by gen_traces.sh with its default seed and backend.
+trace full_epoch node_replay_main stepCalm W_full steps=25
+trace room_per_epoch node_replay_main stepCalm W_roomPerEpoch steps=25
+trace late_key node_replay_main stepCalm W_lateKeyRefused steps=25
+trace log_error node_replay_main stepRestart W_acceptsAfterLogError steps=25
+trace broken_log_unneeded node_replay_main stepRestart W_brokenLogUnneeded steps=25
+trace slow_restart node_replay_main stepRestart W_slowReplay steps=25
+trace clock_past_the_log node_replay_main stepRestart W_clockPastTheLog steps=15
+trace accepts_after_restart node_replay_main stepRestart W_acceptsAfterRestart steps=25
+trace new_keys node_replay_main stepLostLog W_newKeys steps=25
+trace clock_set_back node_replay_main step W_clockSetBack steps=25
+trace crash_after_tag node_replay_main stepRestart W_crashAfterTag steps=25
+trace walk node_replay_main stepRestart seed=7 steps=22

@@ -10,6 +10,7 @@ mod replay;
 mod request;
 mod response;
 mod routing;
+mod slot_day;
 mod surb;
 
 pub use epoch::{Epoch, EpochWindow, UnixTime};
@@ -27,4 +28,5 @@ pub use request::{Command, Delivery, MalformedRequest, Request, RequestParts, Su
 pub use response::{MalformedResponse, Response, Status};
 pub(crate) use routing::frame_for_client;
 pub use routing::{Action, Forward, HopDelay, HopsLeft, NodeId, Relay};
+pub use slot_day::SlotDay;
 pub use surb::{SessionId, Surb, SurbId};

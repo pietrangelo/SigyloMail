@@ -316,7 +316,7 @@ impl TryRng for Script {
 
 impl TryCryptoRng for Script {}
 
-/// A file of `name = hex` lines written by `vectors/generate.py`.
+/// A file of `name = hex` lines from `vectors/`.
 pub struct Vectors(HashMap<&'static str, Vec<u8>>);
 
 impl Vectors {
@@ -328,6 +328,10 @@ impl Vectors {
             .map(|(name, hex)| (name, unhex(hex)))
             .collect();
         Self(values)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.0.get(name).map(Vec::as_slice)
     }
 
     pub fn bytes(&self, name: &str) -> &[u8] {
