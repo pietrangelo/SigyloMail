@@ -38,6 +38,8 @@ pub struct FakeContacts {
     pub names: Vec<MessageId>,
     /// What to confirm to the sender, duplicates included. Nothing while it is held.
     pub to_confirm: Vec<MessageId>,
+    /// The names that the other side has confirmed, each once, in order.
+    pub confirmed: Vec<MessageId>,
     /// RESEED, confirmations, filler.
     pub protocol: Vec<Vec<u8>>,
     pub dropped: usize,
@@ -59,6 +61,16 @@ impl FakeContacts {
 
     fn receive(&mut self, message: Disposition<'_>) {
         let bytes = |content: &Content| content.encode().as_bytes().to_vec();
+        if let Disposition::Deliver { content, .. }
+        | Disposition::Hold { content, .. }
+        | Disposition::Protocol(content) = message
+        {
+            for id in content.confirmed() {
+                if !self.confirmed.contains(id) {
+                    self.confirmed.push(id.clone());
+                }
+            }
+        }
         match message {
             Disposition::Deliver { id, content } => {
                 self.to_confirm.push(id.clone());

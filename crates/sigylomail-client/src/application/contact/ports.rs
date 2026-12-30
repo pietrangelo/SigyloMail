@@ -18,6 +18,14 @@ use crate::core::{
 /// not change: the state is saved, the ACK_DELETEs are queued, and a duplicate of a
 /// delivered mail is confirmed to the sender once more, because the first confirmation
 /// may be lost. What was dropped or was [`Disposition::Protocol`] does not count.
+///
+/// Every kind of content may carry confirmations ([`Content::confirmed`]). The store
+/// processes those of **every** message that it is given, delivered, held or protocol:
+/// also of a duplicate, which may carry others than the first copy, and at once, without
+/// waiting for [`ContactEffect::Confirmed`]. Mail does not come out of the contact, so
+/// nobody else sees them. A confirmation counts only for mail sent to this contact, and
+/// more than once is as once. One that matches nothing is ignored, silently: a pending
+/// contact never sent mail, so there it is so for all of them.
 pub trait ContactStore {
     /// Why the save failed.
     type Error: ::core::error::Error;

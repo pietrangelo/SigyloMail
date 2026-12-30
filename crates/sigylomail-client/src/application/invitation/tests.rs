@@ -28,8 +28,8 @@ use crate::application::contact::{
     fakes::{FakeContacts, Kind},
 };
 use crate::application::session::{
-    AuthHash, CorruptRecord, Envelope, InvitationKeys, ReceiveError, Record, Refusal, ReplierKeys,
-    ReplyError, Session, SuiteFailure, TranscriptHash,
+    AuthHash, CorruptRecord, Envelope, InvitationKeys, Record, Refusal, ReplierKeys, ReplyError,
+    Session, SuiteFailure, TranscriptHash,
     fakes::{self, Crash, Event, FakeRng, FakeSuite, Key, LOW_ORDER, dh_public, kem_public},
 };
 
@@ -44,7 +44,7 @@ const MARKER: &[u8] = b"SigyloWire/1/invite-used";
 const DAY_AT: usize = 2 + 70 + 32;
 const FLAG_AT: usize = DAY_AT + 4 + 32 + 32 + 64 + 1_636;
 /// The keys do not open what this envelope seals, or its keys are not to be used.
-const DIVERGED: RefusedReply = RefusedReply::Handshake(ReceiveError::Refused(Refusal::Diverged));
+const DIVERGED: RefusedReply = RefusedReply::Handshake(Refusal::Diverged);
 
 fn day(number: u32) -> SlotDay {
     SlotDay::new(number)
@@ -1131,18 +1131,18 @@ mod adversary {
             assert!(refused.replier.export().as_bytes() == bruno.replier.export().as_bytes());
             failures[0] += 1;
         }
-        let failure = RefusedReply::Handshake(ReceiveError::Suite(SuiteFailure));
         loop {
             let issued = alice.copy();
             alice.suite.session.fail_at(failures[1]);
             let Err(refused) = issued.accept(&alice.suite, &reply, day(TODAY)) else { break };
-            assert_eq!(refused.error, failure);
+            assert_eq!(refused.error, RefusedReply::Suite(SuiteFailure), "not to be tried again");
             assert!(refused.invitation.export().as_bytes() == alice.issued.export().as_bytes());
             failures[1] += 1;
         }
         assert!(failures[0] > 2 && failures[1] > 2, "{failures:?}");
         assert!(alice.suite.session.stop_failing() && bruno.suite.session.stop_failing());
-        alice.admits(&bruno.reply(offer));
+        // The same bytes, still in the mailbox because nobody deleted them.
+        alice.admits(&reply);
     }
 
     /// SW-130: in constant time over all 32 bytes, not over the first ones.

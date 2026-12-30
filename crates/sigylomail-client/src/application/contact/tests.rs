@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 
 use super::{
     Closed, Closing, ConfirmError, Contact, ContactError, Content, ContentKind, DayBegun,
-    MessageId, NewDayError, NotClosed, NotConfirmed, NotReceived, Opened, PendingContact, Unread,
+    MessageId, NewDayError, NotClosed, NotConfirmed, NotReceived, Opened, PendingContact,
+    ReceiveFailure, Unread,
     fakes::{FakeContacts, Kind, Peek},
 };
 use crate::application::{
@@ -23,8 +24,8 @@ use crate::application::{
         fakes::{FakeDisk, FakeSchedule, in_person_secret},
     },
     session::{
-        AuthHash, CorruptRecord, Envelope, OobSecret, Plaintext, PublicBlock, ReceiveError, Record,
-        Refusal, ReplierKeys, SendError, Session, SuiteFailure, VerifiedBlock,
+        AuthHash, CorruptRecord, Envelope, OobSecret, Plaintext, PublicBlock, Record, Refusal,
+        ReplierKeys, SendError, Session, SuiteFailure, VerifiedBlock,
         fakes::{Crash, Died, DiskFull, FakeRng, FakeStore},
     },
 };
@@ -212,7 +213,7 @@ fn saved_state(store: &FakeContacts) -> Vec<u8> {
     }
 }
 
-type Received<R> = Result<R, ContactError<ReceiveError, DiskFull>>;
+type Received<R> = Result<R, ReceiveFailure<DiskFull>>;
 type Sent = Result<Envelope, ContactError<SendError, DiskFull>>;
 
 impl Side<PendingContact> {
@@ -228,10 +229,13 @@ impl Side<PendingContact> {
         let (contact, answer) = match received {
             Ok(contact) => (contact, Ok(())),
             Err(NotReceived::Refused { contact, error }) => {
-                (contact, Err(ContactError::Session(error)))
+                (contact, Err(ReceiveFailure::Refused(error)))
             }
             Err(NotReceived::NotSaved { contact, error }) => {
-                (contact, Err(ContactError::Store(error)))
+                (contact, Err(ReceiveFailure::NotSaved(error)))
+            }
+            Err(NotReceived::Suite { contact, error }) => {
+                (contact, Err(ReceiveFailure::Suite(error)))
             }
             Err(NotReceived::Over { .. }) => panic!("over on day {today}"),
         };
@@ -678,6 +682,36 @@ fn a_mail_sent_again_is_held_and_delivered_once() {
     }
 }
 
+/// SW-119: the second copy is encrypted later, and confirms what came meanwhile. Held mail
+/// and the other kinds confirm in the same way, but a pending contact has no mail to match.
+#[test]
+fn the_confirmations_in_every_message_reach_the_store_also_in_a_duplicate() {
+    let carrying = |kind, number, confirmed: &[u8]| {
+        let confirmed: Vec<_> = confirmed.iter().copied().map(id).collect();
+        let data: &[u8] = if kind == ContentKind::Mail { &[1; 40] } else { &[] };
+        Content::new(kind, id(number), &confirmed, data).unwrap()
+    };
+    let messages = [
+        carrying(ContentKind::Mail, 1, &[50]),
+        carrying(ContentKind::Mail, 1, &[50, 51]),
+        carrying(ContentKind::Filler, 2, &[52]),
+        carrying(ContentKind::Confirmations, 3, &[51, 53]),
+    ];
+    let expected = [50, 51, 52, 53].map(id);
+    let (mut alice, mut bruno) = both_confirmed();
+    for message in &messages {
+        assert!(alice.receive(&bruno.write(message)).is_ok());
+    }
+    assert_eq!(alice.store.confirmed, expected);
+    assert_eq!(alice.store.inbox, [bytes(&messages[0])]);
+    let (mut alice, mut bruno) = one_confirmed();
+    for message in &messages {
+        alice.receives(&bruno.write(message));
+    }
+    assert_eq!(alice.store.confirmed, expected);
+    assert_eq!(alice.store.held, [bytes(&messages[0])]);
+}
+
 /// SW-124, trap A08: whoever is at the cap of a step waits for a message from us.
 #[test]
 fn a_contact_says_when_the_peer_waits_for_a_message() {
@@ -806,8 +840,7 @@ mod adversary {
         assert_eq!((alice.store.dropped, alice.store.acks), (1, 2));
         assert!(alice.store.held.is_empty());
         let again = alice.receive_at(TODAY, &envelope);
-        let Err(ContactError::Session(ReceiveError::Refused(Refusal::Duplicate { .. }))) = again
-        else {
+        let Err(ReceiveFailure::Refused(Refusal::Duplicate { .. })) = again else {
             panic!("a message was read twice: {again:?}")
         };
         alice.receives(&bruno.write(&mail(2)));
@@ -826,7 +859,7 @@ mod adversary {
         let mut forged = envelope.clone();
         forged[5_839] ^= 1;
         let (before, store) = (alice.state(), alice.store.clone());
-        let diverged = Err(ContactError::Session(ReceiveError::Refused(Refusal::Diverged)));
+        let diverged = Err(ReceiveFailure::Refused(Refusal::Diverged));
         for message in [&forged[..], &envelope[1..], &[]] {
             assert_eq!(alice.receive_at(TODAY, message), diverged);
         }
@@ -941,7 +974,7 @@ mod adversary {
         let (mut alice, mut bruno) = one_confirmed();
         alice.store.crash = Some(Crash::Refuses);
         let lost = alice.receive_at(TODAY, &bruno.write(&mail(1)));
-        assert_eq!(lost, Err(ContactError::Store(DiskFull)));
+        assert_eq!(lost, Err(ReceiveFailure::NotSaved(DiskFull)));
         alice.receives(&bruno.write(&mail(1)));
         assert_eq!(alice.confirm(TODAY).store.inbox, [bytes(&mail(1))]);
     }
@@ -1029,7 +1062,7 @@ mod adversary {
             assert!(side.store == store);
         };
         refuses(&mut alice);
-        assert_eq!(alice.receive_at(TODAY, &envelope), Err(ContactError::Store(DiskFull)));
+        assert_eq!(alice.receive_at(TODAY, &envelope), Err(ReceiveFailure::NotSaved(DiskFull)));
         same(&mut alice);
         refuses(&mut alice);
         assert!(matches!(alice.filler_at(TODAY), Err(ContactError::Store(DiskFull))));
@@ -1060,7 +1093,7 @@ mod adversary {
         let envelope = bruno.write(&mail(1));
         let (before, store) = (alice.state(), alice.store.clone());
         alice.store.crash = Some(Crash::Refuses);
-        assert!(matches!(alice.receive(&envelope), Err(ContactError::Store(DiskFull))));
+        assert!(matches!(alice.receive(&envelope), Err(ReceiveFailure::NotSaved(DiskFull))));
         alice.store.crash = Some(Crash::Refuses);
         let mail = mail(2);
         let sent = alice.contact.write(&alice.suite, &mut alice.store, &mail, &mut alice.rng);
@@ -1266,15 +1299,59 @@ mod adversary {
         }
     }
 
+    /// SW-061, SW-124: whichever derivation fails, the message is not refused. Deleting its
+    /// blob would lose it, because it opens at the next try. A forged one is refused.
+    #[test]
+    fn a_message_that_a_library_did_not_open_is_not_refused_and_opens_on_retry() {
+        let failure = Err(ReceiveFailure::Suite(SuiteFailure));
+        let refusal = Err(ReceiveFailure::Refused(Refusal::Diverged));
+        let forged = |envelope: &[u8]| {
+            let mut forged = envelope.to_vec();
+            forged[5_839] ^= 1;
+            forged
+        };
+        let (mut alice, mut bruno) = one_confirmed();
+        let envelope = bruno.write(&mail(1));
+        let (before, store, mut failures) = (alice.state(), alice.store.clone(), 0);
+        loop {
+            alice.suite.session.fail_at(failures);
+            let received = alice.receive_at(TODAY, &envelope);
+            if received.is_ok() {
+                break;
+            }
+            assert_eq!(received, failure, "derivation {failures}");
+            assert!(alice.state() == before && alice.store == store);
+            assert_eq!(alice.receive_at(TODAY, &forged(&envelope)), refusal);
+            failures += 1;
+        }
+        assert!(failures > 2 && alice.suite.session.stop_failing());
+        assert_eq!(alice.store.held, [bytes(&mail(1))]);
+
+        let (mut carla, mut dario) = both_confirmed();
+        let envelope = dario.write(&mail(1));
+        let (before, store, mut failures) = (carla.state(), carla.store.clone(), 0);
+        loop {
+            carla.suite.session.fail_at(failures);
+            let received = carla.receive(&envelope).map(|content| assert!(content.is_none()));
+            if received.is_ok() {
+                break;
+            }
+            assert_eq!(received, failure, "derivation {failures}");
+            assert!(carla.state() == before && carla.store == store);
+            let refused = carla.receive(&forged(&envelope)).map(|_| ());
+            assert_eq!(refused, refusal);
+            failures += 1;
+        }
+        assert!(failures > 2 && carla.suite.session.stop_failing());
+        assert_eq!(carla.store.inbox, [bytes(&mail(1))]);
+    }
+
     /// Whichever derivation fails, nothing changes and nothing is saved.
     #[test]
     fn a_library_that_fails_leaves_the_contact_as_it_was() {
         let (mut alice, mut bruno) = one_confirmed();
         let envelope = bruno.write(&mail(1));
         let (before, store) = (alice.state(), alice.store.clone());
-        alice.suite.session.fail_at(0);
-        let failure = Err(ContactError::Session(ReceiveError::Suite(SuiteFailure)));
-        assert_eq!(alice.receive_at(TODAY, &envelope), failure);
         alice.suite.session.fail_at(0);
         let failed = alice.filler_at(TODAY);
         assert!(matches!(failed, Err(ContactError::Session(SendError::Suite(SuiteFailure)))));
@@ -1294,7 +1371,10 @@ mod adversary {
             contact.receive(&FakeSchedule::default(), store, &[1], day(today)).err().unwrap()
         };
         let failed = received(alice.contact, &mut alice.store, TODAY);
-        assert_eq!(format!("{failed:?}"), "Refused { error: Refused(Diverged), .. }");
+        assert_eq!(format!("{failed:?}"), "Refused { error: Diverged, .. }");
+        let late = both_pending().0;
+        let failed = NotReceived::Suite::<DiskFull> { contact: late.contact, error: SuiteFailure };
+        assert_eq!(format!("{failed:?}"), "Suite { error: SuiteFailure, .. }");
         let late = both_pending().0;
         let failed = received(late.contact, &mut alice.store.clone(), LIMIT + 1);
         assert_eq!(format!("{failed:?}"), "Over");

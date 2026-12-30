@@ -219,6 +219,6 @@ pub use crate::core::contact::content::{
 pub(crate) use machine::filler;
 pub use machine::{
     Closed, Closing, ConfirmError, Contact, ContactError, DayBegun, NewDayError, NotClosed,
-    NotConfirmed, NotReceived, Opened, PendingContact, Unread,
+    NotConfirmed, NotReceived, Opened, PendingContact, ReceiveFailure, Unread,
 };
 pub use ports::{ContactChange, ContactEffect, ContactStore, Disposition};

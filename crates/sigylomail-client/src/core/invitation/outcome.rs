@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use crate::core::session::outcome::{ReceiveError, ReplyError};
+use crate::core::session::outcome::{ReceiveError, Refusal, ReplyError, SuiteFailure};
 
 /// The bytes are not an invitation of this version. It does not say why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -53,7 +53,20 @@ pub enum RefusedReply {
     NotAReply,
     /// The handshake failed: whoever wrote it does not have the secrets.
     #[error(transparent)]
-    Handshake(#[from] ReceiveError),
+    Handshake(Refusal),
+    /// A library failed, and nobody knows whether the reply is genuine. There must be no
+    /// ACK_DELETE: the same reply may open the session at the next try.
+    #[error(transparent)]
+    Suite(SuiteFailure),
+}
+
+impl From<ReceiveError> for RefusedReply {
+    fn from(error: ReceiveError) -> Self {
+        match error {
+            ReceiveError::Refused(refusal) => Self::Handshake(refusal),
+            ReceiveError::Suite(failure) => Self::Suite(failure),
+        }
+    }
 }
 
 /// Why the replier does not take an invitation.

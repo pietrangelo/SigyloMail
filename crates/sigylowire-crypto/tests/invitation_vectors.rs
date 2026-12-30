@@ -19,7 +19,7 @@ use sigylomail_client::{
         Known, MalformedCard, Mode, Preparation, ReceivedInvitation, RefusedReply, Replier,
         ReplyCard, SafetyCode, Scanned, Source,
     },
-    session::{AuthHash, DhPublic, Envelope, ReceiveError, Record, Refusal, TranscriptHash},
+    session::{AuthHash, DhPublic, Envelope, Record, Refusal, TranscriptHash},
 };
 use sigylowire_core::SlotDay;
 use sigylowire_crypto::ClientSuite;
@@ -320,8 +320,7 @@ mod adversary {
         let refused = alice.accept(&ClientSuite, &hers[..], TODAY).err().unwrap();
         assert_eq!(refused.error, RefusedReply::NotTheCard);
         let refused = refused.invitation.accept(&ClientSuite, &spliced, TODAY).err().unwrap();
-        let diverged = ReceiveError::Refused(Refusal::Diverged);
-        assert_eq!(refused.error, RefusedReply::Handshake(diverged));
+        assert_eq!(refused.error, RefusedReply::Handshake(Refusal::Diverged));
         assert!(refused.invitation.accept(&ClientSuite, &genuine[..], TODAY).is_ok());
     }
 

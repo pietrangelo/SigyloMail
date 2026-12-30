@@ -157,7 +157,8 @@ impl IssuedInvitation {
     ///
     /// # Errors
     ///
-    /// [`Unaccepted`], with the invitation unchanged.
+    /// [`Unaccepted`], with the invitation unchanged. After [`RefusedReply::Suite`] there
+    /// must be no ACK_DELETE of the blob: it is tried again.
     pub fn accept<S: InvitationSchedule + SessionSuite>(
         self,
         suite: &S,

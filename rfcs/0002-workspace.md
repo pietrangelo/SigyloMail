@@ -446,7 +446,8 @@ impl Cancellation {
 }
 pub struct NotCancelled<E> { pub cancellation: Cancellation, pub error: E }
 
-pub enum RefusedReply { Over, NoCardYet, NotTheCard, NotAReply, Handshake(ReceiveError) }
+/// `Suite`: a library failed, so nobody knows whether the reply is genuine. No ACK_DELETE: it is tried again.
+pub enum RefusedReply { Over, NoCardYet, NotTheCard, NotAReply, Handshake(Refusal), Suite(SuiteFailure) }
 /// The transaction is `ContactEffect::Accepted`. The content is `None` if the contact is pending,
 /// and otherwise as from `Contact::receive`.
 impl AcceptedReply {
@@ -534,6 +535,8 @@ impl Content {
 /// One transaction of one contact, with the same promise as `SessionStore`: all, or `Err` and nothing.
 /// It removes duplicates (SW-119): mail with a `msg_id` already held or delivered for this contact is neither
 /// stored nor shown again, until the contact is closed. State and ACK_DELETEs go on as always.
+/// It also processes the confirmations of every message, whatever its kind, duplicates included: they count only
+/// for mail sent to this contact, more than once is as once, and those that match nothing are ignored.
 pub trait ContactStore {
     type Error: core::error::Error;
     fn commit(&mut self, change: ContactChange<'_>) -> Result<(), Self::Error>;
@@ -601,19 +604,23 @@ impl Contact {
     pub fn deposit_again<T: ContactStore>(&mut self, store: &mut T) -> Result<Option<Envelope>, T::Error>;
     /// RESEED, confirmations and filler come out. `None`: mail, which only the store delivers, or malformed.
     pub fn receive<S: SessionSuite, T: ContactStore>(&mut self, suite: &S, store: &mut T, message: &[u8])
-        -> Result<Option<Content>, ContactError<ReceiveError, T::Error>>;
+        -> Result<Option<Content>, ReceiveFailure<T::Error>>;
     pub fn reply_due(&self) -> bool;
     pub fn safety_code(&self, suite: &impl InvitationSchedule) -> Result<SafetyCode, SuiteFailure>;
     pub fn new_day<T: ContactStore>(&mut self, store: &mut T, today: SlotDay) -> Result<(), T::Error>;
 }
 /// `Over` only from a pending contact.
 pub enum ContactError<C, E> { Over, Session(C), Store(E) }
-/// The ACK_DELETE is due after `Refused`, never after `NotSaved`, and after `Over` only with the closing.
+/// The ACK_DELETE is due after `Refused`, never after `Suite` or `NotSaved`, and after `Over` only with the closing.
+/// After `Suite` the same envelope is tried again.
 pub enum NotReceived<E> {
-    Refused { contact: PendingContact, error: ReceiveError },
+    Refused { contact: PendingContact, error: Refusal },
+    Suite { contact: PendingContact, error: SuiteFailure },
     NotSaved { contact: PendingContact, error: E },
     Over { closing: Closing },
 }
+/// From `Contact::receive`, with the same rule.
+pub enum ReceiveFailure<E> { Refused(Refusal), Suite(SuiteFailure), NotSaved(E) }
 pub struct NotConfirmed<E> { pub contact: PendingContact, pub error: ConfirmError<E> }
 pub enum ConfirmError<E> { Over, Store(E) }
 pub enum DayBegun { Pending(PendingContact), Closed(Closed) }
@@ -792,7 +799,7 @@ pub enum Refusal {
     Diverged,
 }
 /// `Suite`: a library failed. It is neither of the two refusals. The state is unchanged and,
-/// as when a save fails, no ACK_DELETE is queued. It cannot depend on the received bytes: only a derivation
+/// as when a save fails, no ACK_DELETE is queued: the envelope is tried again. The failure cannot depend on the received bytes: only a derivation
 /// or a cipher of fixed length can fail. Any failure that depends on the input is `Diverged`.
 pub enum ReceiveError { Refused(Refusal), Suite(SuiteFailure) }
 /// `AwaitingReply`: the step is full, nothing was encrypted (SW-119).
@@ -878,7 +885,7 @@ impl Incoming<'_> {
 ```
 
 - **Atomicity.** `SessionStore` is implemented in this crate over `ContactStore`, and `ContactStore`, still to be written, over `ClientStore`, with one `StoreTx` per `commit`. The latter closes the envelope in the two blobs with `BlobCipher` inside the transaction, so the session knows neither slots nor contacts. The envelope that `commit` returns is already saved: what leaves the device are the saved blobs.
-- **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`, `NotReceived::Refused` included: then it saves the ACK_DELETE alone, because the session has not changed. If that save, or a `commit`, fails there is no ACK_DELETE (SW-061). `Refusal` reaches the interface, never the network (SW-124).
+- **ACK_DELETE.** The client queues it after a `commit` of `Incoming` or `NewAcceptance` and, equally, after a `Refused`, `NotReceived::Refused` included: then it saves the ACK_DELETE alone, because the session has not changed. If that save, a `commit` or a library (`Suite`) fails there is no ACK_DELETE (SW-061), and the envelope is tried again. `Refusal` reaches the interface, never the network (SW-124).
 - **`deposit_again`** is called only with `awaiting_reply`, or after `Duplicate { deposit_again: true }`.
 - **`KeyDerivation` is neither reused nor replaced.** The session has its own port, `SessionKeySchedule`, with typed secrets. That of `mix` extracts from a single `LayerSecret`, the handshake from four secrets. It stays where it is, and its move to `core` (§5) concerns slots, not the session. The session also defines its own `SuiteFailure`, so the client does not depend on `mix`.
 

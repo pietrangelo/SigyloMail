@@ -22,7 +22,7 @@ use crate::{
         session::{
             codec::{Kind, Reader},
             envelope::Envelope,
-            outcome::{CorruptRecord, ReceiveError, SendError, SuiteFailure},
+            outcome::{CorruptRecord, ReceiveError, Refusal, SendError, SuiteFailure},
             record::Record,
         },
     },
@@ -176,7 +176,12 @@ impl PendingContact {
         let mut bridge = Bridge::new(store, self.status());
         let incoming = match self.session.receive(suite, message) {
             Ok(incoming) => incoming,
-            Err(error) => return Err(NotReceived::Refused { contact: self, error }),
+            Err(ReceiveError::Refused(error)) => {
+                return Err(NotReceived::Refused { contact: self, error });
+            }
+            Err(ReceiveError::Suite(error)) => {
+                return Err(NotReceived::Suite { contact: self, error });
+            }
         };
         if let Err(error) = incoming.commit(&mut bridge) {
             return Err(NotReceived::NotSaved { contact: self, error });
@@ -319,17 +324,17 @@ impl Contact {
     ///
     /// # Errors
     ///
-    /// [`ContactError`], never `Over`: the contact is as before. The ACK_DELETE of the
-    /// blob is due all the same, unless the error is of the store (SW-061).
+    /// [`ReceiveFailure`]: the contact is as before. It also says whether the ACK_DELETE
+    /// of the blob is due (SW-061).
     pub fn receive<S: SessionSuite, T: ContactStore>(
         &mut self,
         suite: &S,
         store: &mut T,
         message: &[u8],
-    ) -> Result<Option<Content>, ContactError<ReceiveError, T::Error>> {
+    ) -> Result<Option<Content>, ReceiveFailure<T::Error>> {
         let mut bridge = Bridge::new(store, Status::Confirmed);
-        let incoming = self.session.receive(suite, message).map_err(ContactError::Session)?;
-        incoming.commit(&mut bridge).map_err(ContactError::Store)?;
+        let incoming = self.session.receive(suite, message)?;
+        incoming.commit(&mut bridge).map_err(ReceiveFailure::NotSaved)?;
         Ok(bridge.released)
     }
 
@@ -377,6 +382,30 @@ pub enum ContactError<C, E> {
     Store(#[source] E),
 }
 
+/// Why a confirmed contact received nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum ReceiveFailure<E> {
+    /// The session refused. The ACK_DELETE of the blob is due all the same.
+    #[error("the session refused")]
+    Refused(#[source] Refusal),
+    /// A library failed, and nobody knows what the message is. There must be no
+    /// ACK_DELETE: the same message may open at the next try.
+    #[error("a library failed")]
+    Suite(#[source] SuiteFailure),
+    /// The store did not save. There must be no ACK_DELETE.
+    #[error("the store failed")]
+    NotSaved(#[source] E),
+}
+
+impl<E> From<ReceiveError> for ReceiveFailure<E> {
+    fn from(error: ReceiveError) -> Self {
+        match error {
+            ReceiveError::Refused(refusal) => Self::Refused(refusal),
+            ReceiveError::Suite(failure) => Self::Suite(failure),
+        }
+    }
+}
+
 /// Why a pending contact received nothing. Its `Debug` shows only the cause.
 #[derive(Error)]
 pub enum NotReceived<E> {
@@ -387,7 +416,17 @@ pub enum NotReceived<E> {
         contact: PendingContact,
         /// The cause.
         #[source]
-        error: ReceiveError,
+        error: Refusal,
+    },
+    /// A library failed, and nobody knows what the message is. There must be no
+    /// ACK_DELETE: the same message may open at the next try.
+    #[error("a library failed")]
+    Suite {
+        /// The contact, as it was.
+        contact: PendingContact,
+        /// The cause.
+        #[source]
+        error: SuiteFailure,
     },
     /// The store did not save. There must be no ACK_DELETE.
     #[error("the store failed")]
@@ -411,6 +450,7 @@ impl<E: fmt::Debug> fmt::Debug for NotReceived<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, error): (_, &dyn fmt::Debug) = match self {
             Self::Refused { error, .. } => ("Refused", error),
+            Self::Suite { error, .. } => ("Suite", error),
             Self::NotSaved { error, .. } => ("NotSaved", error),
             Self::Over { .. } => return f.write_str("Over"),
         };
