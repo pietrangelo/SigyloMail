@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 const SKILLS: &str = ".claude/skills";
 const TRAPS: &str = ".claude/skills/sigylowire/references/traps.md";
-const SPEC: &str = "rfcs/0001-sigylowire-v0.1.md";
+/// Documents that define `SW-nnn` requirements.
+const SPECS: [&str; 2] = ["rfcs/0001-sigylowire-v0.1.md", "rfcs/0003-e2e-session.md"];
 
 /// Limit in bytes. Out of space? Cut or move to `references/`, do not raise the limit.
 fn budget(page: &Path) -> usize {
@@ -169,8 +170,8 @@ fn requirements(text: &str) -> BTreeSet<&str> {
 
 #[test]
 fn every_cited_requirement_exists_in_the_spec() {
-    let spec = read(Path::new(SPEC));
-    let known = requirements(&spec);
+    let specs = SPECS.map(|spec| read(Path::new(spec)));
+    let known: BTreeSet<&str> = specs.iter().flat_map(|spec| requirements(spec)).collect();
     for page in pages() {
         for id in requirements(&read(&page)) {
             assert!(

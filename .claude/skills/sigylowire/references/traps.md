@@ -12,7 +12,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | M04 | ACK_DELETE only on real flows, or also after an empty read | which flows are dummy; after an empty read it deletes a `Blob` that arrived and was never read | after every opened `Blob`, on real and dummy flows, to both replicas (SW-061) | same deletions for real and dummy flows; empty FETCH, then DEPOSIT: the `Blob` stays |
 | M05 | distinct network errors | the cause of the refusal | a single observable outcome | every cause produces the same response |
 | M06 | retransmitting the same bytes | the two sends are linkable | new layers at every send | two sends of the same message differ |
-| M07 | ratchet header in the clear in the `Blob` | the slots of a conversation | second AEAD layer with a key derived from the slot | no ratchet byte visible in the `Blob` |
+| M07 | envelope header in the clear in the `Blob` | the slots of a conversation | second AEAD layer with a key derived from the slot | no byte of the envelope visible in the `Blob` |
 | M08 | as many fragments as needed | the size of the message | fixed size classes | messages of the same class, same number of frames |
 | M09 | putting the slot in the routing header | a tagged packet loses its body but arrives with the slot readable | slot in the payload protected by the wide-block cipher | bit-flip in the body at the first hop, the last one does not recover the slot |
 | M10 | accepting any credential issuance key | one key per user makes the user traceable | a single key per day for the whole network, published in the epoch document (SW-090) | key absent from the document, credential refused |
@@ -20,6 +20,7 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | M12 | going through the gateway of the operator that hosts the mailbox | a single operator sees IP, slots and times | different operators, otherwise the request waits (SW-013) | over many random routes, never the same operator |
 | M13 | regenerating only the freshly freed filler of the header | two colluding mixes pass each other a mark through an honest node | rewrite all the filler at every hop (SW-035) | mark in every byte of the filler, absent on output |
 | M14 | excluding the gateway's operator from the choice of mixes | the mailbox sees which operator never appears and derives the gateway from it | uniform choice among triples of different operators, without looking at gateway and mailbox (SW-010) | the gateway's operator appears among the mixes with the expected frequency |
+| M15 | ACK_DELETE only if the session accepts the envelope | the mailbox recognises duplicates and forks from the missing deletions | ACK_DELETE after the opening of the blob layer, whatever the session answers (SW-124) | same deletions for a good, a duplicate and a diverged envelope |
 
 ## Degradation and replay
 
@@ -30,18 +31,22 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | D03 | filter in memory only | the restart reopens replay | persist the set, or save the highest epoch ever opened before its first frame and on restart accept only epochs later than it and than all those open by the clock; if that number is missing or unreadable, new keys (SW-042) | replay after restart refused |
 | D04 | negotiating the version | downgrade and recognisable groups of users | one version per epoch, bound to the key derivation | altered version refused |
 | D05 | accepting the epoch received from the server | tracking or replay | epoch document equal for everyone, signed by several authorities, monotonic (SW-024, SW-025) | an earlier epoch and a document with insufficient signatures are refused |
-| D06 | sending and then saving the ratchet | a crash reuses key and nonce | save state and outbox together, then send | crash between the two steps, no reuse |
+| D06 | sending and then saving the ratchet | a crash loses the position, or puts another blob in the same slot | save state and blob together, and let the envelope out only afterwards (SW-118) | crash at every step, no envelope outside before the save |
 | D07 | header MAC as protection of the body | a mix tags the packet | wide-block cipher, verification at the last hop | bit-flip in the body refused at delivery |
 | D08 | falling back to X25519 alone if the PQ key is missing | the attacker removes it and gets the classical one | fail | PQ prekey absent or altered, no session |
-| D09 | PQ only in the handshake | traffic recorded today, ratchet read tomorrow | ratchet with a periodic PQ contribution | after N exchanges the key depends on a new KEM |
+| D09 | PQ only in the handshake | traffic recorded today, ratchet read tomorrow | KEM secret in the root of every even step (SW-113) | changing only the KEM secret of a step changes all the later keys |
 | D10 | treating a successful `decapsulate` as proof of authenticity | ML-KEM does not signal an altered ciphertext: it returns another secret | wait for the verification of the MAC or the AEAD | altered ciphertext, error from the AEAD and no effect on the state |
-| D11 | restoring the ratchet from a backup and continuing | two copies of the state produce the same key and the same nonce | fresh randomness in the key of every message, new session after a restore | two copies of the same state, no equal key/nonce pair |
+| D11 | restoring the ratchet from a backup and continuing | two copies of the state encrypt different messages with the same keys | `fresh` tied to randomness and plaintext (SW-115), no session state in the backup, new session after a restore (SW-075) | two copies of the same state, repeated randomness too: no key pair for two plaintexts |
 | D12 | leaving slot and epoch out of the authenticated data | a `Blob` is valid in another mailbox or epoch too | bind them to the associated data of the AEAD | context changed, AEAD error even with an empty filter |
 | D13 | mixnet layers with X25519 only | whoever records today reads the social graph tomorrow | hybrid KEM in every layer | the key of every layer changes if the ML-KEM secret changes |
 | D14 | after a restart without history, trusting the clock to know which epochs are already open | with the clock a few seconds behind, a used epoch looks new and the replay passes | save the highest epoch ever opened before its first frame and on restart follow D03 (SW-042) | restart with the clock set back, replay refused |
 | D15 | safety code computed over the identity keys only | whoever has `inv` and breaks X25519 replies first with the replier's own identity key, and the codes match | derive it from the `transcript_hash` of the handshake (SW-133) | replier replaced with the same identity key, different code |
-| D16 | reopening a contact after a restore through the existing flow | a block found there could come from whoever stole the backup, and after a RESEED the restored roots no longer match | new out-of-band invitation, contact unverified again (SW-135) | after acceptance, no read of the old flows and nothing accepted from the old session |
+| D16 | reopening a contact after a restore through the existing flow | a block found there could come from whoever stole the backup, and after a RESEED the restored roots no longer match | new out-of-band invitation, old confirmation not inherited (SW-135) | after acceptance, no read of the old flows and nothing accepted from the old session |
 | D17 | taking the first day of the flows from the slot of the reply | whoever has `inv` redeposits it on another day: different roots, equal safety codes | compute it from the expiry day of the invitation (SW-137) | reply redeposited on another day, same roots |
+| D18 | reply card with only the fingerprint of the replier's keys | whoever has `inv` and breaks X25519 computes the private keys from the reply and completes the handshake with the same public keys | also a secret `conf`, mixed into the handshake (SW-140, SW-141) | X25519 private keys known, `conf` unknown: reply refused |
+| D19 | reporting recovery from the day the step was completed | whoever copied the older `ek` seed still reads that step: the client says "recovered" too early | count from the day the KEM material was generated (SW-129) | recovery day equal to the generation day, for both roles |
+| D20 | sending the RESEED inside a compromised step | whoever copied the state reads the new secret, and keeps following the flow | count on a RESEED only if sent in a step already recovered (RFC 0003, §11) | copy of the state: RESEED in a compromised step followed, in a recovered one not |
+| D21 | expecting every fork of a session to be noticed | inside an open sending chain the two copies have the same digest: real messages become duplicates, in silence | look at the missing confirmations too; "diverged" comes only with a new step (RFC 0003, §10) | two copies in the same chain: duplicates without notice; after a new step: notice |
 
 ## Availability
 
@@ -51,9 +56,10 @@ Forms that look correct and weaken the protocol. Every entry has the test that m
 | A02 | evicting old tags when the filter is full | replay reopened | capacity per epoch, then explicit refusal | full filter, the known tag stays refused |
 | A03 | Bloom filter alone | legitimate messages lost silently | exact set with a capacity | no new tag refused below capacity |
 | A04 | deposit open to anyone who knows the slot | slot saturated | write proof verified by the node | deposit without proof refused |
-| A05 | following any ratchet skip | a huge index imposes millions of derivations | limit on the skip, checked before deriving | beyond the limit, refusal with zero derivations |
+| A05 | following any ratchet skip | a huge index imposes millions of derivations | limit on the positions of a step, checked before deriving (SW-116) | position 2000: refusal with zero derivations |
 | A06 | stopping the client when a hash of the epoch document does not match | a single lying mailbox shuts down whoever it wants | stop only with two different and valid documents for the same epoch (SW-063) | false hash from one mailbox: warning, sending rate unchanged |
 | A07 | giving initial credit to every new connection | whoever reconnects exceeds the rate limit | zero credit, accrued over time (SW-092) | many reconnections do not send more than one stable connection |
+| A08 | refusing to send at the cap of a step until the peer replies | after a long loss in one direction both are at the cap and wait forever | deposit the last envelope again every day, and answer a peer that is at the cap or repeats itself (SW-119, SW-124) | both at the cap, link healed: the session goes on |
 
 ## Rust
 
