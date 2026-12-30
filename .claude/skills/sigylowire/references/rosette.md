@@ -52,6 +52,8 @@ In Sigylo the domain admits only `zeroize`. The other three libraries are an ext
 - The comment of the port says what its implementer must guarantee, for example "never returns unauthenticated text".
 - A domain is tested with deterministic doubles, without cryptographic libraries. The real libraries are tested in the adapter's tests.
 
+The state machine of the E2E session is domain logic: it lives in `sigylomail-client`, not in the adapter ([RFC 0002, §6.4](../../../../rfcs/0002-workspace.md#64-client-in-sigylomail-client)).
+
 `sigylowire-crypto` implements the cryptographic ports and defines none:
 
 | Domain | Cryptographic ports |
@@ -59,7 +61,7 @@ In Sigylo the domain admits only `zeroize`. The other three libraries are an ext
 | `sigylowire-core` | key derivation (`KeyDerivation`) |
 | `sigylowire-mix` | KEM, encryption of header and payload, signatures |
 | `sigylowire-mailbox` | verification of tokens and proof of work |
-| `sigylomail-client` | token collection, computation of the proof of work, ratchet, blob encryption |
+| `sigylomail-client` | token collection, computation of the proof of work, blob encryption and, for the E2E session, X25519, ML-KEM-1024, key schedule, message cipher |
 
 ## Status
 

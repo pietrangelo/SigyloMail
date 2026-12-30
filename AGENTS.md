@@ -39,8 +39,9 @@ Correct a rule where it lives. Elsewhere put a link, never a copy.
 | Topic | Owner |
 |---|---|
 | Threat model, format, sizes, epochs, commands, suites, `SW-nnn` requirements | Specification: [RFC 0001](rfcs/0001-sigylowire-v0.1.md) |
+| E2E handshake and ratchet: keys, envelope, state, limits, SW-110 to SW-129 | [RFC 0003](rfcs/0003-e2e-session.md) |
 | Libraries, versions, traits still to be written | Workspace design: [RFC 0002](rfcs/0002-workspace.md) |
-| Numeric values in the code | `layout` module of `sigylowire-core` |
+| Numeric values in the code | `layout` module of `sigylowire-core`; those of the E2E session in `sigylomail-client` (RFC 0002, §6.4) |
 | Vocabulary | `references/domain.md` |
 | Rings, crate roles, ports | `references/rosette.md` |
 | Errors already identified and their tests | `references/traps.md` |

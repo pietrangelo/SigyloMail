@@ -10,7 +10,7 @@ description: Write or change Rust code of SigyloWire and SigyloMail. Use it when
 - **Inner cycle:** follow [`sigylowire-slice`](../sigylowire-slice/SKILL.md).
 - **Before delivering:** compare the diff with the [traps](references/traps.md).
 
-> **Status:** pre-alpha, no audit. The source is [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md): the `SW-nnn` requirements cited here are there, with their test.
+> **Status:** pre-alpha, no audit. The source is [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md): the `SW-nnn` requirements cited here are there, with their test. Those of the E2E session are in [RFC 0003](../../../rfcs/0003-e2e-session.md).
 
 ## Write it this way
 
@@ -55,7 +55,7 @@ The order is a security property: recording a tag before authenticating lets the
 
 | You need | Use | Do not write |
 |---|---|---|
-| Post-quantum handshake and ratchet | `libsignal-protocol` (PQXDH, Triple Ratchet) | a ratchet |
+| Post-quantum handshake and ratchet | the session of [RFC 0003](../../../rfcs/0003-e2e-session.md) in `sigylomail-client`, over library primitives | a second ratchet, or a variant of it |
 | Hybrid KEM per layer | X-Wing from an existing crate | a combination of secrets |
 | Layered packets | the codec of the specification, written only once because no mature PQ crate exists | local variants of the format |
 | Comparisons and wiping | `subtle`, `zeroize` | XOR loops, `fill(0)` |
@@ -68,6 +68,7 @@ Versions: [RFC 0002, §7](../../../rfcs/0002-workspace.md#7-libraries). Audits a
 | You need | Read |
 |---|---|
 | Format, commands, `SW-nnn` requirements and their tests | [RFC 0001](../../../rfcs/0001-sigylowire-v0.1.md) |
+| E2E handshake and ratchet | [RFC 0003](../../../rfcs/0003-e2e-session.md) |
 | Terms, invariants, owning crate | [`references/domain.md`](references/domain.md) |
 | Rings, crate roles, ports | [`references/rosette.md`](references/rosette.md) |
 | Why an obvious form is dangerous, and the test that blocks it | [`references/traps.md`](references/traps.md) |

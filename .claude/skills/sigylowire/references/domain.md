@@ -16,6 +16,15 @@ If a row names several crates, the first is the owner; the others implement or u
 | `Action` | Outcome of the opening: `Forward`, `Deliver` to the mailbox or `DeliverToClient` | an intermediate node sees neither padding nor command; the gateway of a client passes the payload on unchecked | `sigylowire-core` |
 | `SlotId` | Name of a single-use place in a mailbox | not linkable to other slots of the same client | type in `sigylowire-core`, slot lifetime in `sigylowire-mailbox` |
 | `SlotChain` | Derivation of the slots from a shared secret | no slot reveals the next one | `sigylomail-client` |
+| `Session` | State of the E2E encryption with one contact | a refused message leaves it unchanged; a single owner (SW-121, SW-128) | `sigylomail-client` |
+| Step | One sending chain of a session, numbered by a single counter: even for the replier, odd for the inviter | opens only after a message of the step before (SW-114, SW-120) | `sigylomail-client` |
+| `Envelope` | Encrypted message of a session, the content of a `Blob` | fixed size; leaves the session only after the save (SW-116, SW-118) | `sigylomail-client` |
+| Last envelope | Most recent envelope of the sending step | goes into a new slot, identical, only at the cap or when a reply is due (SW-119) | `sigylomail-client` |
+| `SkippedKey` | Message key kept for an envelope not yet arrived | bounded in number and days, deleted when used (SW-126, SW-127) | `sigylomail-client` |
+| Closed step | Receiving step already passed, remembered by its digest | an envelope of a step with another digest, or not listed, is `Diverged` (SW-120) | `sigylomail-client` |
+| Reply due | The peer is waiting for one of our messages to go on | an ordinary deposit turn, never extra traffic (SW-124) | `sigylomail-client` |
+| `Refusal` | Why a session refuses an envelope: `Duplicate` or `Diverged` | never visible on the network (SW-124) | `sigylomail-client` |
+| Recovery day | Day on which this device last created KEM material that entered the root | never the day the step was completed (SW-129) | `sigylomail-client` |
 | `WriteCap`, `DeleteCap` | Right to deposit, right to delete | distinct types; reading does not require one, FETCH shows only the `SlotId` | `sigylowire-core` |
 | `Blob` | Encrypted content of a slot | fixed size, opaque to the mailbox | `sigylowire-core` |
 | Cell | Content of the payload, behind the check zeros: a `Request` or a `Response` | one size, fixed offsets | `sigylowire-core` |
