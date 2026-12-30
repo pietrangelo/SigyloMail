@@ -11,7 +11,7 @@ use rand_core::CryptoRng;
 use sigylomail_client::{
     contact::{
         ContactChange, ContactEffect, ContactStore, Content, ContentKind, Disposition, MessageId,
-        Opened,
+        Opened, Unread,
     },
     invitation::{
         Answer, CardDigest, CardSecret, Invitation, InvitationChange, InvitationFlowSecret,
@@ -163,10 +163,10 @@ impl ContactStore for Contacts {
         };
         self.record = contact.as_bytes().to_vec();
         match effect {
-            ContactEffect::Received { message: Disposition::Deliver(mail) } => {
+            ContactEffect::Received { message: Disposition::Deliver { content: mail, .. } } => {
                 self.inbox.push(mail.data().to_vec());
             }
-            ContactEffect::Received { message: Disposition::Hold(mail) } => {
+            ContactEffect::Received { message: Disposition::Hold { content: mail, .. } } => {
                 self.held.push(mail.data().to_vec());
             }
             ContactEffect::Confirmed => self.inbox.append(&mut self.held),
@@ -259,10 +259,10 @@ fn an_invitation_in_person_leads_both_sides_to_write_to_each_other() {
     };
     assert_eq!(alice.safety_code(&ClientSuite).unwrap(), bruno.safety_code(&ClientSuite).unwrap());
     let sent = alice.write(&ClientSuite, &mut ours, &mail(b"ciao"), &mut rng).unwrap();
-    let read = bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().unwrap();
-    assert_eq!((read.kind(), read.data()), (ContentKind::Mail, &b"ciao"[..]));
+    // Mail reaches the user through the store.
+    assert!(bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().is_none());
     let sent = bruno.write(&ClientSuite, &mut theirs, &mail(b"hello"), &mut rng).unwrap();
-    assert!(alice.receive(&ClientSuite, &mut ours, sent.as_bytes()).unwrap().is_some());
+    assert!(alice.receive(&ClientSuite, &mut ours, sent.as_bytes()).unwrap().is_none());
     assert_eq!((ours.inbox, theirs.inbox), (vec![b"hello".to_vec()], vec![b"ciao".to_vec()]));
 }
 
@@ -271,14 +271,14 @@ fn an_invitation_in_person_leads_both_sides_to_write_to_each_other() {
 fn a_remote_invitation_leads_to_mail_only_after_the_codes_are_compared() {
     let mut rng = rng();
     let (mut ours, mut theirs) = meet(Mode::Remote, &mut rng);
-    let (Opened::Pending(mut alice), Opened::Pending(bruno)) = (ours.restart(), theirs.restart())
+    let (Opened::Pending(alice), Opened::Pending(bruno)) = (ours.restart(), theirs.restart())
     else {
         panic!("a remote contact is confirmed")
     };
     assert_eq!(alice.safety_code(&ClientSuite).unwrap(), bruno.safety_code(&ClientSuite).unwrap());
     let mut bruno = bruno.confirm(&mut theirs, TODAY).ok().unwrap();
     let sent = bruno.write(&ClientSuite, &mut theirs, &mail(b"hello"), &mut rng).unwrap();
-    alice.receive(&ClientSuite, &mut ours, sent.as_bytes(), TODAY).unwrap();
+    let mut alice = alice.receive(&ClientSuite, &mut ours, sent.as_bytes(), TODAY).ok().unwrap();
     assert_eq!((ours.inbox.len(), ours.held.len()), (0, 1));
     let filler = alice.filler(&ClientSuite, &mut ours, TODAY, &mut rng).unwrap();
     let read = bruno.receive(&ClientSuite, &mut theirs, filler.as_bytes()).unwrap().unwrap();
@@ -286,7 +286,8 @@ fn a_remote_invitation_leads_to_mail_only_after_the_codes_are_compared() {
     let mut alice = alice.confirm(&mut ours, TODAY).ok().unwrap();
     assert_eq!((&ours.inbox[..], ours.held.len()), (&[b"hello".to_vec()][..], 0));
     let sent = alice.write(&ClientSuite, &mut ours, &mail(b"ciao"), &mut rng).unwrap();
-    assert!(bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().is_some());
+    assert!(bruno.receive(&ClientSuite, &mut theirs, sent.as_bytes()).unwrap().is_none());
+    assert_eq!(theirs.inbox, [b"ciao".to_vec()]);
 }
 
 mod adversary {
@@ -341,7 +342,7 @@ mod adversary {
         };
         let Opened::Pending(bruno) = bruno.restart() else { panic!("confirmed by nobody") };
         assert_ne!(alice.safety_code(&ClientSuite), bruno.safety_code(&ClientSuite));
-        assert!(!alice.differs(&mut ours).unwrap().unread);
+        assert_eq!(alice.differs(&mut ours).unwrap().unread, Unread::Nothing);
         assert!(ours.record.is_empty());
     }
 

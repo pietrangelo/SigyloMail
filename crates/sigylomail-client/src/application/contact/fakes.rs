@@ -3,7 +3,7 @@
 
 use zeroize::Zeroizing;
 
-use super::{ContactChange, ContactEffect, ContactStore, Content, Disposition, Opened};
+use super::{ContactChange, ContactEffect, ContactStore, Content, Disposition, MessageId, Opened};
 use crate::application::session::{
     Record,
     fakes::{Crash, Died, DiskFull, Key},
@@ -34,6 +34,10 @@ pub struct FakeContacts {
     pub inbox: Vec<Vec<u8>>,
     /// What the user must not know of.
     pub held: Vec<Vec<u8>>,
+    /// Every `msg_id` held or delivered: a duplicate changes neither list (SW-119).
+    pub names: Vec<MessageId>,
+    /// What to confirm to the sender, duplicates included. Nothing while it is held.
+    pub to_confirm: Vec<MessageId>,
     /// RESEED, confirmations, filler.
     pub protocol: Vec<Vec<u8>>,
     pub dropped: usize,
@@ -56,12 +60,29 @@ impl FakeContacts {
     fn receive(&mut self, message: Disposition<'_>) {
         let bytes = |content: &Content| content.encode().as_bytes().to_vec();
         match message {
-            Disposition::Deliver(content) => self.inbox.push(bytes(content)),
-            Disposition::Hold(content) => self.held.push(bytes(content)),
+            Disposition::Deliver { id, content } => {
+                self.to_confirm.push(id.clone());
+                if self.is_new(id) {
+                    self.inbox.push(bytes(content));
+                }
+            }
+            Disposition::Hold { id, content } => {
+                if self.is_new(id) {
+                    self.held.push(bytes(content));
+                }
+            }
             Disposition::Protocol(content) => self.protocol.push(bytes(content)),
             Disposition::Drop => self.dropped += 1,
         }
         self.acks += 1;
+    }
+
+    fn is_new(&mut self, id: &MessageId) -> bool {
+        let new = !self.names.contains(id);
+        if new {
+            self.names.push(id.clone());
+        }
+        new
     }
 
     fn apply(&mut self, effect: ContactEffect<'_>) -> Kind {
@@ -91,6 +112,8 @@ impl FakeContacts {
             ContactEffect::NewDay => Kind::NewDay,
             ContactEffect::Confirmed => {
                 self.inbox.append(&mut self.held);
+                // Until now nothing was delivered, so these are the held ones.
+                self.to_confirm.clone_from(&self.names);
                 Kind::Confirmed
             }
         }
@@ -123,6 +146,22 @@ impl ContactStore for FakeContacts {
             die();
         }
         Ok(())
+    }
+}
+
+/// Refuses the first transaction, and so changes nothing, but keeps the state that it
+/// would have saved: the way to look inside a contact.
+#[derive(Default)]
+pub struct Peek(pub Option<Vec<u8>>);
+
+impl ContactStore for Peek {
+    type Error = DiskFull;
+
+    fn commit(&mut self, change: ContactChange<'_>) -> Result<(), DiskFull> {
+        if let ContactChange::Saved { contact, .. } = change {
+            self.0 = Some(contact.as_bytes().to_vec());
+        }
+        Err(DiskFull)
     }
 }
 

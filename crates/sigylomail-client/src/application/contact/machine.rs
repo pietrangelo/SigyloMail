@@ -66,7 +66,8 @@ impl Opened {
         Ok((Self::of(session, bridge.status), envelope))
     }
 
-    /// Commits the first message at the inviter. In person its content comes out.
+    /// Commits the first message at the inviter. Its content comes out as from
+    /// [`Contact::receive`], and never from a pending contact.
     pub(crate) fn accepted<T: ContactStore>(
         accepted: NewAcceptance,
         invitation: (Mode, Expiry),
@@ -74,17 +75,7 @@ impl Opened {
     ) -> Result<(Self, Option<Content>), NotAccepted<T::Error>> {
         let mut bridge = Bridge::new(store, Status::born(invitation));
         let (session, _) = accepted.commit(&mut bridge)?;
-        let Bridge { status, content, .. } = bridge;
-        Ok((Self::of(session, status), content.filter(|_| status == Status::Confirmed)))
-    }
-
-    /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
-        match self {
-            Self::Pending(contact) => contact.export(),
-            Self::Confirmed(contact) => contact.export(),
-        }
+        Ok((Self::of(session, bridge.status), bridge.released))
     }
 
     /// Reads the saved form. A pending contact never comes back confirmed. It cannot
@@ -171,22 +162,34 @@ impl PendingContact {
     ///
     /// # Errors
     ///
-    /// [`ContactError`]: the contact is as before. The ACK_DELETE of the blob is due all
-    /// the same, unless the error is of the store (SW-061).
+    /// [`NotReceived`], which also says when the ACK_DELETE of the blob is due (SW-061).
     pub fn receive<S: SessionSuite, T: ContactStore>(
-        &mut self,
+        mut self,
         suite: &S,
         store: &mut T,
         message: &[u8],
         today: SlotDay,
-    ) -> Result<(), ContactError<ReceiveError, T::Error>> {
+    ) -> Result<Self, NotReceived<T::Error>> {
         if self.is_over(today) {
-            return Err(ContactError::Over);
+            return Err(NotReceived::Over { closing: self.close(Unread::Unknown) });
         }
-        let bridge = Bridge::new(store, self.status());
-        let received = bridge.receive(&mut self.session, suite, message)?;
-        self.held = matches!(received.status, Status::Pending { held: true, .. });
-        Ok(())
+        let mut bridge = Bridge::new(store, self.status());
+        let incoming = match self.session.receive(suite, message) {
+            Ok(incoming) => incoming,
+            Err(error) => return Err(NotReceived::Refused { contact: self, error }),
+        };
+        if let Err(error) = incoming.commit(&mut bridge) {
+            return Err(NotReceived::NotSaved { contact: self, error });
+        }
+        self.held = matches!(bridge.status, Status::Pending { held: true, .. });
+        Ok(self)
+    }
+
+    /// The peer is at the cap of its step and waits for a message: a
+    /// [`filler`](Self::filler) is enough (SW-124).
+    #[must_use]
+    pub fn reply_due(&self) -> bool {
+        self.session.reply_due()
     }
 
     /// The code to compare with the other side, not inside this conversation (SW-134).
@@ -226,7 +229,7 @@ impl PendingContact {
     ///
     /// [`NotClosed`]: the contact has ended, but the store still has it.
     pub fn differs<T: ContactStore>(self, store: &mut T) -> Result<Closed, NotClosed<T::Error>> {
-        self.close().commit(store)
+        self.close(Unread::Nothing).commit(store)
     }
 
     /// Begins a day. After the limit the contact is closed (SW-144).
@@ -240,7 +243,7 @@ impl PendingContact {
         today: SlotDay,
     ) -> Result<DayBegun, NewDayError<T::Error>> {
         if self.is_over(today) {
-            return match self.close().commit(store) {
+            return match self.close(Unread::Nothing).commit(store) {
                 Ok(closed) => Ok(DayBegun::Closed(closed)),
                 Err(NotClosed { closing, error }) => Err(NewDayError::NotClosed { closing, error }),
             };
@@ -252,15 +255,10 @@ impl PendingContact {
         }
     }
 
-    /// The session ends here, whether or not the store deletes it.
-    fn close(self) -> Closing {
-        Closing { unread: self.held }
-    }
-
-    /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
-        record(self.status(), &self.session.export())
+    /// The session ends here, whether or not the store deletes it. `otherwise` is what to
+    /// say if nothing is held.
+    fn close(self, otherwise: Unread) -> Closing {
+        Closing { unread: if self.held { Unread::Mail } else { otherwise } }
     }
 }
 
@@ -314,8 +312,10 @@ impl Contact {
         Bridge::new(store, Status::Confirmed).deposit_again(&mut self.session)
     }
 
-    /// Opens and saves the content of an opened blob. `None` if the message is authentic
-    /// but malformed.
+    /// Opens and saves the content of an opened blob. What is not for the user comes out:
+    /// RESEED, confirmations, filler. Mail does not, because only the store knows
+    /// whether it is a duplicate: it delivers it. `None` for mail and for an authentic but
+    /// malformed message.
     ///
     /// # Errors
     ///
@@ -327,8 +327,17 @@ impl Contact {
         store: &mut T,
         message: &[u8],
     ) -> Result<Option<Content>, ContactError<ReceiveError, T::Error>> {
-        let bridge = Bridge::new(store, Status::Confirmed);
-        Ok(bridge.receive(&mut self.session, suite, message)?.content)
+        let mut bridge = Bridge::new(store, Status::Confirmed);
+        let incoming = self.session.receive(suite, message).map_err(ContactError::Session)?;
+        incoming.commit(&mut bridge).map_err(ContactError::Store)?;
+        Ok(bridge.released)
+    }
+
+    /// The peer is at the cap of its step and waits for a message, if only a
+    /// [`filler`](Self::filler) (SW-124).
+    #[must_use]
+    pub fn reply_due(&self) -> bool {
+        self.session.reply_due()
     }
 
     /// The code, which can be compared again at any time.
@@ -352,12 +361,6 @@ impl Contact {
     ) -> Result<(), T::Error> {
         self.session.new_day(today, &mut Bridge::new(store, Status::Confirmed))
     }
-
-    /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
-        record(Status::Confirmed, &self.session.export())
-    }
 }
 
 /// Why an operation of a contact did nothing.
@@ -372,6 +375,47 @@ pub enum ContactError<C, E> {
     /// The store did not save.
     #[error("the store failed")]
     Store(#[source] E),
+}
+
+/// Why a pending contact received nothing. Its `Debug` shows only the cause.
+#[derive(Error)]
+pub enum NotReceived<E> {
+    /// The session refused. The ACK_DELETE of the blob is due all the same.
+    #[error("the session refused")]
+    Refused {
+        /// The contact, as it was.
+        contact: PendingContact,
+        /// The cause.
+        #[source]
+        error: ReceiveError,
+    },
+    /// The store did not save. There must be no ACK_DELETE.
+    #[error("the store failed")]
+    NotSaved {
+        /// The contact, as it was.
+        contact: PendingContact,
+        /// The cause.
+        #[source]
+        error: E,
+    },
+    /// The limit has passed and the message was not opened. The ACK_DELETE of the blob
+    /// goes in the transaction of this closing, never before it (SW-061, SW-144).
+    #[error("the contact was not confirmed in time")]
+    Over {
+        /// To be committed at once.
+        closing: Closing,
+    },
+}
+
+impl<E: fmt::Debug> fmt::Debug for NotReceived<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, error): (_, &dyn fmt::Debug) = match self {
+            Self::Refused { error, .. } => ("Refused", error),
+            Self::NotSaved { error, .. } => ("NotSaved", error),
+            Self::Over { .. } => return f.write_str("Over"),
+        };
+        f.debug_struct(name).field("error", error).finish_non_exhaustive()
+    }
 }
 
 /// Why a contact was not confirmed.
@@ -445,7 +489,7 @@ impl<E: fmt::Debug> fmt::Debug for NewDayError<E> {
 /// longer in it.
 #[must_use = "until `commit` the store still has the contact"]
 pub struct Closing {
-    unread: bool,
+    unread: Unread,
 }
 
 impl Closing {
@@ -479,6 +523,18 @@ impl<E: fmt::Debug> fmt::Debug for NotClosed<E> {
 /// A contact that is no more. A new invitation is needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Closed {
-    /// Some mail was held and nobody will read it: the user is told (SW-144).
-    pub unread: bool,
+    /// What nobody will read: the user is told (SW-144).
+    pub unread: Unread,
+}
+
+/// What a contact had for its user when it was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Nothing was held.
+    Nothing,
+    /// Nothing was held, but a message came after the limit. It was never opened, so
+    /// nobody knows whether it was mail.
+    Unknown,
+    /// Some mail was held, whatever came after the limit.
+    Mail,
 }

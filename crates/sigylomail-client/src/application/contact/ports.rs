@@ -1,5 +1,5 @@
 use crate::core::{
-    contact::content::Content,
+    contact::content::{Content, MessageId},
     session::{
         envelope::Envelope,
         record::Record,
@@ -9,6 +9,15 @@ use crate::core::{
 
 /// Port: one transaction of one contact. The caller builds it knowing which, and, for
 /// an envelope, the slots and the keys of its two blobs.
+///
+/// The sender of a mail that was not confirmed sends it again with the same `msg_id`
+/// (SW-119). The store removes the duplicate: a `msg_id` that it already holds or has
+/// delivered **for this contact** is neither stored nor shown again, before or after
+/// [`ContactEffect::Confirmed`], a restart, or the deletion of the mail by the user. So
+/// it remembers the names until the contact is closed. The rest of the transaction does
+/// not change: the state is saved, the ACK_DELETEs are queued, and a duplicate of a
+/// delivered mail is confirmed to the sender once more, because the first confirmation
+/// may be lost. What was dropped or was [`Disposition::Protocol`] does not count.
 pub trait ContactStore {
     /// Why the save failed.
     type Error: ::core::error::Error;
@@ -34,6 +43,11 @@ pub enum ContactChange<'a> {
     /// Delete the contact, the roots and the queue of its flows, and the held content,
     /// unread. The requests that SW-088 keeps stay: the ACK_DELETEs already queued and
     /// the DEPOSITs already sent. Nothing is queued for the other side (SW-144).
+    ///
+    /// If the contact ends because of a message that came after the limit
+    /// ([`NotReceived::Over`](super::NotReceived::Over)), the ACK_DELETEs of its blob are
+    /// queued in this transaction and never before it. Otherwise, after a crash and with
+    /// a clock that went back, the mail would be lost with the contact still pending.
     Closed,
 }
 
@@ -84,11 +98,22 @@ pub enum ContactEffect<'a> {
 /// What a received message is for the store. The domain decides it, never the store.
 #[derive(Clone, Copy)]
 pub enum Disposition<'a> {
-    /// Mail of a confirmed contact: give it to the user.
-    Deliver(&'a Content),
+    /// Mail of a confirmed contact: give it to the user, unless this name was already
+    /// held or delivered. It can be confirmed to the sender in both cases.
+    Deliver {
+        /// `msg_id`.
+        id: &'a MessageId,
+        /// The mail.
+        content: &'a Content,
+    },
     /// Mail of a pending contact: keep it encrypted, neither shown nor announced, nor
-    /// confirmed to the sender.
-    Hold(&'a Content),
+    /// confirmed to the sender. Nothing, if this name is already held.
+    Hold {
+        /// `msg_id`.
+        id: &'a MessageId,
+        /// The mail.
+        content: &'a Content,
+    },
     /// RESEED, confirmations or filler: never for the user, whatever the contact is.
     Protocol(&'a Content),
     /// Authentic, but not a content of this version. Nothing to keep.

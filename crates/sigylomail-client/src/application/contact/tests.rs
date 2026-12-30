@@ -14,13 +14,13 @@ use zeroize::Zeroizing;
 
 use super::{
     Closed, Closing, ConfirmError, Contact, ContactError, Content, ContentKind, DayBegun,
-    MessageId, NewDayError, NotClosed, NotConfirmed, Opened, PendingContact,
-    fakes::{FakeContacts, Kind},
+    MessageId, NewDayError, NotClosed, NotConfirmed, NotReceived, Opened, PendingContact, Unread,
+    fakes::{FakeContacts, Kind, Peek},
 };
 use crate::application::{
     invitation::{
         Answer, IssuedInvitation, Mode, Preparation, ReceivedInvitation, Scanned, Source,
-        fakes::{FakeDisk, FakeSchedule},
+        fakes::{FakeDisk, FakeSchedule, in_person_secret},
     },
     session::{
         AuthHash, CorruptRecord, Envelope, OobSecret, Plaintext, PublicBlock, ReceiveError, Record,
@@ -188,6 +188,30 @@ fn one_confirmed() -> (Side<PendingContact>, Side<Contact>) {
     (alice, bruno.confirm(TODAY))
 }
 
+/// Everything a contact has in memory, as its next filler would save it. Changes nothing.
+fn state(contact: &mut PendingContact, today: u32) -> Vec<u8> {
+    let (mut peek, mut rng) = (Peek::default(), FakeRng::new(900));
+    let sent = contact.filler(&FakeSchedule::default(), &mut peek, day(today), &mut rng);
+    assert!(matches!(sent, Err(ContactError::Store(DiskFull))));
+    peek.0.unwrap()
+}
+
+/// As [`state`].
+fn state_confirmed(contact: &mut Contact) -> Vec<u8> {
+    let (mut peek, mut rng) = (Peek::default(), FakeRng::new(900));
+    let sent = contact.filler(&FakeSchedule::default(), &mut peek, &mut rng);
+    assert!(matches!(sent, Err(ContactError::Store(DiskFull))));
+    peek.0.unwrap()
+}
+
+/// As [`state`], of the contact in this store.
+fn saved_state(store: &FakeContacts) -> Vec<u8> {
+    match store.restart() {
+        Opened::Pending(mut contact) => state(&mut contact, TODAY),
+        Opened::Confirmed(mut contact) => state_confirmed(&mut contact),
+    }
+}
+
 type Received<R> = Result<R, ContactError<ReceiveError, DiskFull>>;
 type Sent = Result<Envelope, ContactError<SendError, DiskFull>>;
 
@@ -196,8 +220,34 @@ impl Side<PendingContact> {
         self.contact.filler(&self.suite, &mut self.store, day(today), &mut self.rng)
     }
 
+    /// A day within the limit: the contact comes back in every case.
     fn receive_at(&mut self, today: u32, message: &[u8]) -> Received<()> {
-        self.contact.receive(&self.suite, &mut self.store, message, day(today))
+        let Opened::Pending(spare) = self.store.restart() else { panic!("saved as confirmed") };
+        let contact = std::mem::replace(&mut self.contact, spare);
+        let received = contact.receive(&self.suite, &mut self.store, message, day(today));
+        let (contact, answer) = match received {
+            Ok(contact) => (contact, Ok(())),
+            Err(NotReceived::Refused { contact, error }) => {
+                (contact, Err(ContactError::Session(error)))
+            }
+            Err(NotReceived::NotSaved { contact, error }) => {
+                (contact, Err(ContactError::Store(error)))
+            }
+            Err(NotReceived::Over { .. }) => panic!("over on day {today}"),
+        };
+        self.contact = contact;
+        answer
+    }
+
+    /// A day after the limit. Gives the store and all that is left of the contact.
+    fn receives_late(mut self, today: u32, message: &[u8]) -> (FakeContacts, Closing) {
+        let late = self.contact.receive(&self.suite, &mut self.store, message, day(today));
+        let Err(NotReceived::Over { closing }) = late else { panic!("not over on day {today}") };
+        (self.store, closing)
+    }
+
+    fn state(&mut self) -> Vec<u8> {
+        state(&mut self.contact, TODAY)
     }
 
     fn receives(&mut self, message: &[u8]) {
@@ -241,17 +291,32 @@ impl Side<Contact> {
         let text = Plaintext::new(Zeroizing::new(text));
         let outgoing = session.send(&self.suite, &text, &mut self.rng).unwrap();
         let envelope = outgoing.commit(&mut FakeStore::default()).unwrap();
-        let head = &self.contact.export().as_bytes()[..CONFIRMED_HEAD].to_vec();
-        let saved = [&head[..], session.export().as_bytes()].concat();
-        let Ok(Opened::Confirmed(contact)) = Opened::import(&record(&saved)) else {
+        let saved = self.store.record.as_mut().unwrap();
+        saved.splice(CONFIRMED_HEAD.., session.export().as_bytes().iter().copied());
+        let Opened::Confirmed(contact) = self.store.restart() else {
             panic!("a confirmed contact did not come back")
         };
         self.contact = contact;
         envelope.as_bytes().to_vec()
     }
 
+    /// As it was saved last.
     fn session(&self) -> Session {
-        Session::import(&record(&self.contact.export().as_bytes()[CONFIRMED_HEAD..])).unwrap()
+        Session::import(&record(&self.store.record.as_ref().unwrap()[CONFIRMED_HEAD..])).unwrap()
+    }
+
+    fn state(&mut self) -> Vec<u8> {
+        state_confirmed(&mut self.contact)
+    }
+
+    /// Receives what is not for the user, and so comes out.
+    fn receives_protocol(&mut self, message: &[u8]) -> Content {
+        self.receive(message).unwrap().unwrap()
+    }
+
+    /// Receives mail: only the store knows if the user must see it (SW-119).
+    fn receives_mail(&mut self, message: &[u8]) {
+        assert!(self.receive(message).unwrap().is_none(), "mail came out past the store");
     }
 }
 
@@ -261,9 +326,13 @@ fn the_mode_of_the_invitation_decides_what_both_sides_get() {
     for (mode, pending) in [(Mode::Remote, true), (Mode::InPerson, false)] {
         let (alice, bruno) = meet(mode);
         for (side, kind) in [(alice, Kind::Accepted), (bruno, Kind::Replied)] {
-            assert_eq!(matches!(side.contact, Opened::Pending(_)), pending, "{mode:?}");
             assert_eq!(side.store.commits, [kind]);
-            assert!(side.store.record.unwrap() == side.contact.export().as_bytes());
+            let (memory, found) = match side.contact {
+                Opened::Pending(mut contact) => (state(&mut contact, TODAY), true),
+                Opened::Confirmed(mut contact) => (state_confirmed(&mut contact), false),
+            };
+            assert_eq!(found, pending, "{mode:?}");
+            assert!(memory == saved_state(&side.store));
         }
     }
 }
@@ -358,13 +427,12 @@ fn a_confirmation_delivers_what_was_held() {
         assert_eq!(alice.store.commits.last(), Some(&Kind::Confirmed));
         assert!(matches!(alice.store.restart(), Opened::Confirmed(_)));
         // From now on mail is delivered at once.
-        let received = alice.receive(&bruno.write(&mail(4))).unwrap().unwrap();
-        assert!(bytes(&received) == bytes(&mail(4)));
-        assert_eq!(alice.store.inbox.len(), 4);
+        alice.receives_mail(&bruno.write(&mail(4)));
+        assert_eq!(alice.store.inbox, [1, 2, 3, 4].map(|number| bytes(&mail(number))));
         // And confirmed to the sender.
         let ids = [1, 2, 3, 4].map(id);
         let confirms = Content::new(ContentKind::Confirmations, id(9), &ids, &[]).unwrap();
-        let received = bruno.receive(&alice.write(&confirms)).unwrap().unwrap();
+        let received = bruno.receives_protocol(&alice.write(&confirms));
         assert_eq!(received.confirmed(), ids);
     }
 }
@@ -377,29 +445,29 @@ fn the_confirmation_of_one_side_changes_nothing_on_the_other() {
     alice.receives(&bruno.write(&mail(1)));
     assert_eq!((alice.store.held.len(), alice.store.inbox.len()), (1, 0));
     let filler = alice.filler_at(TODAY).unwrap();
-    is_filler(&bytes(&bruno.receive(filler.as_bytes()).unwrap().unwrap()));
+    is_filler(&bytes(&bruno.receives_protocol(filler.as_bytes())));
 }
 
 #[test]
 fn confirmed_contacts_write_to_each_other_from_the_start() {
     let (mut alice, mut bruno) = both_confirmed();
     for number in 1..4 {
-        let received = bruno.receive(&alice.write(&mail(number))).unwrap().unwrap();
-        assert!(bytes(&received) == bytes(&mail(number)));
-        let received = alice.receive(&bruno.write(&mail(number))).unwrap().unwrap();
-        assert!(bytes(&received) == bytes(&mail(number)));
+        bruno.receives_mail(&alice.write(&mail(number)));
+        alice.receives_mail(&bruno.write(&mail(number)));
     }
-    assert_eq!(alice.store.inbox, [1, 2, 3].map(|number| bytes(&mail(number))));
+    for side in [&alice, &bruno] {
+        assert_eq!(side.store.inbox, [1, 2, 3].map(|number| bytes(&mail(number))));
+    }
     assert!(alice.store.held.is_empty() && bruno.store.held.is_empty());
     for kind in [ContentKind::Reseed, ContentKind::Confirmations, ContentKind::Filler] {
         let sent = content(kind, 7);
-        let received = bruno.receive(&alice.write(&sent)).unwrap().unwrap();
+        let received = bruno.receives_protocol(&alice.write(&sent));
         assert!(bytes(&received) == bytes(&sent));
         assert!(*bruno.store.protocol.last().unwrap() == bytes(&sent), "{kind:?}");
     }
     assert_eq!(bruno.store.inbox.len(), 3);
     let sent = alice.contact.filler(&alice.suite, &mut alice.store, &mut alice.rng).unwrap();
-    is_filler(&bytes(&bruno.receive(sent.as_bytes()).unwrap().unwrap()));
+    is_filler(&bytes(&bruno.receives_protocol(sent.as_bytes())));
 }
 
 /// SW-144: everything goes, except the ACK_DELETEs. The user knows if mail was there.
@@ -416,9 +484,13 @@ fn different_codes_close_the_contact_and_say_whether_mail_was_unread() {
         }
         let (mut store, before) = (alice.store.clone(), alice.store);
         let closed = alice.contact.differs(&mut store);
-        assert_eq!(closed.unwrap(), Closed { unread: mails > 0 });
+        assert_eq!(closed.unwrap(), Closed { unread: unread(mails > 0) });
         is_closed(&store, &before);
     }
+}
+
+fn unread(held: bool) -> Unread {
+    if held { Unread::Mail } else { Unread::Nothing }
 }
 
 fn is_closed(store: &FakeContacts, before: &FakeContacts) {
@@ -445,7 +517,7 @@ fn a_pending_contact_ends_with_its_limit_day_on_both_sides() {
     let Ok(DayBegun::Closed(closed)) = bruno.contact.new_day(&mut store, day(LIMIT + 1)) else {
         panic!("still open after the limit")
     };
-    assert_eq!(closed, Closed { unread: false });
+    assert_eq!(closed, Closed { unread: Unread::Nothing });
     is_closed(&store, &before);
 }
 
@@ -469,8 +541,8 @@ fn a_confirmed_contact_is_not_closed_by_any_day() {
 #[test]
 fn the_last_envelope_is_deposited_again_when_the_session_says_so() {
     let (_, mut bruno) = both_pending();
-    let bytes = bruno.contact.export().as_bytes()[PENDING_HEAD..].to_vec();
-    let mut session = Session::import(&record(&bytes)).unwrap();
+    let saved = bruno.store.record.clone().unwrap();
+    let mut session = Session::import(&record(&saved[PENDING_HEAD..])).unwrap();
     let expected: Vec<_> = (0..2)
         .map(|_| {
             let again = session.deposit_again()?;
@@ -484,7 +556,7 @@ fn the_last_envelope_is_deposited_again_when_the_session_says_so() {
         })
         .collect();
     assert_eq!(again, expected);
-    assert!(bruno.contact.export().as_bytes()[PENDING_HEAD..] == *session.export().as_bytes());
+    assert!(bruno.store.record.unwrap()[PENDING_HEAD..] == *session.export().as_bytes());
     let (_, mut bruno) = both_confirmed();
     let mut session = bruno.session();
     let expected = session.deposit_again().is_some();
@@ -492,18 +564,148 @@ fn the_last_envelope_is_deposited_again_when_the_session_says_so() {
     assert_eq!(again.is_some(), expected);
 }
 
+/// What an operation saves is what stays in memory, whether something is held included
+/// (SW-122, SW-144).
 #[test]
-fn every_saved_contact_comes_back_as_it_was() {
-    let (alice, _) = both_pending();
-    let (mut holding, mut bruno) = one_confirmed();
-    holding.receives(&bruno.write(&mail(1)));
-    let records = [&alice.store, &holding.store, &bruno.store].map(|store| store.record.clone());
-    for (saved, pending) in records.into_iter().zip([true, true, false]) {
-        let saved = saved.unwrap();
-        let read = Opened::import(&record(&saved)).unwrap();
-        assert_eq!(matches!(read, Opened::Pending(_)), pending);
-        assert!(read.export().as_bytes() == saved);
+fn after_every_operation_the_store_has_the_contact_that_is_in_memory() {
+    type Operation = fn(Side<PendingContact>) -> Side<PendingContact>;
+    let operations: [(Operation, Kind); 3] = [
+        (
+            |mut side| {
+                assert!(side.filler_at(TODAY).is_ok());
+                side
+            },
+            Kind::Sent,
+        ),
+        (
+            |mut side| {
+                let again = side.contact.deposit_again(&mut side.store, day(TODAY));
+                assert!(again.unwrap().is_some());
+                side
+            },
+            Kind::DepositedAgain,
+        ),
+        (|side| side.begins(TODAY + 1), Kind::NewDay),
+    ];
+    for (operation, kind) in operations {
+        for mails in 0..2 {
+            // Bruno has sent, so he has an envelope to deposit again.
+            let (alice, bruno) = both_pending();
+            let (mut alice, mut bruno) = (alice.confirm(TODAY), bruno);
+            for number in 0..mails {
+                bruno.receives(&alice.write(&mail(number)));
+            }
+            assert!(bruno.filler_at(TODAY).is_ok());
+            let mut bruno = operation(bruno);
+            assert_eq!(bruno.store.commits.last(), Some(&kind));
+            assert!(bruno.state() == saved_state(&bruno.store), "{kind:?}, {mails} mails");
+            // Still pending after a restart, and what is held is not forgotten.
+            let mut bruno = bruno.restarts();
+            let closed = bruno.contact.differs(&mut bruno.store).unwrap();
+            assert_eq!(closed, Closed { unread: unread(mails > 0) }, "{kind:?}");
+        }
     }
+    let (mut alice, mut bruno) = both_confirmed();
+    alice.receives_mail(&bruno.write(&mail(1)));
+    assert!(alice.state() == saved_state(&alice.store));
+    assert!(bruno.state() == saved_state(&bruno.store));
+}
+
+/// SW-144: a message that is not mail does not cancel the mail before it.
+#[test]
+fn held_mail_is_still_unread_after_other_messages() {
+    for restart in [false, true] {
+        let (mut alice, mut bruno) = one_confirmed();
+        alice.receives(&bruno.write(&mail(1)));
+        for kind in [ContentKind::Filler, ContentKind::Confirmations, ContentKind::Reseed] {
+            alice.receives(&bruno.write(&content(kind, 2)));
+        }
+        alice.receives(&bruno.send_raw([0xff; 4_096]));
+        if restart {
+            alice = alice.restarts();
+        }
+        let closed = alice.contact.differs(&mut alice.store).unwrap();
+        assert_eq!(closed, Closed { unread: Unread::Mail });
+    }
+}
+
+/// SW-143: only user content is held. The rest is processed, and is no unread mail.
+#[test]
+fn what_is_not_mail_is_never_held() {
+    for kind in [ContentKind::Reseed, ContentKind::Confirmations, ContentKind::Filler] {
+        let (mut alice, mut bruno) = one_confirmed();
+        alice.receives(&bruno.write(&content(kind, 7)));
+        assert!(*alice.store.protocol.last().unwrap() == bytes(&content(kind, 7)), "{kind:?}");
+        assert!(alice.store.held.is_empty() && alice.store.names.is_empty(), "{kind:?}");
+        let closed = alice.contact.differs(&mut alice.store).unwrap();
+        assert_eq!(closed, Closed { unread: Unread::Nothing }, "{kind:?}");
+    }
+}
+
+/// SW-119: the sender encrypts it again with the same `msg_id`. It is held once and
+/// delivered once, while the state and the ACK_DELETEs go on as always.
+#[test]
+fn a_mail_sent_again_is_held_and_delivered_once() {
+    for restart in [false, true] {
+        let again = |side: Side<PendingContact>| if restart { side.restarts() } else { side };
+        let (mut alice, mut bruno) = one_confirmed();
+        alice.receives(&bruno.write(&mail(1)));
+        alice = again(alice);
+        alice.receives(&bruno.write(&mail(1)));
+        alice.receives(&bruno.write(&mail(2)));
+        alice.receives(&bruno.write(&mail(1)));
+        assert_eq!(alice.store.held, [1, 2].map(|number| bytes(&mail(number))));
+        assert!(alice.store.to_confirm.is_empty(), "confirmed before the comparison");
+        assert_eq!(alice.store.acks, 5);
+        assert_eq!(alice.store.commits[1..], [Kind::Received; 4]);
+        assert!(alice.state() == saved_state(&alice.store));
+
+        let mut alice = again(alice).confirm(TODAY);
+        assert_eq!(alice.store.inbox, [1, 2].map(|number| bytes(&mail(number))));
+        assert_eq!(alice.store.to_confirm, [1, 2].map(id));
+        if restart {
+            let contact = alice.store.restart();
+            alice = alice.with(|_| contact).confirmed();
+        }
+        // The confirmation was lost: he sends it once more.
+        alice.receives_mail(&bruno.write(&mail(1)));
+        alice.receives_mail(&bruno.write(&mail(3)));
+        alice.receives_mail(&bruno.write(&mail(3)));
+        assert_eq!(alice.store.inbox, [1, 2, 3].map(|number| bytes(&mail(number))));
+        assert_eq!(alice.store.to_confirm, [1, 2, 1, 3, 3].map(id));
+        assert_eq!(alice.store.acks, 8);
+        assert!(alice.state() == saved_state(&alice.store));
+    }
+}
+
+/// SW-124, trap A08: whoever is at the cap of a step waits for a message from us.
+#[test]
+fn a_contact_says_when_the_peer_waits_for_a_message() {
+    // The reply to the invitation was the first of the 2000 messages of his step.
+    let (mut alice, mut bruno) = one_confirmed();
+    let sent: Vec<_> = (0..1_999).map(|_| bruno.write(&mail(1))).collect();
+    let (mut carla, mut dario) = both_confirmed();
+    let theirs: Vec<_> = (0..1_999).map(|_| dario.write(&mail(1))).collect();
+    // Of a step whose first messages are lost, the last but one is not enough.
+    let (Some(near), Some(last)) = (sent.get(1_997), sent.last()) else { panic!("no step") };
+    alice.receives(near);
+    let due_before = alice.contact.reply_due();
+    alice.receives(last);
+    assert_eq!((due_before, alice.contact.reply_due()), (false, true));
+    let mut alice = alice.restarts();
+    assert!(alice.contact.reply_due(), "lost with the process");
+    assert!(alice.filler_at(TODAY).is_ok());
+    assert!(!alice.contact.reply_due(), "a filler is a reply");
+
+    carla.receives_mail(&theirs[1_997]);
+    assert!(!carla.contact.reply_due());
+    carla.receives_mail(&theirs[1_998]);
+    assert!(carla.contact.reply_due());
+    let contact = carla.store.restart();
+    let mut carla = carla.with(|_| contact).confirmed();
+    assert!(carla.contact.reply_due(), "lost with the process");
+    carla.write(&mail(1));
+    assert!(!carla.contact.reply_due());
 }
 
 mod adversary {
@@ -547,7 +749,7 @@ mod adversary {
         assert!(first.is_none());
         let (mut alice, mut mallory) = (alice.pending(), mallory);
         let filler = alice.filler_at(TODAY).unwrap();
-        is_filler(&bytes(&mallory.receive(filler.as_bytes()).unwrap().unwrap()));
+        is_filler(&bytes(&mallory.receives_protocol(filler.as_bytes())));
         assert!(mallory.store.inbox.is_empty());
         alice.receives(&mallory.write(&mail(6)));
         assert!(alice.store.inbox.is_empty());
@@ -556,7 +758,7 @@ mod adversary {
         let code = alice.contact.safety_code(&alice.suite).unwrap();
         assert_ne!(bruno.contact.safety_code(&bruno.suite), Ok(code));
         let closed = alice.contact.differs(&mut alice.store);
-        assert_eq!(closed.unwrap(), Closed { unread: true });
+        assert_eq!(closed.unwrap(), Closed { unread: Unread::Mail });
         assert!(alice.store.outbox.is_empty());
     }
 
@@ -589,7 +791,7 @@ mod adversary {
             assert!(alice.store.inbox.is_empty() && alice.store.protocol.is_empty());
             assert_eq!(alice.store.acks, 1);
             let closed = alice.contact.differs(&mut alice.store);
-            assert_eq!(closed.unwrap(), Closed { unread: held });
+            assert_eq!(closed.unwrap(), Closed { unread: unread(held) });
         }
     }
 
@@ -623,18 +825,19 @@ mod adversary {
         let envelope = bruno.write(&mail(1));
         let mut forged = envelope.clone();
         forged[5_839] ^= 1;
-        let (before, store) = (alice.contact.export(), alice.store.clone());
+        let (before, store) = (alice.state(), alice.store.clone());
         let diverged = Err(ContactError::Session(ReceiveError::Refused(Refusal::Diverged)));
         for message in [&forged[..], &envelope[1..], &[]] {
             assert_eq!(alice.receive_at(TODAY, message), diverged);
         }
-        assert!(alice.contact.export().as_bytes() == before.as_bytes());
+        assert!(alice.state() == before);
         assert!(alice.store == store);
         alice.receives(&envelope);
         let (mut carla, mut dario) = both_confirmed();
         let envelope = dario.write(&mail(1));
         assert_eq!(carla.receive(&forged).err(), diverged.err());
-        assert!(carla.receive(&envelope).unwrap().is_some());
+        carla.receives_mail(&envelope);
+        assert_eq!(carla.store.inbox, [bytes(&mail(1))]);
     }
 
     /// SW-144: from the day after the limit, whichever operation comes first.
@@ -643,9 +846,7 @@ mod adversary {
         for today in [LIMIT + 1, LIMIT + 2, u32::MAX] {
             let (mut alice, mut bruno) = one_confirmed();
             alice.receives(&bruno.write(&mail(1)));
-            let (before, store) = (alice.contact.export(), alice.store.clone());
-            let envelope = bruno.write(&mail(2));
-            assert_eq!(alice.receive_at(today, &envelope), Err(ContactError::Over));
+            let store = alice.store.clone();
             assert!(matches!(alice.filler_at(today), Err(ContactError::Over)));
             let again = alice.contact.deposit_again(&mut alice.store, day(today));
             assert!(matches!(again, Err(ContactError::Over)));
@@ -653,14 +854,135 @@ mod adversary {
             let Err(NotConfirmed { contact, error: ConfirmError::Over }) = refused else {
                 panic!("confirmed after the limit")
             };
-            assert!(contact.export().as_bytes() == before.as_bytes());
             assert!(alice.store == store, "a refusal wrote to the store");
             let Ok(DayBegun::Closed(closed)) = contact.new_day(&mut alice.store, day(today)) else {
                 panic!("still open on day {today}")
             };
-            assert_eq!(closed, Closed { unread: true });
+            assert_eq!(closed, Closed { unread: Unread::Mail });
             is_closed(&alice.store, &store);
         }
+    }
+
+    /// SW-061, SW-144: nothing is queued or saved before the closing, and nobody claims
+    /// to know what was never opened.
+    #[test]
+    fn a_message_after_the_limit_closes_the_contact_and_may_have_been_mail() {
+        for today in [LIMIT + 1, u32::MAX] {
+            for (held, expected) in [(false, Unread::Unknown), (true, Unread::Mail)] {
+                for kind in [ContentKind::Mail, ContentKind::Filler] {
+                    let (mut alice, mut bruno) = one_confirmed();
+                    if held {
+                        alice.receives(&bruno.write(&mail(1)));
+                    }
+                    let (before, late) = (alice.store.clone(), bruno.write(&content(kind, 2)));
+                    let (mut store, closing) = alice.receives_late(today, &late);
+                    assert!(store == before, "something was saved before the closing");
+                    // Not lost by a failed save.
+                    store.crash = Some(Crash::Refuses);
+                    let Err(failed) = closing.commit(&mut store) else { panic!("disk full") };
+                    assert!(store == before);
+                    let closed = failed.closing.commit(&mut store).unwrap();
+                    assert_eq!(closed, Closed { unread: expected }, "{kind:?}");
+                    is_closed(&store, &before);
+                }
+            }
+        }
+    }
+
+    /// The process dies before the closing is saved and the clock is corrected. No
+    /// ACK_DELETE was queued, so the mail is still there, and is not lost.
+    #[test]
+    fn a_message_refused_by_a_wrong_clock_can_still_be_received_after_a_crash() {
+        let (alice, mut bruno) = one_confirmed();
+        let late = bruno.write(&mail(1));
+        let (store, closing) = alice.receives_late(LIMIT + 1, &late);
+        drop(closing);
+        let contact = store.restart();
+        let (suite, rng) = (FakeSchedule::default(), FakeRng::new(500));
+        let mut alice = Side { suite, store, rng, contact }.pending();
+        assert_eq!(alice.store.acks, 1, "that of the reply");
+        alice.receives(&late);
+        assert_eq!(alice.confirm(TODAY).store.inbox, [bytes(&mail(1))]);
+    }
+
+    /// SW-119: only what was held or delivered makes a duplicate.
+    #[test]
+    fn a_name_used_by_what_was_not_mail_does_not_hide_the_mail() {
+        let mut malformed = *mail(1).encode().as_bytes();
+        malformed[4_095] = 1;
+        for confirmed in [false, true] {
+            let (alice, mut bruno) = one_confirmed();
+            let mut messages = vec![bruno.send_raw(malformed)];
+            for kind in [ContentKind::Reseed, ContentKind::Confirmations, ContentKind::Filler] {
+                messages.push(bruno.write(&content(kind, 1)));
+            }
+            messages.extend([1, 1].map(|number| bruno.write(&mail(number))));
+            let store = if confirmed {
+                let mut alice = alice.confirm(TODAY);
+                for message in &messages {
+                    assert!(alice.receive(message).is_ok());
+                }
+                assert_eq!(alice.store.to_confirm, [1, 1].map(id));
+                alice.store
+            } else {
+                let mut alice = alice;
+                messages.iter().for_each(|message| alice.receives(message));
+                assert_eq!(alice.store.held, [bytes(&mail(1))]);
+                alice.confirm(TODAY).store
+            };
+            assert_eq!((store.dropped, store.protocol.len(), store.acks), (1, 4, 7));
+            assert_eq!(store.inbox, [bytes(&mail(1))]);
+        }
+    }
+
+    /// A first copy that was not saved is no first copy.
+    #[test]
+    fn a_mail_that_was_not_saved_is_no_duplicate_when_it_is_sent_again() {
+        let (mut alice, mut bruno) = one_confirmed();
+        alice.store.crash = Some(Crash::Refuses);
+        let lost = alice.receive_at(TODAY, &bruno.write(&mail(1)));
+        assert_eq!(lost, Err(ContactError::Store(DiskFull)));
+        alice.receives(&bruno.write(&mail(1)));
+        assert_eq!(alice.confirm(TODAY).store.inbox, [bytes(&mail(1))]);
+    }
+
+    /// SW-119: with a client of his own, Bruno writes mail already in the reply. In person
+    /// it is delivered, and comes out only through the store.
+    #[test]
+    fn mail_in_the_first_message_in_person_does_not_come_out_past_the_store() {
+        let issued = issue(Mode::InPerson);
+        let (suite, mut rng) = (FakeSchedule::default(), FakeRng::new(100));
+        let mut disk = FakeDisk::default();
+        let opened = ReceivedInvitation::open(&suite, &issued.code, Source::Camera, day(TODAY));
+        let Ok(Preparation::Ready(replier)) =
+            opened.unwrap().prepare(&suite, &mut disk, day(TODAY), &mut rng)
+        else {
+            panic!("not prepared")
+        };
+        let card = replier.card(&suite).unwrap().to_vec();
+        // His keys, between the 70 bytes of the invitation and the 65 of the card. The
+        // third draw is `conf`.
+        let saved = disk.record.unwrap();
+        let keys = [&[1, 1][..], &saved[2 + 70..saved.len() - 65]].concat();
+        let [inv, auth] = [6, 38].map(|at| issued.code[at..at + 32].try_into().unwrap());
+        let conf = rng.draws[2].as_slice().try_into().unwrap();
+        let block = PublicBlock::parse(issued.offer[32..].try_into().unwrap()).unwrap();
+        let reply = Session::reply(
+            &suite,
+            ReplierKeys::import(&record(&keys)).unwrap(),
+            &VerifiedBlock::assume_verified(block, AuthHash::new(auth)),
+            OobSecret::new(Zeroizing::new(in_person_secret(&inv, &conf))),
+            &mail(1).encode(),
+            day(TODAY),
+            &mut rng,
+        );
+        let mut store = FakeStore::default();
+        let (_, reply) = reply.ok().unwrap().commit(&mut store).unwrap();
+        let (alice, first) = accept(issued, Some(card), reply.as_bytes());
+        let alice = alice.confirmed();
+        assert_eq!(alice.store.inbox, [bytes(&mail(1))]);
+        assert_eq!(alice.store.to_confirm, [id(1)]);
+        assert!(first.is_none(), "mail came out past the store");
     }
 
     /// Once a day after the limit was seen, by any operation, an earlier one is not
@@ -668,12 +990,9 @@ mod adversary {
     #[test]
     fn a_clock_that_goes_back_does_not_reopen_a_contact() {
         let late = day(LIMIT + 1);
-        let operations: [fn(&mut Side<PendingContact>, SlotDay); 3] = [
+        let operations: [fn(&mut Side<PendingContact>, SlotDay); 2] = [
             |side, today| {
                 let _ = side.contact.filler(&side.suite, &mut side.store, today, &mut side.rng);
-            },
-            |side, today| {
-                let _ = side.contact.receive(&side.suite, &mut side.store, &[], today);
             },
             |side, today| {
                 let _ = side.contact.deposit_again(&mut side.store, today);
@@ -703,32 +1022,32 @@ mod adversary {
     fn an_operation_that_is_not_saved_did_not_happen() {
         let (mut alice, mut bruno) = one_confirmed();
         let envelope = bruno.write(&mail(1));
-        let (before, store) = (alice.contact.export(), alice.store.clone());
+        let (before, store) = (alice.state(), alice.store.clone());
         let refuses = |side: &mut Side<PendingContact>| side.store.crash = Some(Crash::Refuses);
-        let same = |side: &Side<PendingContact>| {
-            assert!(side.contact.export().as_bytes() == before.as_bytes());
+        let same = |side: &mut Side<PendingContact>| {
+            assert!(side.state() == before);
             assert!(side.store == store);
         };
         refuses(&mut alice);
         assert_eq!(alice.receive_at(TODAY, &envelope), Err(ContactError::Store(DiskFull)));
-        same(&alice);
+        same(&mut alice);
         refuses(&mut alice);
         assert!(matches!(alice.filler_at(TODAY), Err(ContactError::Store(DiskFull))));
-        same(&alice);
+        same(&mut alice);
         refuses(&mut alice);
         let failed = alice.contact.new_day(&mut alice.store, day(TODAY + 1));
         let Err(NewDayError::NotSaved { contact, error: DiskFull }) = failed else {
             panic!("a day began that was not saved")
         };
         alice.contact = contact;
-        same(&alice);
+        same(&mut alice);
         refuses(&mut alice);
         let failed = alice.contact.confirm(&mut alice.store, day(TODAY));
         let Err(NotConfirmed { contact, error: ConfirmError::Store(DiskFull) }) = failed else {
             panic!("a confirmation passed that was not saved")
         };
         alice.contact = contact;
-        same(&alice);
+        same(&mut alice);
         // It was not received: it is still good, and nothing is unread before it.
         alice.receives(&envelope);
         let alice = alice.confirm(TODAY);
@@ -739,7 +1058,7 @@ mod adversary {
     fn an_operation_of_a_confirmed_contact_that_is_not_saved_did_not_happen() {
         let (mut alice, mut bruno) = both_confirmed();
         let envelope = bruno.write(&mail(1));
-        let (before, store) = (alice.contact.export(), alice.store.clone());
+        let (before, store) = (alice.state(), alice.store.clone());
         alice.store.crash = Some(Crash::Refuses);
         assert!(matches!(alice.receive(&envelope), Err(ContactError::Store(DiskFull))));
         alice.store.crash = Some(Crash::Refuses);
@@ -748,9 +1067,10 @@ mod adversary {
         assert!(matches!(sent, Err(ContactError::Store(DiskFull))));
         alice.store.crash = Some(Crash::Refuses);
         assert_eq!(alice.contact.new_day(&mut alice.store, day(TODAY + 1)), Err(DiskFull));
-        assert!(alice.contact.export().as_bytes() == before.as_bytes());
+        assert!(alice.state() == before);
         assert!(alice.store == store);
-        assert!(alice.receive(&envelope).unwrap().is_some());
+        alice.receives_mail(&envelope);
+        assert_eq!(alice.store.inbox, [bytes(&super::mail(1))]);
     }
 
     /// SW-144: by either way, what is left can only be closed, and still knows whether
@@ -781,7 +1101,7 @@ mod adversary {
                 let Err(failed) = closing.commit(&mut store) else { panic!("closed, disk full") };
                 closing = failed.closing;
             }
-            assert_eq!(closing.commit(&mut store).unwrap(), Closed { unread: true });
+            assert_eq!(closing.commit(&mut store).unwrap(), Closed { unread: Unread::Mail });
             is_closed(&store, &before);
         }
     }
@@ -793,9 +1113,9 @@ mod adversary {
         type Operation = fn(PendingContact, &mut FakeContacts, &[u8]);
         let operations: [(Operation, Kind); 6] = [
             (
-                |mut contact, store, message| {
+                |contact, store, message| {
                     let suite = FakeSchedule::default();
-                    contact.receive(&suite, store, message, day(TODAY)).unwrap();
+                    assert!(contact.receive(&suite, store, message, day(TODAY)).is_ok());
                 },
                 Kind::Received,
             ),
@@ -951,7 +1271,7 @@ mod adversary {
     fn a_library_that_fails_leaves_the_contact_as_it_was() {
         let (mut alice, mut bruno) = one_confirmed();
         let envelope = bruno.write(&mail(1));
-        let (before, store) = (alice.contact.export(), alice.store.clone());
+        let (before, store) = (alice.state(), alice.store.clone());
         alice.suite.session.fail_at(0);
         let failure = Err(ContactError::Session(ReceiveError::Suite(SuiteFailure)));
         assert_eq!(alice.receive_at(TODAY, &envelope), failure);
@@ -960,7 +1280,7 @@ mod adversary {
         assert!(matches!(failed, Err(ContactError::Session(SendError::Suite(SuiteFailure)))));
         alice.suite.broken.set(true);
         assert_eq!(alice.contact.safety_code(&alice.suite), Err(SuiteFailure));
-        assert!(alice.contact.export().as_bytes() == before.as_bytes());
+        assert!(alice.state() == before);
         assert!(alice.store == store);
         alice.receives(&envelope);
     }
@@ -970,6 +1290,16 @@ mod adversary {
     fn debug_output_says_nothing_of_the_contact() {
         let (mut alice, mut bruno) = one_confirmed();
         alice.receives(&bruno.write(&mail(1)));
+        let received = |contact: PendingContact, store: &mut FakeContacts, today| {
+            contact.receive(&FakeSchedule::default(), store, &[1], day(today)).err().unwrap()
+        };
+        let failed = received(alice.contact, &mut alice.store, TODAY);
+        assert_eq!(format!("{failed:?}"), "Refused { error: Refused(Diverged), .. }");
+        let late = both_pending().0;
+        let failed = received(late.contact, &mut alice.store.clone(), LIMIT + 1);
+        assert_eq!(format!("{failed:?}"), "Over");
+        let Opened::Pending(contact) = alice.store.restart() else { panic!("confirmed") };
+        alice.contact = contact;
         alice.store.crash = Some(Crash::Refuses);
         let failed = alice.contact.confirm(&mut alice.store, day(TODAY)).err().unwrap();
         assert_eq!(format!("{failed:?}"), "NotConfirmed { error: Store(DiskFull), .. }");

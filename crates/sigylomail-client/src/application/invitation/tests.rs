@@ -147,7 +147,7 @@ impl Alice {
 
     /// The same invitation, for an attempt that would consume it.
     fn copy(&self) -> IssuedInvitation {
-        IssuedInvitation::import(&self.issued.export()).unwrap()
+        IssuedInvitation::import(&record(self.disk.record.as_ref().unwrap())).unwrap()
     }
 
     /// Scans a card that is neither refused nor a different one.
@@ -189,13 +189,9 @@ impl Alice {
         let accepted = self.copy().accept(&self.suite, reply, day(TODAY + 5));
         let accepted = accepted.unwrap_or_else(|error| panic!("a genuine reply: {error:?}"));
         let mut store = FakeContacts::default();
-        let Ok((contact, _)) = accepted.commit(&mut store) else {
-            panic!("an accepted reply was not saved")
-        };
+        assert!(accepted.commit(&mut store).is_ok(), "an accepted reply was not saved");
         assert_eq!(store.commits, [Kind::Accepted]);
-        let session = session_in(&store, self.issued.invitation().mode());
-        assert!(store.record.unwrap() == contact.export().as_bytes());
-        session
+        session_in(&store, self.issued.invitation().mode())
     }
 
     /// Checks that a message is refused for this reason and the invitation comes back.
@@ -297,7 +293,7 @@ impl Bruno {
 
     /// The same replier, for an attempt that would consume it.
     fn copy(&self) -> Replier {
-        Replier::import(&self.suite, &self.replier.export()).unwrap()
+        Replier::import(&self.suite, &record(self.disk.record.as_ref().unwrap())).unwrap()
     }
 
     /// Checks that a message is refused for this reason, that nothing was drawn and that
@@ -619,7 +615,8 @@ fn an_answered_invitation_shows_the_same_card_until_the_inviter_writes() {
         let (_, envelope, shown) = bruno.replies_at(TODAY, &alice.drawn.offer);
         assert_eq!(shown.is_some(), mode == Mode::InPerson);
         if let Some(shown) = shown {
-            let read = ShownCard::import(&shown.export()).unwrap();
+            let saved = bruno.disk.cards.values().next().unwrap();
+            let read = ShownCard::import(&record(saved)).unwrap();
             for shown in [&shown, &read] {
                 assert_eq!(Some(shown.encode(&bruno.suite).to_vec()), card);
             }

@@ -206,8 +206,7 @@ impl IssuedInvitation {
     }
 
     /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
+    pub(super) fn export(&self) -> Record {
         save(Kind::IssuedInvitation, |sink| {
             sink.put(self.invitation.head().as_slice());
             sink.put(self.random.as_bytes());
@@ -360,8 +359,9 @@ pub struct AcceptedReply {
 impl AcceptedReply {
     /// Saves the contact and the first message, then releases them. If the invitation is
     /// remote the contact is pending, and the message does not come out even if there
-    /// is something to hold (SW-143). `None` in person is a malformed one. The invitation
-    /// ends here: the transaction does the deletions of SW-138.
+    /// is something to hold (SW-143). In person it comes out as from
+    /// [`Contact::receive`](crate::contact::Contact::receive): not if it is mail or
+    /// malformed. The invitation ends here: the transaction does the deletions of SW-138.
     ///
     /// # Errors
     ///

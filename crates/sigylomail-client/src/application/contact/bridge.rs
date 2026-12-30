@@ -16,7 +16,7 @@ use crate::{
         session::{
             codec::{Kind, save},
             envelope::Envelope,
-            outcome::{ReceiveError, SendError},
+            outcome::SendError,
             record::Record,
         },
     },
@@ -35,13 +35,14 @@ pub struct Bridge<'a, T> {
     store: &'a mut T,
     /// That of the contact, as saved last.
     pub status: Status,
-    /// What came in, if it is a content. Only a confirmed contact may show it.
-    pub content: Option<Content>,
+    /// What came in, if the caller may have it: neither from a pending contact, nor mail,
+    /// which only the store can tell from a duplicate (SW-119, SW-143).
+    pub released: Option<Content>,
 }
 
 impl<'a, T: ContactStore> Bridge<'a, T> {
     pub fn new(store: &'a mut T, status: Status) -> Self {
-        Self { store, status, content: None }
+        Self { store, status, released: None }
     }
 
     pub fn send<S: SessionSuite>(
@@ -59,18 +60,6 @@ impl<'a, T: ContactStore> Bridge<'a, T> {
     pub fn deposit_again(mut self, session: &mut Session) -> Result<Option<Envelope>, T::Error> {
         session.deposit_again().map(|outgoing| outgoing.commit(&mut self)).transpose()
     }
-
-    /// Comes back with the new status and with what came in.
-    pub fn receive<S: SessionSuite>(
-        mut self,
-        session: &mut Session,
-        suite: &S,
-        message: &[u8],
-    ) -> Result<Self, ContactError<ReceiveError, T::Error>> {
-        let incoming = session.receive(suite, message).map_err(ContactError::Session)?;
-        incoming.commit(&mut self).map_err(ContactError::Store)?;
-        Ok(self)
-    }
 }
 
 impl<T: ContactStore> SessionStore for Bridge<'_, T> {
@@ -85,6 +74,8 @@ impl<T: ContactStore> SessionStore for Bridge<'_, T> {
         };
         let status = self.status.after(content.as_ref());
         let message = Disposition::of(content.as_ref(), status);
+        let is_released =
+            status == Status::Confirmed && matches!(message, Disposition::Protocol(_));
         let effect = match effect {
             Effect::Replied { envelope, th, flow_seed } => {
                 ContactEffect::Replied { envelope, th, flow_seed }
@@ -98,7 +89,8 @@ impl<T: ContactStore> SessionStore for Bridge<'_, T> {
             Effect::NewDay => ContactEffect::NewDay,
         };
         self.store.commit(ContactChange::Saved { contact: &record(status, state), effect })?;
-        (self.status, self.content) = (status, content);
+        self.status = status;
+        self.released = content.filter(|_| is_released);
         Ok(())
     }
 }
@@ -108,8 +100,8 @@ impl<'a> Disposition<'a> {
     fn of(content: Option<&'a Content>, status: Status) -> Self {
         let Some(content) = content else { return Self::Drop };
         match (content.kind(), status) {
-            (ContentKind::Mail, Status::Confirmed) => Self::Deliver(content),
-            (ContentKind::Mail, Status::Pending { .. }) => Self::Hold(content),
+            (ContentKind::Mail, Status::Confirmed) => Self::Deliver { id: content.id(), content },
+            (ContentKind::Mail, Status::Pending { .. }) => Self::Hold { id: content.id(), content },
             (ContentKind::Reseed | ContentKind::Confirmations | ContentKind::Filler, _) => {
                 Self::Protocol(content)
             }

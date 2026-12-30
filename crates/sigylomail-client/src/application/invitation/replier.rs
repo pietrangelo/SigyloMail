@@ -248,8 +248,7 @@ impl Replier {
     }
 
     /// The form to save.
-    #[must_use]
-    pub fn export(&self) -> Record {
+    pub(super) fn export(&self) -> Record {
         save(Kind::PreparedReplier, |sink| {
             sink.put(self.invitation.head().as_slice());
             self.keys.write(sink);
@@ -306,8 +305,7 @@ impl ShownCard {
     }
 
     /// The form to save: neither keys nor `inv`.
-    #[must_use]
-    pub fn export(&self) -> Record {
+    pub(super) fn export(&self) -> Record {
         save(Kind::ShownCard, |sink| {
             sink.put(self.auth.as_bytes());
             sink.put(self.card.head().as_slice());

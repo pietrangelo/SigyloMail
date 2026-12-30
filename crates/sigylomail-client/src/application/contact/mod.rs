@@ -6,6 +6,7 @@
 //! ```text
 //! UnsavedReply, AcceptedReply -> commit -> Opened::{Pending, Confirmed}
 //! PendingContact: filler, receive, new_day; confirm -> Contact; differs -> Closed
+//! NotReceived::Over -> Closing -> commit -> Closed
 //! Contact: write, filler, receive, new_day
 //! ```
 //!
@@ -83,9 +84,9 @@
 //! ```no_run
 //! use sigylomail_client::{contact::*, session::SessionSuite};
 //! fn silent<S: SessionSuite, T: ContactStore>(
-//!     pending: &mut PendingContact, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
-//! ) {
-//!     if let Ok(()) = pending.receive(suite, store, &[1], today) {}
+//!     pending: PendingContact, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//! ) -> Option<PendingContact> {
+//!     pending.receive(suite, store, &[1], today).ok()
 //! }
 //! ```
 //!
@@ -118,6 +119,52 @@
 //! ) {
 //!     let _ = pending.differs(store);
 //!     let _ = pending.confirm(store, today);
+//! }
+//! ```
+//!
+//! A message that comes after the limit takes the contact with it. What is left can only
+//! be closed:
+//!
+//! ```no_run
+//! use sigylomail_client::{contact::*, session::SessionSuite};
+//! fn late<S: SessionSuite, T: ContactStore>(
+//!     pending: PendingContact, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//! ) {
+//!     if let Err(NotReceived::Over { closing }) = pending.receive(suite, store, &[1], today) {
+//!         let _ = closing.commit(store);
+//!     }
+//! }
+//! ```
+//!
+//! not used on another day:
+//!
+//! ```compile_fail,E0382
+//! use sigylomail_client::{contact::*, session::SessionSuite};
+//! fn late<S: SessionSuite, T: ContactStore>(
+//!     pending: PendingContact, suite: &S, store: &mut T, today: sigylowire_core::SlotDay,
+//! ) {
+//!     let _ = pending.receive(suite, store, &[1], today);
+//!     let _ = pending.confirm(store, today);
+//! }
+//! ```
+//!
+//! The saved form goes to the store and nowhere else: a second copy is a second owner.
+//!
+//! ```compile_fail,E0599
+//! fn copy(pending: &sigylomail_client::contact::PendingContact) {
+//!     let _ = pending.export();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn copy(contact: &sigylomail_client::contact::Contact) {
+//!     let _ = contact.export();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn copy(opened: &sigylomail_client::contact::Opened) {
+//!     let _ = opened.export();
 //! }
 //! ```
 //!
@@ -172,6 +219,6 @@ pub use crate::core::contact::content::{
 pub(crate) use machine::filler;
 pub use machine::{
     Closed, Closing, ConfirmError, Contact, ContactError, DayBegun, NewDayError, NotClosed,
-    NotConfirmed, Opened, PendingContact,
+    NotConfirmed, NotReceived, Opened, PendingContact, Unread,
 };
 pub use ports::{ContactChange, ContactEffect, ContactStore, Disposition};

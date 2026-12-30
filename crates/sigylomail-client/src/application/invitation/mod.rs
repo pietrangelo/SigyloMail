@@ -169,6 +169,30 @@
 //! }
 //! ```
 //!
+//! Nor does the saved form of any of these come out: it goes to the store.
+//!
+//! ```compile_fail,E0624
+//! fn copy(issued: &sigylomail_client::invitation::IssuedInvitation) {
+//!     let _ = issued.export();
+//! }
+//! ```
+//!
+//! The replier:
+//!
+//! ```compile_fail,E0624
+//! fn copy(replier: &sigylomail_client::invitation::Replier) {
+//!     let _ = replier.export();
+//! }
+//! ```
+//!
+//! The card already shown:
+//!
+//! ```compile_fail,E0624
+//! fn copy(shown: &sigylomail_client::invitation::ShownCard) {
+//!     let _ = shown.export();
+//! }
+//! ```
+//!
 //! The secret of the handshake does not come out of the inviter:
 //!
 //! ```compile_fail,E0599
