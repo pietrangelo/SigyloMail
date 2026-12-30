@@ -35,7 +35,7 @@ Among other things, the diagram leaves out that every message is deposited in tw
 | Mix | The previous and the next node, how long to hold the frame, its epoch (the hour it belongs to) | The client's IP address, the command, the slot, the content |
 | Mailbox | The command, the slot, the encrypted blob, arrival times, repeated reads of a slot | Clients' IP addresses, identities, the content of the blob |
 
-Roles that collude, or watch for a long time, learn more: see [Limits of the anonymity](#limits-of-the-anonymity). The price of the design is time and bandwidth. [RFC 0001](rfcs/0001-sigylowire-v0.1.md#10-cover-traffic) estimates that a short message typically arrives in 30 to 60 minutes with both clients online, and that each client moves almost 100 MB per day.
+Around a change of epoch even a single mix learns a little more, and roles that collude, or watch for a long time, learn much more: see [Limits of the anonymity](#limits-of-the-anonymity). The price of the design is time and bandwidth. [RFC 0001](rfcs/0001-sigylowire-v0.1.md#10-cover-traffic) estimates that a short message typically arrives in 30 to 60 minutes with both clients online, and that each client moves almost 100 MB per day.
 
 ## Status
 
@@ -46,16 +46,16 @@ Roles that collude, or watch for a long time, learn more: see [Limits of the ano
 | Fixed-size frame, padding, epoch window | Written, in [`sigylowire-core`](crates/sigylowire-core) |
 | Order of checks at a node's entrance and replay filter | Written, in `sigylowire-core`, except the per-link rate limit. The filter is in memory only |
 | Layers of a request: building them and opening them at each node | Written, in [`sigylowire-mix`](crates/sigylowire-mix) |
-| Responses through a SURB | Written, in `sigylowire-mix` and `sigylowire-core`: building the SURB and the response, opening each layer on the way back, and the client's table of pending replies. No mailbox or gateway runs them yet |
-| Post-quantum hybrid cryptography for the layers of requests and responses | Written on existing libraries, in [`sigylowire-crypto`](crates/sigylowire-crypto) |
+| Responses through a SURB | Written, in `sigylowire-mix` and `sigylowire-core`: building the SURB and the response, opening each layer on the way back, and the client's table of pending replies. No mailbox or gateway runs them yet, and two duties of the mailbox are not written: checking the first mix of the SURB and the random wait |
+| Post-quantum hybrid cryptography for the layers and for the end-to-end session | Written on existing libraries, in [`sigylowire-crypto`](crates/sigylowire-crypto) |
 | DEPOSIT, FETCH, ACK_DELETE and EPOCH_SYNC | Specified only. The code reads and writes the common format of requests and responses, but there is no mailbox to carry the commands out |
-| End-to-end handshake and ratchet | Specified in [RFC 0003](rfcs/0003-e2e-session.md). The code is in pull request [#20](https://github.com/pietrangelo/SigyloMail/pull/20) |
-| Invitations, slot derivation | Specified only |
+| End-to-end handshake and ratchet | Written, in [`sigylomail-client`](crates/sigylomail-client), following [RFC 0003](rfcs/0003-e2e-session.md), except what it leaves to the client, such as the notices to the user. Nothing uses them yet: the invitations and the encrypted store they need do not exist |
+| Invitations, slot derivation and renewal, encryption of the blobs, splitting of long messages | Specified only |
 | Delays, cover traffic, choice of the route | Specified only. A frame carries its delays, but nothing waits for them yet |
 | Epoch documents | Specified only, and their binary encoding is still open |
 | Anti-spam tokens, proof of work | Specified only |
 | Networking, node program, client application | Designed only, in [RFC 0002](rfcs/0002-workspace.md) |
-| Simulator to measure the anonymity | Required by the specification. The work is in pull request [#19](https://github.com/pietrangelo/SigyloMail/pull/19) |
+| Simulator to measure the anonymity | Required by the specification, not on `main`. In progress in pull request [#19](https://github.com/pietrangelo/SigyloMail/pull/19) |
 
 Each crate has an `AUDIT.md` with its internal checklist and its open limits.
 
@@ -65,15 +65,15 @@ These are the main limits. The full list is in the specification, in [§3](rfcs/
 
 - **Global observer.** Against someone who watches every link, there is no numerical guarantee in the long term.
 - **Few users.** You can hide only among the people who are online. The client must warn when the network's estimate is below 100 online clients, and must not call the network anonymous then.
-- **Malicious mixes.** Protection against tracing needs at least one honest mix on the route, with enough traffic. If one mix in ten is malicious in every layer, about one frame in 1000 crosses only malicious mixes *(estimate)*, and a client sends thousands of frames per day. Even with an honest mix in between, a colluding first and last node can confirm the route of a request by destroying the frame.
-- **A mailbox and a gateway that collude.** They can narrow down who reads a slot even if every mix is honest, by discarding or holding replies, or just by comparing times. In that last case the client has nothing to notice, and v0.1 has no countermeasure.
+- **Malicious mixes.** Protection against tracing needs at least one honest mix on the route, with enough traffic. If one mix in ten is malicious in every layer, about one frame in 1000 crosses only malicious mixes *(estimate)*, and a client sends thousands of frames per day. Even with an honest mix in between, a colluding first and last node can confirm the route of a request by destroying the frame. An attacker who blocks the other frames at that mix (*n−1 attack*) can be noticed only through the losses, not prevented.
+- **A mailbox and one of your gateways that collude.** Even if every mix is honest, they can find which connection reads a slot by discarding or holding replies: the client may notice the losses or the delays, but nothing stops the attack. Just by comparing times they can narrow down the candidates, and then the client has nothing to notice. v0.1 has no countermeasure.
 - **Change of epoch.** For some minutes around every hourly change of keys, a mix can tell some responses from requests. v0.1 has no countermeasure for this either.
 - **Time.** Whoever observes for long who is online and which slots fill up can narrow down the candidates (*intersection attacks*). A single mailbox can link repeated reads of the same empty slot within a day, and colluding mailboxes can guess that some slots belong together. Dummy conversations do not have exactly the same history as real ones. Whoever is often offline has less protection.
 - **Use is visible.** Your internet provider and your gateways know that you use SigyloWire, from which IP address and when you are online.
 - **Dishonest authorities.** Five authorities sign the state of the network. Three dishonest ones can split it, four can replace it.
 - **Not everything is post-quantum.** An attacker with a quantum computer could forge the anti-spam tokens. If they also photographed both codes of an invitation made in person, they could impersonate the person who replies.
 - **Invitations.** With a remote invitation, whoever obtains its secret can impersonate the person who replies, even without a quantum computer. The client sends them no user content until the user confirms that the two contacts compared the safety code, but it cannot know whether they really did. Whoever can replace an invitation in transit can impersonate the inviter too. Only that comparison can reveal it, and for invitations made in person it is optional.
-- **Devices and contacts.** A permanently compromised device and a contact who reveals what they receive are out of scope.
+- **Devices and contacts.** A permanently compromised device and a contact who reveals what they receive are out of scope. Whoever copies a device's keys even once can recognise its slots for days, and recovery needs both contacts to write.
 
 ## Repository layout
 
