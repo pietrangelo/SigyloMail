@@ -37,7 +37,7 @@ role = "domain" # or "adapters", "shell", "tool"
 | `domain` | other domains, `zeroize`, plus the pure `thiserror`, `subtle`, `rand_core` | `sigylowire-core`, `sigylowire-mix`, `sigylowire-mailbox`, `sigylomail-client` |
 | `adapters` | only domains and external libraries; the limit does not apply to `dev-dependencies` | `sigylowire-crypto`, `sigylowire-runtime` |
 | `shell` | everything, but it does no more than connect | `sigylowire-node`, `sigylomail-cli` |
-| `tool` | what it needs | `sigylowire-testkit`, `architecture-guard` |
+| `tool` | what it needs | `sigylowire-testkit`, `architecture-guard`, `anonymity-sim` |
 
 In Sigylo the domain admits only `zeroize`. The other three libraries are an extension of this project: they do no I/O and contain no primitives. Of `rand_core` only the traits are used, without the features that bring in the system generator.
 
