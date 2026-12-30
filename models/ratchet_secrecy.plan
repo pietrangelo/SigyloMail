@@ -1,0 +1,36 @@
+# E2E session secrecy (RFC 0003): see ratchet_secrecy.qnt.
+holds secAclassical step all_properties samples=200 steps=40
+holds secAquantum step all_properties samples=200 steps=40
+holds secAkem step all_properties samples=200 steps=40
+holds secBclassical step all_properties samples=200 steps=40
+holds secBquantum step all_properties samples=200 steps=40
+holds secBkem step all_properties samples=200 steps=40
+
+# The table is exact: one step before each bound a message is derivable.
+reach secAclassical step W_tightCurrent steps=40
+reach secAclassical step W_tightIdle steps=40
+reach secAquantum step W_tightCurrent steps=40
+reach secAquantum step W_tightIdle steps=40
+reach secAkem step W_tightCurrent steps=40
+reach secAkem step W_tightIdle steps=40
+reach secBclassical step W_tightCurrent steps=40
+reach secBclassical step W_tightIdle steps=40
+reach secBquantum step W_tightCurrent steps=40
+reach secBquantum step W_tightIdle steps=40
+reach secBkem step W_tightCurrent steps=40
+reach secBkem step W_tightIdle steps=40
+reach secAquantum step W_recoveryDayClaimed steps=40
+reach secBquantum step W_recoveryDayClaimed steps=40
+reach secBclassical step W_openedBeforeCopy steps=40
+
+mutant m01_keepUsedMk step F_forwardSecrecy
+mutant m02_ekReuse step R_recovery
+mutant m03_rReuse step R_recovery
+mutant m04_openOnReceipt step R_recovery
+mutant m05_kemOptional step D_noDowngrade
+mutant m06_noKemInRoot step H_hybrid
+mutant m07_recoveryFromCompletion step RD_recoveryDay
+mutant m08_keepOldRoot step F_forwardSecrecy
+mutant m09_kemUnused step R_recovery
+
+verify secAquantum all_properties 9
