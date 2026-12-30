@@ -4,14 +4,14 @@
 |---|---|
 | Status | Draft, under adversarial review |
 | Date | 2026-12-29 |
-| Scope | SigyloWire network protocol and obligations of the SigyloMail client |
+| Scope | SigyloWire network protocol and obligations of the SigyloMail client. The E2E handshake and ratchet are in [RFC 0003](0003-e2e-session.md) |
 | Code | In progress, in `crates/`: this document remains the source for design, implementation and tests |
 
 SigyloWire is an asynchronous messaging protocol similar to email: mailboxes, forwarding, clients that are often offline. It protects content and above all metadata: who writes to whom, from where and when. It combines a layered mixnet with blind mailboxes, and uses hybrid classical + post-quantum (PQ) cryptography at every point where a secret recorded today could be opened tomorrow.
 
-**It is not ready to protect real people.** The layered codec (§6) is our own composition of existing primitives and requires an external cryptographic review before any use other than testing.
+**It is not ready to protect real people.** The layered codec (§6) and the E2E session ([RFC 0003](0003-e2e-session.md)) are our own compositions of existing primitives and require an external cryptographic review before any use other than testing.
 
-**MUST**, **MUST NOT** and **SHOULD** have the meaning given in RFC 2119 and RFC 8174. The `SW-nnn` requirements are verifiable: each one has a test in §15. Numbers marked *(estimate)* are calculations, not measurements.
+**MUST**, **MUST NOT** and **SHOULD** have the meaning given in RFC 2119 and RFC 8174. The `SW-nnn` requirements are verifiable: each one has a test in §15, or in [RFC 0003, §15](0003-e2e-session.md#15-tests) for SW-110 to SW-129, which are defined there. Numbers marked *(estimate)* are calculations, not measurements.
 
 ## Contents
 
@@ -40,7 +40,7 @@ SigyloWire is an asynchronous messaging protocol similar to email: mailboxes, fo
 | Mixnet layers | X-Wing hybrid KEM for every hop, format in the style of Outfox | 1192 bytes of header per layer |
 | Frame size | 16384 bytes, the only one | about 43 MB per day upstream and 54 downstream with the standard profile |
 | Authorisation on slots | Hash preimages, no signatures | no mailbox shared between more than two people |
-| E2E | libsignal: PQXDH + Triple Ratchet | git dependency, external use not supported by Signal; identity authentication is not PQ (L10) |
+| E2E | Our own hybrid ratchet, from Signal's public specifications, with library primitives ([RFC 0003](0003-e2e-session.md)) | not audited: it requires an external cryptographic review (L20). The authentication of the replier is not PQ (L10) |
 | Reads | One per slot, at a constant rate, on dummy flows too | delivery in tens of minutes, not in seconds |
 | Anti-spam | RSA blind tokens plus optional proof of work | the unforgeability of the tokens is not PQ |
 | Node admission | List signed by known authorities | network not open to everyone |
@@ -221,7 +221,7 @@ Big-endian integers. Offsets and lengths in bytes. Concatenation: `‖`.
 
 `dest` is not authenticated directly: the `NodeId` enters the key derivation, so a diverted frame does not open.
 
-**Why 16 KB.** A header for four nodes takes 4768 bytes and the request contains a second one inside the SURB. With 12288 bytes about 2.2 KB would be left for the blob, less than the first PQXDH message as measured (§9.2).
+**Why 16 KB.** A header for four nodes takes 4768 bytes and the request contains a second one inside the SURB. With 12288 bytes about 2.2 KB would be left for the blob, less than the E2E envelope (§9.2).
 
 ### 6.2 Layered header
 
@@ -646,6 +646,8 @@ Body: `slot_id` (32), then zero. OK response: blob (6144) at offset 0, then zero
 
 An ACK after empty reads too would hide nothing, because the mailbox already knows the outcome of every FETCH, and it could delete a blob that arrived in the meantime and was never read. The hash of the blob inside the request would avoid that case, but would prevent deleting the second replica: the client has not read it and, by SW-051, its bytes are different.
 
+In SW-061 "opened" means that the blob layer (§6.6) verifies, whatever the E2E session answers: when the session refuses the envelope (SW-124) nothing else changes, but the ACK_DELETE MUST be scheduled and saved all the same. If the local save fails there MUST be no ACK_DELETE, otherwise a valid message would be lost.
+
 **SW-062.** Deletion takes effect at the following UTC midnight. Until then FETCH keeps answering OK. Whoever wrote a slot can in fact read it back: with an immediate deletion, the change from OK to MISS would tell them at what time the contact collected the mail. The day remains visible, to within the delay of SW-061.
 
 The mailbox keeps a 32-byte mark for deleted slots until expiry, so an old DEPOSIT does not bring them back to life. For a slot never written it answers OK and **saves nothing**: otherwise, without paying a token, one could fill the memory.
@@ -677,28 +679,33 @@ The document is needed to build the first route, so it arrives from the gateway 
 
 ### 9.1 Choice
 
-**libsignal-protocol**: PQXDH handshake and Triple Ratchet, that is the Double Ratchet plus the sparse PQ ratchet SPQR.
+**A handshake and a ratchet of our own**, defined in [RFC 0003](0003-e2e-session.md). They follow the public specifications of Signal: a handshake in the shape of PQXDH, then a Double Ratchet whose root step mixes X25519 and ML-KEM-1024. The primitives come from libraries (§13).
+
+The reason is independence: Pietrangelo, the project owner, decided that the protocol must not depend on another project's protocol library. The fixed-size blob also allows a simpler design than Signal's: a whole ML-KEM key or ciphertext fits in every message.
+
+**The price is that nobody has audited it.** The composition is ours, and no published proof covers it. It requires an external cryptographic review before any real use.
 
 | Alternative | Why not |
 |---|---|
+| libsignal v0.110.0 | PQXDH and Triple Ratchet, in use in Signal: the most tested choice. But Signal states that use outside its own products is not supported, and the library is not on crates.io: it would be a git dependency pinned to a revision |
 | vodozemac 0.12.0 | Verified by third parties in 2022 and on crates.io, but X25519 only: it does not meet the PQ requirement |
 | MLS (OpenMLS) | Requires a common order of group changes, hard with blind mailboxes. To be reconsidered for groups |
-| Ratchet written by us | Unjustified risk |
 
-libsignal is licensed under AGPL-3.0, like this repository. Signal states that use outside its own products is not supported, and the library is not on crates.io: it must be pinned to a precise revision and isolated behind an interface.
-
-**SW-070.** Sessions without the PQ component MUST be refused, at start and afterwards. In the revision examined (v0.110.0) the SPQR ratchet is already mandatory, and a test MUST check it at every update.
+**SW-070.** Sessions without the PQ component MUST be refused, at start and afterwards. No version or suite negotiation exists that could remove it.
 
 ### 9.2 Sizes
 
-The E2E plaintext is always **4096 bytes**. Measurements on libsignal v0.110.0, 603 messages with text of that length:
+The E2E plaintext is always **4096 bytes**, and the encrypted message, the envelope of [RFC 0003, §6](0003-e2e-session.md#6-envelope), always **5840**. The first message is like the others.
 
-| Message | Observed maximum | Available in the blob | Margin |
-|---|---:|---:|---:|
-| First message (PQXDH) | 5857 | 6102 | 245 |
-| Normal message | 4202 | 6102 | 1900 |
+| | Bytes |
+|---|---:|
+| Envelope | 5840 |
+| Available in the blob | 6102 |
+| Margin | 262 |
 
-**SW-071.** An encrypted message above 6102 bytes is a local error, before sending. The size test MUST run at every libsignal update, because the margin of the first message is small.
+They are sums of fixed fields, not measurements.
+
+**SW-071.** An encrypted message of any length other than 5840 bytes is a local error, before sending.
 
 ### 9.3 Content
 
@@ -724,14 +731,14 @@ The maximum is 64 × 3936 = 251,904 bytes, about 246 KiB.
 
 ### 9.4 What is really obtained
 
-- **Forward secrecy.** Used keys are deleted. A message that has not arrived yet, however, leaves its own key in memory: libsignal keeps up to 2000 of them.
-- **Recovery after compromise.** It requires that **both** write. If the other never replies, there is no recovery. The PQ part is spread over several messages, so it recovers more slowly than the classical one.
-- **Addresses.** Whoever copies the device obtains the roots of the days still readable and can recognise those slots. Recovery comes with RESEED, so up to about 10 days later.
-- **Authentication.** In PQXDH, identity authentication remains classical. The secret `inv`, exchanged out of band and mixed into the roots of the flows, strengthens it against A9 too, if nobody has intercepted it.
+- **Forward secrecy.** Used keys are deleted. A message that has not arrived yet, however, leaves its own key in memory for up to 16 days.
+- **Recovery after compromise.** It requires that **both** write. If the other never replies, there is no recovery. How many steps it takes depends on the side and on the adversary: the table is in [RFC 0003, §11](0003-e2e-session.md#11-claims). It holds against those who only listen after copying the state.
+- **Addresses.** Whoever copies the device obtains the roots of the days still readable and can recognise those slots. Until a RESEED heals the flow they can also read the headers of the envelopes. A RESEED heals only if it is sent in a step that has already recovered (previous point): otherwise the copy of the state also reads `x`. With both writing, that takes about 10 days from the recovery of the step; if the other side never writes, it never happens.
+- **Authentication.** It comes from the invitation and is described in §7.2: `auth_hash` authenticates the inviter, the reply card authenticates the replier in person, the comparison of the safety code at a distance. The out-of-band secrets enter the handshake as `oob_secret`: `inv` for a remote invitation, `inv` and `conf` for an in-person one. They add to the hybrid secret: without them nobody completes the handshake, not even A9.
 
-**SW-074.** Skipped keys MUST have a limit, verified **before** deriving them, and expire after 15 days. Libsignal allows skips of up to 25,000: the client MUST limit them to 2000.
+**SW-074.** Skipped keys MUST have a limit, verified **before** deriving them, and MUST expire. The values are in SW-116, SW-126 and SW-127.
 
-**SW-075.** A restore from backup MUST close the E2E sessions and open new ones. The client MUST NOT resume a restored ratchet.
+**SW-075.** Session state MUST NOT enter a backup. A restore from backup MUST close the E2E sessions and open new ones. The client MUST NOT resume a restored ratchet.
 
 **SW-076.** Keys and plaintexts are wiped when they are no longer needed. Local persistence is encrypted with a key derived from the passphrase or from the system keychain.
 
@@ -820,7 +827,7 @@ There is no amplification: each frame corresponds to at most one of the same siz
 
 | Component | Construction | Confidentiality against recording today | Resistance to an active quantum adversary |
 |---|---|---|---|
-| E2E content | PQXDH + Triple Ratchet, X25519 + ML-KEM/Kyber | Yes | Classical identity authentication, strengthened by `inv` |
+| E2E content | Handshake and ratchet of RFC 0003, X25519 + ML-KEM-1024. Ours, not audited | Yes | Confidentiality: yes, between the two who completed the handshake. Authentication: the inviter yes, through `auth_hash`; the replier in person through the reply card and `conf`, at a distance only through the safety code (§7.2) |
 | Slots and blobs | SHA-256, HKDF, XChaCha20-Poly1305 | Yes | Yes |
 | Mixnet layers | X-Wing: X25519 + ML-KEM-768 | Yes | Yes |
 | Layered payload | LIONESS with keys from X-Wing | Yes | Yes |
@@ -846,8 +853,9 @@ Versions read on 2026-12-29. "Audit" means a public independent verification of 
 | Function | Library | Status |
 |---|---|---|
 | Header encryption | `chacha20`, `hmac`, `sha2` (RustCrypto) | Classic *encrypt-then-MAC* composition, to be written only once in `sigylowire-crypto` |
-| E2E | libsignal v0.110.0, spqr 1.7.1 | In use in Signal. SPQR has formal verification of parts of the code. External use not supported |
-| ML-KEM-768 | `libcrux-ml-kem` 0.0.13 | Formally verified, but pre-1.0 |
+| E2E: X25519 | `x25519-dalek` 3.0.0 | Used by `x-wing` too. The handshake and the ratchet are ours (RFC 0003) |
+| E2E: ML-KEM-1024 | `ml-kem` 0.3.7 (RustCrypto) | Never audited. See the row on ML-KEM-768 |
+| ML-KEM-768 | `libcrux-ml-kem` 0.0.13 | Formally verified **in part**: in the status table of its authors some modules are not proved correct, such as `ind_cpa`, sampling and most of the generic serialisation, nor is most of the Neon code. Pre-1.0 |
 | ML-KEM-768, alternative | `ml-kem` 0.3.7 (RustCrypto) | Used by `x-wing`. Never audited, as the README states. It is the version chosen with the workspace MSRV 1.88: 0.3.8 requires Rust 1.89 |
 | X-Wing | `x-wing` 0.1.1 (RustCrypto) | Passes the vectors of draft 11. Never audited. `libcrux-kem` 0.0.12 declares draft 06: the differences from 11 are editorial and the vectors are the same |
 | ML-DSA-65 | `libcrux-ml-dsa` 0.0.13, or aws-lc-rs | Use versions later than the 2026 RustSec advisories |
@@ -861,16 +869,17 @@ Versions read on 2026-12-29. "Audit" means a public independent verification of 
 | HKDF, HMAC, hash | `hkdf` 0.13.0, `hmac` 0.13.0, `sha2` 0.11.3; `sha3` 0.12.0 and `shake` 0.1.0 through `x-wing` and `ml-kem` (RustCrypto) | No known audit |
 | Wiping, comparisons | `zeroize` 1.9.2, `subtle` 2.6.1 | Widely used |
 
-None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known independent audit. The formal verification of `libcrux-ml-kem` concerns the code of that library and does not replace one.
+None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known independent audit. The formal verification of `libcrux-ml-kem` is partial, concerns the code of that library and does not replace one.
 
-**We do not write:** KEM, signatures, AEAD, hash, KDF, ratchet, TLS, blind signatures, LIONESS, random generator.
+**We do not write:** KEM, key exchange, signatures, stream ciphers, AEAD, hash, KDF, TLS, blind signatures, LIONESS, random generator.
 
 **We write, and it must be reviewed externally:**
 
 1. the layered codec of §6.2, because no ready-made PQ crate exists: `sphinx-packet` 0.8.1 and `nym-outfox` 4.0.0 use only X25519;
 2. the slot derivation of §7.3;
 3. the root renewal of §7.4;
-4. the traffic scheduling of §10.
+4. the traffic scheduling of §10;
+5. the E2E handshake and ratchet of [RFC 0003](0003-e2e-session.md), including the way it combines ChaCha20 and HMAC.
 
 **SW-100.** The X-Wing implementation MUST pass the vectors of draft 11. The draft is not an RFC yet: an incompatible change requires a new `suite`.
 
@@ -889,7 +898,7 @@ None of the libraries for X-Wing, ML-KEM and LIONESS in the table has a known in
 | Node clock wrong | It discards valid frames, the losses reveal it | SW-085 |
 | Sending across the epoch or midnight | Covered by the windows | SW-021, SW-023 |
 | Midnight between encryption and sending | The slot remains that of the day on which it was encrypted | SW-023 |
-| Deposit not confirmed within 12 hours of the end of `D` | New slot in the current day, same `msg_id`: the recipient removes the duplicate | §9.3 |
+| Deposit not confirmed within 12 hours of the end of `D` | The content is encrypted again as a new message, with the same `msg_id`, in a slot of the current day: the recipient removes the duplicate. The old envelope is not put in a new slot, except in the cases of SW-119 | §9.3, SW-119 |
 | Missing **fragment** | Wait, then abandonment after 15 days. The sender retransmits what is not confirmed | SW-073 |
 | Fragments out of order or duplicated | Index and `msg_id` order them | §9.3 |
 | Inconsistent length or number of fragments | Message discarded | SW-073 |
@@ -998,9 +1007,9 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Block on the previous day and marker on the current one: the marker is found first, even when the first FETCH of the current day is lost: no read of the previous day before each replica of the current one has given a response or three lost FETCHes. One replica always lost and the other MISS: the earlier day is read after the third lost FETCH, not before. One replica lost and the other with the marker: the marker is found. Forged marker and forged reply: notice, no contact confirmed or closed, no invitation consumed, a valid block still starts the handshake | SW-147, SW-148 |
 | Restore from backup, with and without a later RESEED: the contact reopens only with a new invitation, with a different code, pending if the invitation is remote. After acceptance the other side makes no read of the old flows and accepts nothing from the old session. No content type carries a block. Restore with an open invitation, issued or scanned, and with a pending contact: the first is cancelled without notices, the second closed, held content included | SW-135 |
 | Token reused on another slot, for another day, for another mailbox or with an unpublished key: REFUSED | SW-090 |
-| Session without PQ prekey or without SPQR: refused | SW-050, SW-070 |
-| Size of libsignal messages over at least 600 exchanges: at most 6102 | SW-071 |
-| Ratchet skip of 2001: refused without derivations | SW-074 |
+| Session without the ML-KEM key of the inviter: refused. Ratchet step without its PQ part: refused | SW-050, SW-070 |
+| Every encrypted message, the first and those of every step: 5840 bytes. One byte more or less: local error, nothing sent | SW-071 |
+| Position 2000 in a step, or `pn` 2001: refused without derivations. Expiry of the skipped keys: tests of SW-127 | SW-074 |
 | Reassembly with hostile counts and lengths: no allocation beyond the limit | SW-073 |
 | Header MAC altered, truncated or computed with another key: discard before decrypting | SW-034 |
 | Mark in every byte of the filler: absent from the output of the honest node, for j = 1, 2, 3 | SW-035 |
@@ -1009,6 +1018,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | `ct` with a low-order X25519 key and header built on the resulting secret: discard, state unchanged | SW-046 |
 | Published LIONESS vector and vector of a whole frame from an independent implementation: keys, routing and payload equal at every hop | §6.2, §6.3 |
 | Empty FETCH, then DEPOSIT: no ACK_DELETE, the blob remains | SW-061 |
+| Duplicate refused by the session: same ACK_DELETE, with the same distribution of delays, as an accepted message, after a restart too. Local save that fails: no ACK_DELETE, and the message is accepted at the next read | SW-061, SW-124 |
 | `ack_delete_timing_is_independent_of_a_drop_window`: 10,000 ACK_DELETE, delay between 1 and 24 hours, independent between the replicas and of the losses around the read | SW-061 |
 | 10,000 random routes on a small network: no operator repeated among the mixes, choice of the mixes independent of the gateways, no mailbox reached from the gateway of the same operator, no return to a gateway other than that of entry | SW-010, SW-011, SW-013 |
 | 10,000 SURBs, for every command: the operators of the gateway, of the mailbox and of the forward route appear as first hop with the expected frequency, and the delays of the two routes are independent | SW-014 |
@@ -1020,8 +1030,9 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | The type of the FETCH request contains a single slot | SW-060 |
 | Document with `total` 257, inconsistent or duplicated parts: discarded with bounded memory | SW-064 |
 | Messages of the same class: same number of frames | SW-072 |
-| Restore from backup: the previous sessions no longer encrypt | SW-075 |
+| Backup: no session state inside. Restore: the previous sessions no longer encrypt nor decrypt | SW-075 |
 | Check with a test allocator: no key in freed blocks | SW-076 |
+| Copy of session state and flow roots, then RESEED sent in a step that has not recovered: the copy derives the new root. Sent in the first recovered step: it does not. The other side never writes: no RESEED heals | §7.4, §9.4 |
 | 64 fragments queued for one contact: 32 slots the first day, 32 the second, and the simulated recipient collects them all | SW-086 |
 | 100,000 routes drawn: sum of the three delays never above 540 s, consistent mean | SW-084 |
 | Responses blocked at 50%: warning within 100 minutes, that is one hour of requests plus the 40 minutes of the last, sending rate unchanged. Loss or delay on one gateway or on one mailbox only: the warning names it. The same for 48 hours: gateways unchanged | SW-085, SW-011 |
@@ -1060,13 +1071,14 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | L11 | L5 applied to replies: a mailbox and a gateway of the client that collude can mark the replies of one slot, by discarding or holding them, and find the connection that reads it. **The gateway discards** the replies to a part of the connections after each FETCH. With one exception, it works only on slots that hold a blob: after a lost OK the client reads the same slot again, while a lost MISS blends in with the normal repeated reads. The exception is a read that a MISS would end: on `inv/A` (SW-147) and in the last read of a day of `inv/B` (SW-146) a lost MISS too is followed by a new read of the same slot, so whoever also has `inv` can use the empty slots. Not measured. The attack on a slot ends with the first OK that arrives, so cutting off half of the connections each time gives about 2 bits per slot: identifying one connection among 500 takes about 4–5 full slots that the mailbox can link to each other. Harder discards need fewer: about 4.7 bits per slot by cutting off 90% *(estimates)*. The delay of ACK_DELETE (SW-061) does not close this variant, because the repeated FETCH is enough. A connection hit once in an hour loses about 8 replies in about 9 minutes, that is about 15% of the replies of that gateway and 7.5% of the total: below the hourly threshold of SW-085, which is why there is one for bursts. **The mailbox discards**, and the gateway only counts requests against replies: with 1% natural loss, a connection lacks 13 ± 3.6 replies out of 1320 per day. 45 marked replies in a day stand out by about 12 standard deviations; the 10 or so that a single slot gives per gateway, by about 3 *(estimate)*. **The mailbox holds**, and nothing is lost: in simulation with 500 connections and routes of up to 600 s, the reader is first among the candidates after one day with holds of 1200 s, both with 45 and with 9 reads per day through that gateway; with 600 s, fourth and 72nd, and improving over the days. SW-085 makes these attacks sometimes visible, it does not stop them |
 | L12 | A mailbox and a gateway of the client that collude can correlate times **passively**, in both directions, with every mix honest and without discarding or holding anything: the client has nothing to notice. The mailbox records when it receives and answers each FETCH of a slot; the gateway counts, for each connection, the frames that entered shortly before and the replies that arrived shortly after (about 92% arrive 60–400 s after the FETCH). In simulation, with 500 connections always online and 8–10 linked reads of an empty slot in a day through one gateway, the median rank of the reader among the candidates is about 70–230, where chance gives 250. The spread is wide: in single runs the reader is sometimes among the first 10. With 19 reads the median rank is about 6–16. An empty slot can be linked for one day only (L3); whoever could link more slots to the same reader would add up the evidence. The return route did not create this limit, which already exists on the way in. No countermeasure in v0.1 |
 | L13 | **The epoch marks responses near its switch.** Requests change epoch at `E_send`, while a response keeps the epoch of its request (SW-021, SW-047), and `epoch` is in clear for every mix. With `S = start(E+1)`, clients send their last requests of `E` at `S − 600`, or at `S − 480` if their clock is 120 s slow; the responses follow for up to 660 s, 540 of route and 120 of wait. The two windows that follow hold if every client respects SW-021 with a clock within the 120 s of SW-028: a request of `E` sent later can fall inside them. **Layer 1:** from `S − 480` to about `S + 180`, every frame of `E` that comes from an edge is a response. **Layers 2 and 3:** the same holds from about `S + 60` to about `S + 720`, because a request too can spend up to 540 s in the earlier mixes. Links and queues can move these limits by some seconds. Each window lasts about 660 s out of 3600, 18% of the time, but holds far fewer frames, because few responses are that late: with exact clocks, about 2.6% of all responses at layer 1, that is 1.3% of its frames, and less than 0.1% at layers 2 and 3. If all clients were 120 s slow, layer 1 would reach 5.7% and 2.8%. **Outside certainty** a mix can still guess. A response is on average 205 s older than its request, so at every layer the frames of `E` soon become mostly responses, and the first ones of `E+1` are mostly requests: with exact clocks, 205 s after `S − 600`, about 96% of the frames of `E` at layer 2 and 85% at layer 3 are responses. The mean advantage over the hour is about 0.06 at each layer *(estimates, by numerical simulation of the delays of SW-084 and SW-048 alone)*. **What the mix learns:** the kind of the frame, request or response. Layers 1 and 3 have an edge next to them, and so also learn whether it acts as mailbox or as gateway for that frame; layer 2 learns only the kind. None of them learns the client, the slot, the command or the outcome. An observer of the links alone does not see the epoch. **What it adds to a coalition:** whoever controls the nodes before and after an honest mix looks for a frame only among those of the same epoch, and at the end of an epoch these run out. In an honest layer 1 mix, compared with the usual, about half are left 2 minutes after `S − 600` and about a sixth after 5 *(estimates, exact clocks)*. The late responses have less company there. How much this helps to find who reads a slot has not been measured. No countermeasure in v0.1 (Q9) |
+| L20 | The E2E handshake and ratchet are our own composition: no audit, and no published proof covers them. Their own limits are in [RFC 0003, §12](0003-e2e-session.md#12-known-limits) |
 
 ### Open questions
 
 | | Question | Current proposal |
 |---|---|---|
 | Q1 | The codec follows Outfox but is not identical: header brought back to constant size, context in the derivation, *encrypt-then-MAC*. The proof does not carry over by itself | Question for the external cryptographic review, before any real use |
-| Q2 | libsignal uses Kyber1024 by default, with ML-KEM-1024 behind a feature that it declares still subject to change | Decide when the revision is pinned |
+| Q2 | Which ML-KEM parameters the E2E session uses | **Closed.** ML-KEM-1024 of FIPS 203 everywhere, with our own ratchet (§9.1) |
 | Q3 | 32 flows and 60 s of delay are reasoned choices, not measured ones | Simulator of SW-002 |
 | Q4 | Who runs the 5 authorities and the issuer | Project decision, necessary before a public network |
 | Q5 | Binary encoding of the epoch document | Separate RFC |
@@ -1075,6 +1087,7 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 | Q8 | Two attacks on the wait at the mailbox, **not verified**. SW-081 sets no order for the downstream queue: a colluding gateway could move a held reply to the front and hide 100–150 s of the hold from the latency measured by SW-085. An n−1 attack that blocks the other arrivals at a mailbox for 120 s would leave a request alone with its response and cancel the effect of SW-048; it would show only through the losses it causes | Verify both in the simulator, then decide whether SW-081 must fix the order |
 | Q9 | How to remove or reduce L13. Taking `epoch` out of the clear part would not be enough: the node learns it from the key that opens the frame. Ways to examine; (a), (b) and (c) would also change SW-021:<br>**(a) Later epoch for the SURB:** the client applies `E_send` to an instant `x` seconds after the send. It reduces the difference without removing it, since the first frames of `E+1` would be responses; SW-047 changes, and beyond `x` = 60 s the margin of §5.1 is used up and the windows must grow.<br>**(b) Requests that keep `E` for a random time after the switch:** they cover part of the late responses, but the last frames of `E` are still responses. The time must be drawn for every frame, with one law for all clients, or it marks the client; beyond 60 s the windows must grow, with keys that live longer and larger replay sets.<br>**(c) Two SURBs per request, one for each epoch, and the mailbox uses the current one:** only the difference between the clocks remains. It costs 4836 bytes more in every request, so a larger frame, and the mailbox could choose the epoch to mark a response for a colluding gateway (L11).<br>**(d) Longer epochs:** the same number of marked frames at each switch, but fewer switches; keys live longer and replay sets grow.<br>**(e) Keep L13:** no cost, and the leak stays | Measure L13 in the simulator, then decide |
 | Q10 | An ACK_DELETE or a DEPOSIT towards a mailbox that never answers is repeated until the limit of SW-088. The repeats of an ACK_DELETE take read instants from FETCH, those of a DEPOSIT take deposit instants from the other deposits. A cap on the repeats would have to be the same for every contact, or it would reveal a closure | Take the number from the simulator, then decide |
+| Q20 | Whether the composition of the E2E session holds | Questions for the external cryptographic review, in [RFC 0003, §13](0003-e2e-session.md#13-questions-for-the-external-reviewer), before any real use |
 
 ## 17. References
 
@@ -1097,8 +1110,8 @@ Every test is written **before** the code it verifies. Deterministic vectors use
 - ARC, expired draft. <https://datatracker.ietf.org/doc/draft-ietf-privacypass-arc-crypto/>
 - ACT, expired draft. <https://datatracker.ietf.org/doc/draft-schlesinger-privacypass-act/>
 - **[MOLE]** The post-quantum future of web privacy, Cloudflare. <https://blog.cloudflare.com/vole-mole/>
-- Signal, SPQR and Triple Ratchet. <https://signal.org/blog/spqr/>
-- libsignal. <https://github.com/signalapp/libsignal>
+- Specifications of Signal and analyses of ratchets: [RFC 0003, §17](0003-e2e-session.md#17-references)
+- Verification status of `libcrux-ml-kem`. <https://github.com/cryspen/libcrux/blob/main/libcrux-ml-kem/proofs/verification_status.md>
 - vodozemac audit, 2022. <https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/>
 - Equi-X in the Tor specification. <https://spec.torproject.org/hspow-spec/v1-equix.html>
 - RustSec advisories. <https://rustsec.org/advisories/>
