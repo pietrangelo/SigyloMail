@@ -50,3 +50,9 @@ module m07_recoveryFromCompletion {
 module m08_keepOldRoot {
   import ratchet_secrecy(VICTIM = "A", CLASS = "classical", MAX_STEP = 4, MSGS = 2, MUTANT = "keepOldRoot").* from "./ratchet_secrecy"
 }
+
+/// SS_s is made and recorded, but the root step of s >= 2 does not use it.
+/// Must break R_recovery.
+module m09_kemUnused {
+  import ratchet_secrecy(VICTIM = "A", CLASS = "quantum", MAX_STEP = 6, MSGS = 1, MUTANT = "kemUnused").* from "./ratchet_secrecy"
+}

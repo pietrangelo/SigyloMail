@@ -19,7 +19,12 @@
 // flows and their RESEED (section 12), IK_B, EK_B and oob_secret on Bruno's disk
 // before step 0, the expiry of skipped keys. The recovery day is checked as an
 // order of events, not as a date: a copy on that same day stays ambiguous. Bounded:
-// MAX_STEP steps of MSGS messages. Symbolic: it says nothing about the
+// MAX_STEP steps of MSGS messages; the limits 512, 2048 and 1024 of SW-126 are
+// left out. Differences from the RFC, both on the safe side: opening a step is an
+// action of its own, while SW-114 does it in the transaction of the first send,
+// so the adversary can also copy a state that never reaches the disk; and the
+// recovery table is extended to Alice before her first reply, as if the
+// invitation were her step -1, open. Symbolic: it says nothing about the
 // strength of X25519, ML-KEM or HKDF, only about who can combine what.
 module ratchet_secrecy {
   /// "A" or "B": whose state is copied.
@@ -47,7 +52,6 @@ module ratchet_secrecy {
   var copyL: int                  // the victim's latest step at the copy
   var copyCurrent: bool           // its sending chain was open at the copy
   var openedAtCopy: Set[Msg]
-  var copyLs: int                 // the victim's latest sending step at the copy (v2 wording of L)
   var copyOpened: int             // `opened` at the copy
   var copyRecvd: int              // `recvd` at the copy
   var kemSteps: Set[int]          // steps whose key schedule took a fresh KEM secret
@@ -59,7 +63,7 @@ module ratchet_secrecy {
   pure def pos(g: Set[Msg], st: int): int = g.fold(0, (acc, m) => if (m._1 == st and m._2 + 1 > acc) m._2 + 1 else acc)
 
   /// What party P holds on disk.
-  pure def holdings(P: str, op: int, rv: int, sn: int -> int, g: Set[Msg]): (Set[Fact], int, bool, int) =
+  pure def holdings(P: str, op: int, rv: int, sn: int -> int, g: Set[Msg]): (Set[Fact], int, bool) =
     val sPar = if (P == "A") 1 else 0
     val rP = lastOf(1 - sPar, rv)
     val sP0 = lastOf(sPar, op)
@@ -84,7 +88,7 @@ module ratchet_secrecy {
       acc.union(0.to(MSGS - 1).filter(n => n < sn.get(x)
         and (MUTANT == "keepUsedMk" or not(g.contains((x, n))))
         and (x < rP or n < pos(g, rP))).map(n => F("mk", x, n))))
-    (rootF.union(invF).union(sendF).union(recvF).union(skippedF), L, current, sP)
+    (rootF.union(invF).union(sendF).union(recvF).union(skippedF), L, current)
 
   pure def has(K: Set[Fact], k: str, st: int): bool = K.exists(f => f.kind == k and f.s == st)
   pure def privKnown(K: Set[Fact], st: int): bool =
@@ -96,6 +100,7 @@ module ratchet_secrecy {
     not(ks.contains(st)),     // no KEM secret in this step (only reachable in mutants)
     st == 0 and has(K, "invA", -1),
     st >= 2 and has(K, "seed", st - 1),
+    st >= 2 and MUTANT == "kemUnused",
     st >= 2 and MUTANT == "ekReuse" and K.exists(f => f.kind == "seed"),
   }
   pure def ikmKnown(K: Set[Fact], ks: Set[int], st: int): bool =
@@ -126,13 +131,13 @@ module ratchet_secrecy {
   action init = all {
     opened' = -1, recvd' = -1, sentN' = 0.to(MAX_STEP).mapBy(x => 0), got' = Set(),
     copied' = false, copyK' = Set(), copyL' = -10, copyCurrent' = false, openedAtCopy' = Set(),
-    copyLs' = -10, copyOpened' = -10, copyRecvd' = -10,
+    copyOpened' = -10, copyRecvd' = -10,
     kemSteps' = if (MUTANT == "noKemInRoot") Set() else Set(0),
   }
 
   action unchangedCopy = all {
     copied' = copied, copyK' = copyK, copyL' = copyL, copyCurrent' = copyCurrent, openedAtCopy' = openedAtCopy,
-    copyLs' = copyLs, copyOpened' = copyOpened, copyRecvd' = copyRecvd,
+    copyOpened' = copyOpened, copyRecvd' = copyRecvd,
   }
 
   /// The sender of the next step opens it (it has received the previous one).
@@ -180,7 +185,7 @@ module ratchet_secrecy {
       val h = holdings(VICTIM, opened, recvd, sentN, got)
       all {
         copied' = true, copyK' = h._1, copyL' = h._2, copyCurrent' = h._3, openedAtCopy' = got,
-        copyLs' = h._4, copyOpened' = opened, copyRecvd' = recvd,
+        copyOpened' = opened, copyRecvd' = recvd,
         opened' = opened, recvd' = recvd, sentN' = sentN, got' = got, kemSteps' = kemSteps,
       }
     },
@@ -221,7 +226,9 @@ module ratchet_secrecy {
   val H_hybrid: bool = sentMsgs(sentN).forall(m => not(msgKnown(Set(), kemSteps, m)))
 
   /// Claim 9, SW-070: no downgrade: every even step has a KEM secret, and each step
-  /// descends from the root before it, so from all of them.
+  /// descends from the root before it, so from all of them. It checks only
+  /// that the secret is recorded (kemSteps), not that the derivation uses it: that
+  /// is for R_recovery and H_hybrid (mutants kemUnused and noKemInRoot).
   val D_noDowngrade: bool = 0.to(MAX_STEP).forall(x => x <= recvd implies (kemSteps.contains(x) or kemSteps.contains(x - 1)))
 
   val all_properties: bool = and { F_forwardSecrecy, R_recovery, H_hybrid, D_noDowngrade, RD_recoveryDay }

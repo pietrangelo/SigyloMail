@@ -1,21 +1,25 @@
 # E2E session counters (RFC 0003): see ratchet.qnt.
-# Each line runs every property; the walks between them name one, since the
-# checker reads two `all_properties` lines in a row as one.
+# A scripted walk has one path: one sample, and as many steps as operations.
 holds main step all_properties samples=200 steps=50
-holds scripted fork2 forkSurfaces samples=1 steps=20
 holds absent step all_properties samples=200
-holds scripted heal3 liveness samples=1 steps=16
 holds rollbackA step all_properties samples=150 steps=50
-holds scriptedWindow window windowKeepsLive samples=1 steps=10
 holds rollbackB step all_properties samples=150 steps=50
-holds scriptedStore evicts windowKeepsLive samples=1 steps=24
-holds scripted fullStep repeatOnce samples=1 steps=24
-holds scripted openStep replyDue samples=1 steps=24
-holds scripted forkPn forkSurfaces samples=1 steps=24
-holds scripted late keysBounded samples=1 steps=24
-holds scripted late windowKeepsLive samples=1 steps=24
+holds scripted fork2 all_properties samples=1 steps=16
+holds scripted heal3 all_properties samples=1 steps=13
+holds scripted late all_properties samples=1 steps=12
+holds scripted fullStep all_properties samples=1 steps=11
+holds scripted openStep all_properties samples=1 steps=11
+holds scripted forkPn all_properties samples=1 steps=10
+holds scripted unopened all_properties samples=1 steps=10
+holds scripted busyDay all_properties samples=1 steps=10
+holds scripted oldImage all_properties samples=1 steps=10
+holds scripted lostReply all_properties samples=1 steps=1
+holds scriptedA forkA all_properties samples=1 steps=14
+holds scriptedWindow window all_properties samples=1 steps=9
+holds scriptedStore evicts all_properties samples=1 steps=21
+holds scriptedInvite lastDay all_properties samples=1 steps=5
+holds scriptedInvite tooLate all_properties samples=1 steps=4
 
-reach main step W_skippedUsed
 reach main step W_keyExpired
 reach main step W_duplicate
 reach main step W_crashThenDelivered
@@ -23,18 +27,27 @@ reach main step W_refusedByTag
 reach main step W_costlyRefusal
 reach absent step W_bothCapped
 reach absent step W_redepositOpens
+reach absent step W_skippedUsed
 reach rollbackB step W_rolledBack
-reach scripted fork2 W_forkDiverged samples=1 steps=20
-reach scripted heal3 W_healedNoMail samples=1 steps=16
-reach scriptedWindow window W_oldKeyKept samples=1 steps=10
+reach scripted fork2 W_forkDiverged samples=1 steps=16
+reach scripted heal3 W_healedNoMail samples=1 steps=13
+reach scriptedWindow window W_oldKeyKept samples=1 steps=9
 reach absent step W_replyDue
-reach scriptedStore evicts W_evictedOldest samples=1 steps=24
-reach scripted fullStep W_fullAnswersOnce samples=1 steps=24
-reach scripted openStep W_lastWhenOpen samples=1 steps=24
-reach scripted forkPn W_pnDiverged samples=1 steps=24
+reach scriptedStore evicts W_evictedOldest samples=1 steps=21
+reach scripted fullStep W_fullAnswersOnce samples=1 steps=11
+reach scripted openStep W_lastWhenOpen samples=1 steps=11
+reach scripted forkPn W_pnDiverged samples=1 steps=10
+reach scriptedA forkA W_forkDiverged samples=1 steps=14
+reach scripted unopened W_notOpened samples=1 steps=10
+reach scripted busyDay W_dayWaits samples=1 steps=10
+reach scripted late W_closedGone samples=1 steps=12
+reach scriptedInvite lastDay W_repeatLastDay samples=1 steps=5
+reach scriptedInvite tooLate W_invitationExpired samples=1 steps=4
 
 # Section 10: a fork inside an open sending chain is silent.
-limit scripted forkInChain forkAlwaysShows samples=1 steps=24
+limit scripted forkInChain forkAlwaysShows samples=1 steps=8
+# Claim 5: without a daily repeat of envelope 0, a lost reply leaves Alice without a session.
+limit replyOnce lostReply liveness samples=1 steps=1
 
 mutant m01_noTag step agreement
 mutant m02_freshRndOnly step oneUse
@@ -43,18 +56,29 @@ mutant m04_dirtyFailure step unchangedOnFailure
 mutant m05_noPnBound step boundedCost
 mutant m06_noSkip step liveness
 mutant m07_noRedeposit step liveness
-mutant m08_smallWindow window windowKeepsLive samples=1 steps=10
+mutant m08_smallWindow window windowKeepsLive samples=1 steps=9
 mutant m09_duplicateAsDiverged step noFalseAlarm
-mutant m10_noClosedDigests fork2 forkSurfaces samples=1 steps=20
-mutant m11_noDueRepeat heal3 liveness samples=1 steps=24
+mutant m10_noClosedDigests fork2 forkSurfaces samples=1 steps=16
+mutant m11_noDueRepeat heal3 liveness samples=1 steps=13
 mutant m12_noDueSend step liveness
-mutant m13_dueWhenOpen openStep replyDue samples=1 steps=24
-mutant m14_dueForClosed openStep replyDue samples=1 steps=24
+mutant m13_dueWhenOpen openStep replyDue samples=1 steps=11
+mutant m14_dueForClosed openStep replyDue samples=1 steps=11
 mutant m15_dueNotSaved step replyDue
-mutant m16_noDailyLimit fullStep repeatOnce samples=1 steps=24
-mutant m17_noEvict evicts keysBounded samples=1 steps=24
-mutant m18_evictHighest evicts windowKeepsLive samples=1 steps=24
-mutant m19_keysForever late keysBounded samples=1 steps=24
-mutant m20_keysEarly late windowKeepsLive samples=1 steps=24
-mutant m21_digestsEarly late windowKeepsLive samples=1 steps=24
-mutant m22_noPnPosition forkPn forkSurfaces samples=1 steps=24
+mutant m16_noDailyLimit fullStep repeatOnce samples=1 steps=11
+mutant m17_noEvict evicts keysBounded samples=1 steps=21
+mutant m18_evictHighest evicts windowKeepsLive samples=1 steps=21
+mutant m19_keysForever late keysBounded samples=1 steps=12
+mutant m20_keysEarly late windowKeepsLive samples=1 steps=12
+mutant m21_digestsEarly late windowKeepsLive samples=1 steps=12
+mutant m22_noPnPosition forkPn forkSurfaces samples=1 steps=10
+mutant m23_tickWhileBusy busyDay keysBounded samples=1 steps=10
+mutant m24_wideWindow evicts windowsBounded samples=1 steps=21
+mutant m25_digestsForever late closedBounded samples=1 steps=12
+mutant m26_keepEnv0 late envelopesDeleted samples=1 steps=12
+mutant m27_keepLast late envelopesDeleted samples=1 steps=12
+mutant m28_lateRepeat lastDay replyInTime samples=1 steps=5
+mutant m29_lateReply tooLate replyInTime samples=1 steps=4
+mutant m30_invForever tooLate invitationDeleted samples=1 steps=4
+mutant m30_invForever late invitationDeleted samples=1 steps=2
+mutant m31_noOpenedCheck unopened openedInOrder samples=1 steps=10
+mutant m32_leaveBeforeCommit busyDay savedFirst samples=1 steps=10

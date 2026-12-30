@@ -156,3 +156,73 @@ module m22_noPnPosition {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
     ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noPnPosition").* from "./ratchet"
 }
+
+/// The new day runs while a send is in progress: the commit brings back deleted keys.
+/// Must break keysBounded.
+module m23_tickWhileBusy {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "tickWhileBusy").* from "./ratchet"
+}
+
+/// Windows of twice the size (1024 for 512).
+/// Must break windowsBounded.
+module m24_wideWindow {
+  import ratchet(CAP = 6, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "wideWindow").* from "./ratchet"
+}
+
+/// Closed steps never expire.
+/// Must break closedBounded.
+module m25_digestsForever {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "digestsForever").* from "./ratchet"
+}
+
+/// Envelope 0 is kept after step 1.
+/// Must break envelopesDeleted.
+module m26_keepEnv0 {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "keepEnv0").* from "./ratchet"
+}
+
+/// The last envelope is kept after a message of the next step.
+/// Must break envelopesDeleted.
+module m27_keepLast {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "keepLast").* from "./ratchet"
+}
+
+/// Envelope 0 is repeated after the expiry day.
+/// Must break replyInTime.
+module m28_lateRepeat {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 3, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "lateRepeat").* from "./ratchet"
+}
+
+/// Bruno opens step 0 after the expiry day.
+/// Must break replyInTime.
+module m29_lateReply {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 3, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "lateReply").* from "./ratchet"
+}
+
+/// The keys of the invitation are never deleted: not at expiry, nor at the first valid reply.
+/// Must break invitationDeleted.
+module m30_invForever {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 3, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "invForever").* from "./ratchet"
+}
+
+/// Step r + 2 is derived without checking that we opened step r + 1.
+/// Must break openedInOrder.
+module m31_noOpenedCheck {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "noOpenedCheck").* from "./ratchet"
+}
+
+/// The envelope leaves before the state is saved.
+/// Must break savedFirst.
+module m32_leaveBeforeCommit {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "leaveBeforeCommit").* from "./ratchet"
+}

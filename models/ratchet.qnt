@@ -17,26 +17,34 @@
 // delays; the cap and the daily repeat of the last envelope; envelope 0 of
 // step 0, which travels only in inv/B and reaches the session only until Alice
 // has one (SW-124, SW-146); reply due; new day (blobs, skipped keys and closed
-// steps expire); invitation expiry; one rollback of one party (SW-075 says it
-// cannot be recognised); an outsider with the slot keys injecting envelopes.
+// steps expire); invitation expiry; one rollback of one party (section 10 says
+// it cannot be recognised); an outsider with the slot keys injecting envelopes.
 //
 // Assumed: Bruno may deposit envelope 0 again every day through the expiry
-// day. SW-145 lets him only after a REFUSED, so a reply lost after an OK is
-// NOT covered: there liveness holds here and not in the protocol. A request to
-// repeat after a duplicate is not saved (SW-121) and waits for the next day if
-// today's repeat is spent.
+// day. SW-145 does not repeat it every day, so a reply lost after an OK is NOT
+// covered: the `limit` on replyOnce shows that liveness then fails. A request
+// to repeat after a duplicate is not saved (SW-121) and waits for the next day
+// if today's repeat is spent. `today` is one for both parties: in reality each
+// reads its own epoch document. A party taken back runs the new day at once.
+// Liveness means "after enough days": `heal` ignores "once a day".
 // Left out: bytes and sizes (claim 10), the cap of 1024 closed steps, invalid
 // ek_s and X25519 zeros (SW-123, SW-111), the outer blob layer and its
 // ACK_DELETE, slots dated the next day (SW-023: a key life of LIFE would pass
 // here), the split of flows by session, confirmations of RFC 0001 section 9.3
-// (content is abstract), crashes inside a receipt (one atomic step), more than
-// one rollback; after one, liveness and the windows are not checked.
+// (content is abstract), the recovery day (SW-129, in ratchet_secrecy.qnt), more
+// than one rollback; after one, liveness and the windows are not checked.
+// A crash exists only between encrypt and commit: a receipt, a repeat and a new
+// day are one atomic step each.
+// Weak checks: a refusal without derivations (SW-120) costs zero because `refuse`
+// says so: a constant, not a result. oneUse only restates SW-115, since `fresh`
+// is injective by definition: it shows that the inputs of `fresh` are enough.
 //
 // Scaled: CAP 3-6 for 2000, LIFE 2 days for 15; a key and a closed step live
 // LIFE + 1 days (16). In main and absent WIN = RATE x LIFE and TOTAL = 2 WIN:
 // tighter than 512 > 32 x 15 and 2048 = 4 x 512. WIN < CAP < TOTAL as in the
-// RFC. In rollbackA/B CAP = WIN, so the windows never cut; the scripted
-// instances ignore RATE. Random walks hardly ever fill TOTAL: only the walk
+// RFC, except in rollbackA/B, where CAP = WIN and the windows never cut, and in
+// scriptedStore, where CAP > TOTAL so that one step fills the store. The
+// scripted walks ignore RATE. Random walks hardly ever fill TOTAL: only the walk
 // `evicts` exercises eviction. Bounded random exploration plus scripted walks:
 // it shows violations, it proves nothing.
 module ratchet {
@@ -84,7 +92,7 @@ module ratchet {
   pure val ALICE: Party = { inv: true, hist: List(0), sStep: -1, sOpen: false, sN: 0, sPn: 0, sRid: 0,
     sChain: NOCHAIN, rStep: -2, rN: 0, rRid: 0, rChain: NOCHAIN, skipped: Set(), closed: Set(), outbox: Set(),
     last: NOENV, hasLast: false, env0: NOENV, hasEnv0: false, env0Day: -1, redepDay: -1, dueSend: false, rnd: 0 }
-  /// Bruno: r = -1, an empty chain at position 0 (rule 1).
+  /// Bruno: r = -1, an empty chain at position 0 (section 9).
   pure val BRUNO: Party = { ...ALICE, inv: false, sStep: -2, rStep: -1, rnd: 50000 }
   pure val IDLE: Client = { dueRedep: false }
 
@@ -93,7 +101,7 @@ module ratchet {
   pure def withParty(st: State, w: str, p: Party): State = if (w == "A") { ...st, a: p } else { ...st, b: p }
   pure def client(st: State, w: str): Client = if (w == "A") st.ca else st.cb
   pure def withClient(st: State, w: str, c: Client): State = if (w == "A") { ...st, ca: c } else { ...st, cb: c }
-  pure def win: int = if (MUTANT == "smallWindow") WIN / 2 else WIN
+  pure def win: int = if (MUTANT == "smallWindow") WIN / 2 else if (MUTANT == "wideWindow") 2 * WIN else WIN
   pure def isPrefix(x: List[int], y: List[int]): bool = x.length() <= y.length() and x.indices().forall(i => x[i] == y[i])
   pure def compatible(x: List[int], y: List[int]): bool = isPrefix(x, y) or isPrefix(y, x)
 
@@ -103,7 +111,7 @@ module ratchet {
   /// Alice's keys live to the end of the day after this one (SW-132): day INV_LIFE - 1.
   pure def expiryDay: int = INV_LIFE - 2
   pure def canSend(p: Party, day: int): bool =
-    if (p.sOpen) p.sN < CAP else p.rStep >= 0 or (p.rStep == -1 and day <= expiryDay)
+    if (p.sOpen) p.sN < CAP else p.rStep >= 0 or (p.rStep == -1 and (day <= expiryDay or MUTANT == "lateReply"))
   pure def atCap(p: Party): bool = p.sOpen and p.sN >= CAP and p.hasLast
   pure def encrypt(p: Party, w: str, rid: int, pt: int, day: int): (Party, Env) =
     val q = if (p.sOpen) p else {
@@ -142,6 +150,8 @@ module ratchet {
       { ok: true, kind: "ok", why: "", p: { ...p, skipped: if (MUTANT == "keepUsedKey") p.skipped else p.skipped.exclude(Set(k)) },
         key: k.chain, chainSteps: 0, rootSteps: 0, via: "skipped" }
     }
+  /// SW-120: step r + 2 needs our step r + 1, or the keys of the invitation.
+  pure def nextOpened(p: Party): bool = (p.sOpen and p.sStep == p.rStep + 1) or (p.rStep == -2 and p.inv)
   pure def candidate(w: str, p: Party, e: Env, day: int): Recv =
     val parseOk = and { e.step >= 0, e.step % 2 == (if (w == "A") 0 else 1), e.n >= 0, e.n < CAP,
                         e.pn >= 0, e.pn <= CAP or MUTANT == "noPnBound", e.step >= 2 or e.pn == 0 }
@@ -160,7 +170,7 @@ module ratchet {
     }
     else if (e.step == p.rStep + 2) {
       if (p.rStep == -2 and not(p.inv)) refuse(p, "invExpired")
-      else if (not((p.sOpen and p.sStep == p.rStep + 1) or (p.rStep == -2 and p.inv))) refuse(p, "notOpened")
+      else if (not(nextOpened(p)) and MUTANT != "noOpenedCheck") refuse(p, "notOpened")
       else if (e.pn < p.rN and MUTANT != "noPnPosition") refuse(p, "pn")
       else if (MUTANT == "noSkip" and (e.n > 0 or e.pn > p.rN)) refuse(p, "gap")
       else {
@@ -170,8 +180,9 @@ module ratchet {
         val q2 = store(q1, e.step, e.rid, nc, 0, e.n, day)
         { ok: true, kind: "ok", why: "", key: nc, rootSteps: 1, via: "root",
           chainSteps: (if (p.rStep >= 0) e.pn - p.rN else 0) + e.n + 1,
-          p: { ...q2, rStep: e.step, rRid: e.rid, rChain: nc, rN: e.n + 1, hist: nc, sOpen: false, inv: false,
-               hasLast: false, hasEnv0: q2.hasEnv0 and e.step != 1 } }
+          p: { ...q2, rStep: e.step, rRid: e.rid, rChain: nc, rN: e.n + 1, hist: nc, sOpen: false,
+               inv: p.inv and MUTANT == "invForever", hasLast: p.hasLast and MUTANT == "keepLast",
+               hasEnv0: q2.hasEnv0 and (e.step != 1 or MUTANT == "keepEnv0") } }
       }
     }
     else refuse(p, "step")
@@ -202,7 +213,8 @@ module ratchet {
   /// SW-119. Exceptions 1 and 2: the last envelope, at the cap or when due.
   pure def repeatsLast(p: Party, c: Client): bool = p.hasLast and (atCap(p) or c.dueRedep)
   /// Exception 3: envelope 0, through the expiry day (SW-132).
-  pure def repeatsEnv0(p: Party, day: int): bool = p.hasEnv0 and day <= expiryDay
+  pure def repeatsEnv0(p: Party, day: int): bool =
+    p.hasEnv0 and (day <= expiryDay or MUTANT == "lateRepeat") and MUTANT != "replyOnce"
   pure def redeposits(p: Party, last: bool, first: bool, day: int): Set[Env] =
     (if (last) Set({ ...p.last, day: day, redeposit: true }) else Set())
       .union(if (first) Set({ ...p.env0, day: day, redeposit: true }) else Set())
@@ -240,7 +252,8 @@ module ratchet {
 
   pure def doEncrypt(st: State, w: str): State =
     val pe = encrypt(party(st, w), w, st.nextId, st.nextId + 1, st.today)
-    mark({ ...st, pend: st.pend.put(w, pe._1), nextId: st.nextId + 2, sent: st.sent.set(w, st.sent.get(w) + 1),
+    mark({ ...st, mailbox: if (MUTANT == "leaveBeforeCommit") st.mailbox.union(Set(pe._2)) else st.mailbox,
+           pend: st.pend.put(w, pe._1), nextId: st.nextId + 2, sent: st.sent.set(w, st.sent.get(w) + 1),
            encLog: st.encLog.union(Set({ chain: pe._2.chain, n: pe._2.n, fresh: pe._2.fresh, pt: pe._2.pt })) }, "encrypt")
   /// New state and blob in one transaction (SW-052, SW-118); a due reply is now made.
   pure def doCommit(st: State, w: str): State =
@@ -266,7 +279,11 @@ module ratchet {
     val p = party(st, w)
     val r = receive(w, p, e, st.today)
     val st1 = withClient(withParty(st, w, if (r.ok or MUTANT == "dirtyFailure") r.p else p), w, dueAfter(client(st, w), p, e, r))
+    // SW-126: what this one receipt stored for a step.
+    val stored = if (r.ok) r.p.skipped.exclude(p.skipped) else Set()
     val ns = st.notes
+      .union(if (stored.exists(k => stored.filter(x => x.step == k.step).size() > WIN)) Set("wideSkip") else Set())
+      .union(if (r.rootSteps > 0 and not(nextOpened(p))) Set("rootUnopened") else Set())
       .union(if (r.ok and r.via == "skipped") Set("skippedUsed") else Set())
       .union(if (r.ok and e.redeposit) Set("openedByRedeposit") else Set())
       .union(if (r.kind == "duplicate") Set("duplicate") else Set())
@@ -286,16 +303,19 @@ module ratchet {
       last: { what: "receive", kind: r.kind, changed: party(st1, w) != p, chainSteps: r.chainSteps,
               rootSteps: r.rootSteps, why: r.why } }
   /// New day: blobs, skipped keys and closed steps expire; an unanswered invitation too.
-  pure def age(p: Party, d: int): Party = { ...p,
+  pure def age(p: Party, d: int): Party = { ...p, inv: p.inv and (d < INV_LIFE or MUTANT == "invForever"),
     skipped: p.skipped.filter(k => MUTANT == "keysForever" or d < k.day + (if (MUTANT == "keysEarly") LIFE - 1 else LIFE + 1)),
-    closed: p.closed.filter(c => d < c.day + (if (MUTANT == "digestsEarly") LIFE - 1 else LIFE + 1)), outbox: p.outbox.filter(e => e.day + LIFE > d) }
+    closed: p.closed.filter(c => MUTANT == "digestsForever" or d < c.day + (if (MUTANT == "digestsEarly") LIFE - 1 else LIFE + 1)),
+    outbox: p.outbox.filter(e => e.day + LIFE > d) }
+  /// SW-128: the new day waits for a send in progress (of either party, since `today` is one).
+  pure def canTick(st: State): bool = st.pend.keys().size() == 0 or MUTANT == "tickWhileBusy"
   pure def doTick(st: State): State =
     val d = st.today + 1
     mark({ ...st, today: d, today_: Map("A" -> 0, "B" -> 0), repeats: Map("A" -> 0, "B" -> 0), mailbox: st.mailbox.filter(e => e.day + LIFE > d),
-           a: { ...age(st.a, d), inv: st.a.inv and not(st.a.rStep == -2 and d >= INV_LIFE) }, b: age(st.b, d),
+           a: age(st.a, d), b: age(st.b, d),
            notes: st.notes.union(if (st.a.skipped.exists(k => d >= k.day + LIFE + 1)) Set("keyExpired") else Set()) }, "tick")
   pure def doRollback(st: State): State =
-    mark(note({ ...withClient(withParty(st, ROLLBACK, st.snap), ROLLBACK, IDLE), pend: unpend(st, ROLLBACK), rolledBack: true }, "rollback"), "rollback")
+    mark(note({ ...withClient(withParty(st, ROLLBACK, age(st.snap, st.today)), ROLLBACK, IDLE), pend: unpend(st, ROLLBACK), rolledBack: true }, "rollback"), "rollback")
 
   action encryptMsg(w: str): bool = all {
     not(busy(s, w)), canSend(party(s, w), s.today), s.today_.get(w) < RATE, s.sent.get(w) < MAX_SENDS, s' = doEncrypt(s, w) }
@@ -316,7 +336,7 @@ module ratchet {
     nondet rid = Set(party(s, w).rRid, -1).oneOf()
     s' = doReceive(s, w, { ...NOENV, src: peer(w), step: step, pn: pn, n: n, rid: rid, chain: List(-1), injected: true }) }
   action drop: bool = all { LOSSY, s.mailbox.size() > 0, nondet e = s.mailbox.oneOf() s' = mark({ ...s, mailbox: s.mailbox.exclude(Set(e)) }, "drop") }
-  action tick: bool = all { s.today < MAX_DAY, s' = doTick(s) }
+  action tick: bool = all { s.today < MAX_DAY, canTick(s), s' = doTick(s) }
   action snapshot: bool = all { ROLLBACK != "none", not(s.snapped), not(busy(s, ROLLBACK)),
     s' = mark({ ...s, snap: party(s, ROLLBACK), snapped: true }, "snapshot") }
   action rollback: bool = all { s.snapped, not(s.rolledBack), s' = doRollback(s) }
@@ -326,11 +346,14 @@ module ratchet {
   // Scripted walks: one operation per step, then stutter.
   pure def op(o: str, w: str, st: int, n: int): Op = { op: o, w: w, st: st, n: n }
   pure def apply(st: State, o: Op): State =
-    if (o.op == "send") doLeave(doCommit(doEncrypt(st, o.w), o.w), o.w)
+    if (Set("send", "lose", "enc").contains(o.op) and not(canSend(party(st, o.w), st.today))) note(st, "stuck")
+    else if (o.op == "enc") doEncrypt(st, o.w)
+    else if (o.op == "commit") doLeave(doCommit(st, o.w), o.w)
+    else if (o.op == "send") doLeave(doCommit(doEncrypt(st, o.w), o.w), o.w)
     else if (o.op == "lose") { val t = doCommit(doEncrypt(st, o.w), o.w)
                                withParty(t, o.w, { ...party(t, o.w), outbox: Set() }) }
     else if (o.op == "redep") (if (canRedeposit(st, o.w)) doRedeposit(st, o.w) else note(st, "stuck"))
-    else if (o.op == "tick") doTick(st)
+    else if (o.op == "tick") (if (canTick(st)) doTick(st) else note(st, "stuck"))
     else if (o.op == "snap") { ...st, snap: party(st, ROLLBACK), snapped: true }
     else if (o.op == "roll") doRollback(st)
     else {
@@ -382,6 +405,31 @@ module ratchet {
     op("recv", "A", 0, 1), op("send", "A", 0, 0), op("roll", "B", 0, 0), op("recv", "B", 1, 0), op("send", "B", 0, 0),
     op("recv", "A", 2, 0)])
 
+  /// The mirror of fork2: Alice rolled back while step 1 was "to be opened",
+  /// read by Bruno, who is at step 3; then she cannot read his step 4.
+  action forkA = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("snap", "A", 0, 0), op("send", "A", 0, 0),
+    op("recv", "B", 1, 0), op("send", "B", 0, 0), op("recv", "A", 2, 0), op("send", "A", 0, 0), op("recv", "B", 3, 0),
+    op("roll", "A", 0, 0), op("send", "A", 0, 0), op("recv", "B", 1, 0), op("send", "B", 0, 0), op("recv", "A", 4, 0)])
+  /// Bruno, rolled back to "step 2 to be opened", reads step 3: he refuses it before deriving.
+  action unopened = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "A", 0, 0), op("recv", "B", 1, 0),
+    op("snap", "B", 0, 0), op("send", "B", 0, 0), op("recv", "A", 2, 0), op("send", "A", 0, 0), op("roll", "B", 0, 0),
+    op("recv", "B", 3, 0)])
+  /// Days pass while Alice is sending; her stored key must not come back with the commit.
+  action busyDay = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "B", 0, 0), op("send", "B", 0, 0),
+    op("recv", "A", 0, 2), op("enc", "A", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0),
+    op("commit", "A", 0, 0)])
+  /// A stored key does not come back with a disk image three days old either.
+  action oldImage = script([op("send", "B", 0, 0), op("recv", "A", 0, 0), op("send", "A", 0, 0), op("send", "A", 0, 0),
+    op("recv", "B", 1, 1), op("snap", "B", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0), op("tick", "", 0, 0),
+    op("roll", "B", 0, 0)])
+  /// Bruno repeats envelope 0 on the expiry day, and not on the day after.
+  action lastDay = script([op("send", "B", 0, 0), op("tick", "", 0, 0), op("redep", "B", 0, 0), op("tick", "", 0, 0),
+    op("redep", "B", 0, 0)])
+  /// Bruno tries to reply the day after the expiry day; a day later Alice's keys go.
+  action tooLate = script([op("tick", "", 0, 0), op("tick", "", 0, 0), op("send", "B", 0, 0), op("tick", "", 0, 0)])
+  /// Bruno's only reply is lost.
+  action lostReply = script([op("lose", "B", 0, 0)])
+
   // Claims of section 11.
   pure def aliceExpired(st: State): bool = st.a.rStep == -2 and st.today > expiryDay
   /// Claim 1: a delivered message was opened with the writer's key.
@@ -421,10 +469,29 @@ module ratchet {
     Set("A", "B").forall(w => client(s, w).dueRedep implies (party(s, w).sOpen and party(s, w).hasLast)) }
   /// SW-119: one repeat of the last envelope a day, if that day is not rolled back.
   val repeatOnce = s.rolledBack or Set("A", "B").forall(w => s.repeats.get(w) <= 1)
+  /// SW-126: one skip stores at most WIN keys of a step.
+  val windowsBounded = not(s.notes.contains("wideSkip"))
+  /// SW-127: closed steps are at most LIFE days old.
+  val closedBounded = Set(s.a, s.b).forall(p => p.closed.forall(c => s.today <= c.day + LIFE))
+  /// SW-118: an envelope outside is already counted in the saved state, unless its sender was rolled back.
+  val savedFirst = s.mailbox.forall(e => (s.rolledBack and e.src == ROLLBACK) or {
+    val p = party(s, e.src)
+    p.sStep > e.step or (p.sStep == e.step and p.sN > e.n) })
+  /// SW-119: the last envelope goes with a message of the next step, envelope 0 with step 1.
+  val envelopesDeleted = Set(s.a, s.b).forall(p => (p.hasLast implies p.last.step > p.rStep) and (p.hasEnv0 implies p.rStep < 1))
+  /// SW-130, SW-132: envelope 0 is never put in a slot of a day after the expiry day.
+  val replyInTime = s.mailbox.union(s.b.outbox).forall(e => (e.step == 0 and e.n == 0) implies e.day <= expiryDay)
+  /// SW-132, SW-138: the keys of the invitation go at the first valid reply, or
+  /// at the end of the day after the expiry day.
+  val invitationDeleted = s.a.inv implies (s.a.rStep == -2 and s.today <= expiryDay + 1)
+  /// SW-120: no root step r + 2 before our step r + 1, not even for a message then refused.
+  val openedInOrder = not(s.notes.contains("rootUnopened"))
   /// SW-126, SW-127: skipped keys are at most TOTAL and at most LIFE days old.
   val keysBounded = Set(s.a, s.b).forall(p => p.skipped.size() <= TOTAL and p.skipped.forall(k => s.today <= k.day + LIFE))
   val all_properties = and { agreement, oneUse, atMostOnce, unchangedOnFailure, boundedCost, liveness,
-                             noFalseAlarm, windowKeepsLive, forkSurfaces, replyDue, repeatOnce, keysBounded }
+                             noFalseAlarm, windowKeepsLive, forkSurfaces, replyDue, repeatOnce, keysBounded,
+                             windowsBounded, closedBounded, savedFirst, envelopesDeleted, replyInTime,
+                             invitationDeleted, openedInOrder }
   /// Declared limit (section 10): false. Only missing confirmations reveal it.
   val forkAlwaysShows = not(s.notes.contains("lostAsDuplicate") and not(s.notes.contains("diverged")))
 
@@ -445,6 +512,11 @@ module ratchet {
   val W_fullAnswersOnce = not(s.pc >= 11 and atCap(s.b) and s.cb.dueRedep and s.repeats.get("B") == 1)
   val W_lastWhenOpen = not(s.notes.contains("lastWhenOpen") and s.last.kind == "duplicate" and s.a.rStep == 2)
   val W_pnDiverged = not(s.last.why == "pn")
+  val W_notOpened = not(s.last.why == "notOpened")
+  val W_dayWaits = not(busy(s, "A") and s.a.skipped.size() > 0 and s.notes.contains("stuck"))
+  val W_closedGone = not(s.a.rStep == 2 and s.a.closed.size() == 0)
+  val W_repeatLastDay = not(s.today > expiryDay and s.mailbox.exists(e => e.redeposit and e.step == 0 and e.day == expiryDay))
+  val W_invitationExpired = not(s.a.rStep == -2 and not(s.a.inv))
   val W_replyDue = not(s.a.dueSend and s.notes.contains("crash"))
 }
 
@@ -471,6 +543,21 @@ module rollbackB {
 module scripted {
   import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
     ROLLBACK = "B", LOSSY = false, INJECT = false, MUTANT = "none").*
+}
+/// The same, with Alice rolled back.
+module scriptedA {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "A", LOSSY = false, INJECT = false, MUTANT = "none").*
+}
+/// The invitation expires on day 1; Alice's keys go at the end of day 2.
+module scriptedInvite {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 3, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "none").*
+}
+/// Not a bug: without the assumption that envelope 0 is repeated every day.
+module replyOnce {
+  import ratchet(CAP = 3, WIN = 2, TOTAL = 4, LIFE = 2, RATE = 9, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,
+    ROLLBACK = "none", LOSSY = false, INJECT = false, MUTANT = "replyOnce").*
 }
 module scriptedWindow {
   import ratchet(CAP = 6, WIN = 4, TOTAL = 8, LIFE = 2, RATE = 2, INV_LIFE = 20, MAX_DAY = 20, MAX_SENDS = 20,

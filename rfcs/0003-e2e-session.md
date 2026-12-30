@@ -13,7 +13,7 @@ This document defines how two SigyloMail clients turn an invitation into a sessi
 
 **MUST**, **MUST NOT** and **SHOULD** have the meaning given in RFC 2119 and RFC 8174. The requirements of this document are SW-110 to SW-129: each one has a test in [§15](#15-tests). The other `SW-nnn` requirements are in RFC 0001.
 
-Two [Quint models](../models/README.md) check the counters and what a copy of the state reveals. They treat the cryptography as ideal and explore bounded runs: they show violations, they prove nothing.
+Two [Quint models](../models/README.md) check the counters and what a copy of the state reveals. They treat each primitive as ideal or completely broken, and explore bounded runs: they show violations, they prove nothing.
 
 ## Contents
 
