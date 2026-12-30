@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/sigylomail-client",
     "crates/sigylowire-core",
     "crates/sigylowire-crypto",
     "crates/sigylowire-mix",
